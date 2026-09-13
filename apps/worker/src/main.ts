@@ -1,14 +1,22 @@
 import { systemClock } from '@orbit/core';
+import { createDb } from '@orbit/db';
 import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
 
 import { loadConfig } from './config.js';
+import { createConsumerRunner } from './events/consumer-runner.js';
+import type { WorkerConsumer } from './events/registry.js';
+import { createRelay } from './events/relay.js';
+import { createRetryPolicy } from './events/retry.js';
+import { EventStream } from './events/streams.js';
 import { QUEUES, createProcessor, systemHandlers } from './jobs.js';
 
 /**
- * Worker composition root. Faz 0'da tek kuyruk (`system`) ve `ping` job'ı var.
- * P0.3: outbox relay + `defineConsumer()` ile event consumer'ları buraya kaydedilir.
+ * Worker composition root (ADR-0001/0003):
+ *   - outbox relay (leader) → Redis Streams
+ *   - consumer runner: modüllerin `defineConsumer` ile tanımladığı consumer'lar (Faz 0'da boş liste)
+ *   - BullMQ `system` kuyruğu (zamanlanmış/gecikmeli işler)
  */
 const config = loadConfig();
 
@@ -24,35 +32,73 @@ const log = pino({
     : {}),
 });
 
+const db = createDb({ url: config.DATABASE_URL, max: 5, applicationName: 'orbit-worker' });
+
 // BullMQ, bloklayan komutlar (BRPOPLPUSH vb.) için `maxRetriesPerRequest: null` ister.
-const connection = new Redis(config.REDIS_URL, {
+const redisOptions = {
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
   lazyConnect: true,
+} as const;
+const bullConnection = new Redis(config.REDIS_URL, redisOptions);
+const eventsConnection = new Redis(config.REDIS_URL, redisOptions);
+for (const conn of [bullConnection, eventsConnection]) {
+  conn.on('error', (error) => log.error({ err: error }, 'redis connection error'));
+}
+
+const stream = new EventStream(eventsConnection, {
+  key: config.EVENTS_STREAM_KEY,
+  dlqKey: config.EVENTS_DLQ_KEY,
+  maxLen: config.EVENTS_STREAM_MAXLEN,
 });
-connection.on('error', (error) => log.error({ err: error }, 'redis connection error'));
+
+const relay = createRelay({
+  db,
+  stream,
+  clock: systemClock,
+  log,
+  batchSize: config.RELAY_BATCH_SIZE,
+  intervalMs: config.RELAY_INTERVAL_MS,
+  leaderLock: config.RELAY_LEADER_LOCK,
+});
+
+/** Modül consumer'ları burada kaydedilir: `...auditConsumers, ...notificationConsumers` (Faz 1+). */
+const consumers: WorkerConsumer[] = [];
+
+const runner = createConsumerRunner({
+  db,
+  stream,
+  clock: systemClock,
+  log,
+  consumers,
+  retry: createRetryPolicy(config.CONSUMER_MAX_ATTEMPTS),
+  blockMs: config.CONSUMER_BLOCK_MS,
+});
 
 const worker = new Worker(
   QUEUES.system,
   createProcessor(systemHandlers, { log, clock: systemClock }),
-  {
-    connection,
-    concurrency: config.WORKER_CONCURRENCY,
-  },
+  { connection: bullConnection, concurrency: config.WORKER_CONCURRENCY },
 );
 
-worker.on('ready', () => log.info({ queue: QUEUES.system }, 'worker ready'));
+worker.on('ready', () => log.info({ queue: QUEUES.system }, 'bullmq worker ready'));
 worker.on('completed', (job) => log.debug({ jobId: job.id, name: job.name }, 'job completed'));
 worker.on('failed', (job, error) =>
   log.error({ jobId: job?.id, name: job?.name, err: error }, 'job failed'),
 );
 worker.on('error', (error) => log.error({ err: error }, 'worker error'));
 
+let shuttingDown = false;
 const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   log.info({ signal }, 'shutting down');
   try {
+    await runner.stop(); // mevcut mesaj bitsin, kalanlar PEL'de kalsın
+    await relay.stop(); // leader lock bırakılır
     await worker.close();
-    await connection.quit();
+    await db.close();
+    await Promise.allSettled([bullConnection.quit(), eventsConnection.quit()]);
     process.exit(0);
   } catch (error) {
     log.error({ err: error }, 'shutdown failed');
@@ -62,7 +108,18 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);
 
+if (config.RELAY_ENABLED) await relay.start();
+await runner.start();
+
 log.info(
-  { redis: config.REDIS_URL.replace(/\/\/.*@/, '//***@'), concurrency: config.WORKER_CONCURRENCY },
-  'worker starting',
+  {
+    redis: config.REDIS_URL.replace(/\/\/.*@/, '//***@'),
+    stream: config.EVENTS_STREAM_KEY,
+    relay: config.RELAY_ENABLED
+      ? { intervalMs: config.RELAY_INTERVAL_MS, batch: config.RELAY_BATCH_SIZE }
+      : 'disabled',
+    consumers: consumers.map((c) => c.name),
+    bullmqConcurrency: config.WORKER_CONCURRENCY,
+  },
+  'worker started',
 );

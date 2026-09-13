@@ -8,6 +8,11 @@ build/
 .next/
 out/
 *.tsbuildinfo
+# next typegen üretir (apps/web typecheck: `next typegen && tsc`)
+apps/web/next-env.d.ts
+
+# drizzle-kit generate taslakları (gerçek migration'lar packages/db/migrations/)
+.drizzle/
 
 # turbo
 .turbo/

@@ -1,0 +1,18 @@
+# build / deps
+node_modules/
+dist/
+.next/
+.turbo/
+coverage/
+.drizzle/
+pnpm-lock.yaml
+
+# üretilen
+apps/web/next-env.d.ts
+docs/api/openapi.json
+
+# birebir kopyalanan dokümanlar ve Claude Code yapılandırması — prettier yeniden biçimlendirmesin
+docs/
+CLAUDE.md
+.claude/
+.mcp.json

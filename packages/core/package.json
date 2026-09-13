@@ -1,0 +1,23 @@
+{
+  "name": "@orbit/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Paylaşılan çekirdek: AppError hiyerarşisi, Result tipi, UUIDv7, Clock arayüzü",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.2",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

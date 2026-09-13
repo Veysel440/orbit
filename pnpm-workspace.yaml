@@ -1,0 +1,11 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'packages/modules/*'
+
+# pnpm 10: bağımlılıkların postinstall script'leri varsayılan olarak çalışmaz; izin verilenler:
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - msgpackr-extract
+  - unrs-resolver

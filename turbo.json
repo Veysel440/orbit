@@ -20,7 +20,7 @@
     },
     "test:int": {
       "cache": false,
-      "env": ["DATABASE_URL", "DATABASE_URL_MIGRATOR", "TEST_DATABASE_NAME"]
+      "env": ["DATABASE_URL", "DATABASE_URL_MIGRATOR", "TEST_DATABASE_NAME", "REDIS_URL"]
     },
     "test:e2e": {
       "cache": false

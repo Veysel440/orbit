@@ -4,6 +4,7 @@
  * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
  */
 import { loadDotEnv } from '@orbit/core';
+import { pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import postgres from 'postgres';
 
 import { migrateUp } from '../migrations/runner.js';
@@ -65,6 +66,14 @@ export function resolveTestRedisUrl(): string {
 
 /** Testlerde kullanılan probe tablosu — migration DEĞİL; rls.sql şablonuyla kurulur. */
 export const PROBE_TABLE = 'rls_probe';
+
+/** Probe tablosunun Drizzle tanımı (handler/test yazımları için). */
+export const rlsProbe = pgTable(PROBE_TABLE, {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  note: text('note').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const PROBE_TABLE_DDL = `
   CREATE TABLE ${PROBE_TABLE} (

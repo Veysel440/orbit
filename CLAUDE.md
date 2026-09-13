@@ -1,0 +1,48 @@
+# Orbit — Jira/Azure Boards benzeri iş takip platformu
+
+## Ne inşa ediyoruz
+Çok kiracılı, proje bazlı iş takip sistemi. Modüler monolit (apps/api + apps/worker),
+event-driven (outbox → Redis). Frontend Next.js. Detaylı mimari: docs/adr/, modül
+spesifikasyonları: docs/modules/.
+
+## Komutlar
+- Kurulum: `pnpm install && docker compose -f infra/docker-compose.yml up -d`
+- Geliştirme: `pnpm dev` (api :4000, web :3000, worker)
+- Tip kontrolü: `pnpm typecheck`
+- Lint/format: `pnpm lint` / `pnpm format`
+- Test: `pnpm test` (unit), `pnpm test:int` (testcontainers), `pnpm test:e2e` (playwright)
+- DB: `pnpm db:generate` (drizzle-kit), `pnpm db:migrate`, `pnpm db:seed`, `pnpm db:reset`
+- Tek paket: `pnpm --filter @orbit/<paket> test`
+
+## Mimari kurallar (ihlal etme)
+- Her tablo `tenant_id uuid not null` taşır; RLS açık; sorgular `db.tenant(ctx)` client'ı ile yapılır.
+- Modüller sadece `packages/modules/<x>/src/index.ts` üzerinden birbirini çağırır.
+  Başka modülün tablosuna doğrudan sorgu YAZMA.
+- Yazma: command handler → domain → repository → aynı transaction'da `outbox.publish(event)`.
+- Yan etkiler (bildirim, audit, realtime, webhook, arama) SADECE event consumer'larında.
+- `issues.version` ile optimistic locking; çakışma → `ConflictError` (409).
+- Dış girdi: Zod. İç hata: `AppError` alt sınıfları (`NotFoundError`, `ForbiddenError`,
+  `ValidationError`, `ConflictError`). HTTP eşlemesi `apps/api/src/plugins/error-mapper.ts`.
+- ID: UUIDv7 (`packages/core/ids.ts`). Zaman: UTC timestamptz. Clock inject edilir (test için).
+- Migration: `packages/db/migrations/NNNN_<ad>.sql` elle yazılır; mevcut migration DÜZENLENMEZ.
+
+## Kod stili
+- TypeScript strict, `any` yasak, named export, `import type` kullan.
+- Fonksiyonlar küçük; domain katmanı DB/HTTP bilmez.
+- Test: Vitest. Her use-case için unit; her repository için integration (gerçek Postgres).
+- Test dosyası kaynağın yanında değil, `test/unit` ve `test/integration` altında.
+- Commit mesajı: `feat(issues): ...`, `fix(workflow): ...`, `chore: ...`
+
+## Çalışma şekli
+- Büyük iş: önce plan yaz, onay iste, sonra uygula.
+- Bir modülü uygularken sıra: migration → domain → repository → application → http → test.
+- Bitirmeden `pnpm typecheck && pnpm lint && pnpm test` yeşil olmalı.
+- Emin olmadığın tasarım kararını sorma yerine docs/adr/ oku; yoksa 2-3 seçenek sun, birini öner.
+- Yeni domain event eklediysen docs/events.md'yi güncelle.
+
+## Yapma
+- İş kuralını route/controller'a koyma.
+- ORM relation magic'ine güvenme; açık join yaz.
+- `SELECT *` ile büyük tabloları çekme; keyset pagination kullan.
+- Test'te gerçek Redis yerine mock kullanma (testcontainers var).
+- `pnpm db:reset` ve `rm -rf` komutlarını onaysız çalıştırma.

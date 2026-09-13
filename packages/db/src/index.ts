@@ -10,6 +10,14 @@ export {
 } from './client.js';
 
 export {
+  APP_DATABASE_URL_MESSAGE,
+  FORBIDDEN_APP_DB_ROLE_RE,
+  assertAppDatabaseUrl,
+  databaseUrlUsername,
+  isAppDatabaseUrl,
+} from './app-url.js';
+
+export {
   RlsBypassRoleError,
   currentTenantId,
   resolveTenantId,

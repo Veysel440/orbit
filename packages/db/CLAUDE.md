@@ -1,34 +1,39 @@
-# packages/db — migration ve şema kuralları
+# packages/db — migration, RLS ve bağlantı kuralları
 
-Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar.
+Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002-multi-tenancy-rls.md
+
+## Bağlantı ve roller (ihlal etme)
+- İki rol: **`orbit_app`** (uygulama; RLS'e tabi, tablo sahibi değil) ve **`orbit_migrator`** (tablo sahibi, BYPASSRLS).
+- `DATABASE_URL_MIGRATOR` YALNIZCA `src/cli/*` (migrate/seed/reset) ve `test/integration/*` içinde kullanılır.
+  `apps/*` env şemasına migrator alanı EKLEME; testler bunu kaynak taramasıyla kırar.
+- Uygulama kodu tenant verisine yalnızca `db.tenant(tenantId | ctx, tx => ...)` içinde dokunur.
+  `db.db` ile doğrudan sorgu: tenant tablolarında boş küme görür (RLS) — bu bir hata değil, tasarım.
+- `db.tenant()` bağlantı rolü superuser/BYPASSRLS ise `RlsBypassRoleError` fırlatır; bunu yakalayıp geçme.
 
 ## Migration
-
 - Dosya: `migrations/NNNN_<snake_case>.sql`; `-- up` ve `-- down` bölümleri ZORUNLU. Down boş bırakılmaz.
 - Numara ardışık (son + 1). Uygulanmış migration DÜZENLENMEZ; düzeltme = yeni migration.
-- Bir migration tek transaction'da çalışır. `CREATE INDEX CONCURRENTLY` gerekiyorsa dosyanın
-  başına `-- transaction: false` yaz ve o dosyada başka DDL bulundurma.
+- Bir migration tek transaction'da çalışır. `CREATE INDEX CONCURRENTLY` gerekiyorsa dosyanın başına
+  `-- transaction: false` yaz ve o dosyada TEK ifade bulundur (çoklu ifade implicit transaction'a girer).
 - Yalnızca ileri uyumlu değişiklik (expand → migrate → contract). Sütun silme en az 2 release sonra.
 - Veri migration'ı şema migration'ından ayrı dosyada, chunk'lı ve resumable (`data-migrations/`, P0.3+).
-- `SECURITY DEFINER` fonksiyon yasak (RLS bypass riski).
+- `SECURITY DEFINER` fonksiyon yasak (RLS bypass riski). `ALTER DEFAULT PRIVILEGES` kullanma (DB bazlı; açık GRANT yaz).
 
-## Her yeni tablo
-
+## Her yeni tenant tablosu
 - `id uuid PRIMARY KEY` (uuidv7 uygulamadan gelir, DB default yok), `tenant_id uuid NOT NULL`,
   `created_at timestamptz NOT NULL DEFAULT now()`, gerekiyorsa `updated_at`.
-- `ALTER TABLE ... ENABLE ROW LEVEL SECURITY; ALTER TABLE ... FORCE ROW LEVEL SECURITY;` + `tenant_isolation`
-  policy (`rls.sql` şablonu, P0.2). Global tablolar (`users`, `tenants`) bunun istisnasıdır ve ADR-0002'de listelenir.
+- `rls.sql` şablonunu birebir uygula: ENABLE + FORCE RLS, `tenant_isolation` policy, `GRANT ... TO orbit_app`.
+  Global tablolar (`users`, `tenants`) istisnadır: `DEFAULT_RLS_ALLOWLIST`'e (src/rls.ts) ekle ve ADR-0002'de gerekçelendir.
 - Her index'in ilk sütunu `tenant_id`. Index'in gerekçesini yorum satırında yaz.
 - Zaman sütunları `timestamptz`; `timestamp` (tz'siz) yasak.
+- `pnpm db:check-rls` ihlal vermemeli (CI'da çalışır).
 
 ## Drizzle şeması
-
 - `src/schema/<tablo>.ts` — migration ile aynı PR'da güncellenir. `pnpm db:generate` çıktısı (`.drizzle/`,
   git dışı) yalnızca taslak/diff amaçlıdır; oradan kopyalanan SQL elle gözden geçirilip migration'a yazılır.
-- Şema ↔ DB uyumu: `drizzle-kit generate` boş diff üretmeli (CI kontrolü P0.2+).
+- Şema ↔ DB uyumu: `drizzle-kit generate` boş diff üretmeli (CI kontrolü P0.3+).
 
 ## Komutlar
-
-- `pnpm db:migrate` (up) · `pnpm db:migrate down [N]` · `pnpm db:migrate status`
+- `pnpm db:migrate` (up) · `pnpm db:migrate down [N]` · `pnpm db:migrate status` · `pnpm db:check-rls`
 - `pnpm db:reset` yıkıcıdır: `ORBIT_CONFIRM_RESET=yes` ister, prod'da çalışmaz, kullanıcı onayı olmadan çalıştırma.
-- Bağlantı: migration için `DATABASE_URL_MIGRATOR` (tablo sahibi), uygulama için `DATABASE_URL` (`orbit_app`, sahibi değil).
+- `pnpm --filter @orbit/db test` (unit, DB'siz) · `pnpm --filter @orbit/db test:int` (gerçek Postgres, `.env`, `orbit_test` DB'si drop/create edilir)

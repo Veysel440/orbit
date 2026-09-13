@@ -11,12 +11,29 @@ concurrency:
 
 jobs:
   ci:
-    name: install → typecheck → lint → test
+    name: install → typecheck → lint → test → test:int
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       TURBO_TELEMETRY_DISABLED: '1'
       NEXT_TELEMETRY_DISABLED: '1'
+      # infra/docker-compose.yml ile aynı roller/portlar (.env.example). Turbo strict env: turbo.json test:int.env
+      DATABASE_URL: postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev
+      DATABASE_URL_MIGRATOR: postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: orbit
+          POSTGRES_PASSWORD: orbit
+          POSTGRES_DB: orbit_dev
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U orbit -d orbit_dev"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -42,4 +59,14 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-      # pnpm test:int (testcontainers: Postgres + Redis) P0.2 ile eklenir; ubuntu runner'da Docker hazırdır.
+      # Service container'a volume bağlanamadığı için roller init script'i ile elle kurulur (idempotent).
+      - name: Database roles (orbit_migrator / orbit_app)
+        run: PGPASSWORD=orbit psql -h localhost -p 5433 -U orbit -d orbit_dev -v ON_ERROR_STOP=1 -f infra/postgres/init/01-roles.sql
+
+      - name: Migrate (migrator role) + RLS coverage check (app role)
+        run: |
+          pnpm db:migrate
+          pnpm db:check-rls
+
+      - name: Integration tests (real Postgres, orbit_test)
+        run: pnpm test:int

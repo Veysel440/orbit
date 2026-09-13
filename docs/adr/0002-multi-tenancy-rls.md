@@ -60,7 +60,7 @@ Tek Postgres kümesinde yüzlerce tenant barındırılacak. Gereksinimler:
 **Olumlu**
 - Uygulama kodundaki tenant hatası veri sızdırmaz; integration testte "tenant A client'ı ile
   tenant B satırını oku → 0 satır" her tablo için otomatik doğrulanır.
-- Tek migration seti, tek pool; testcontainers ile her test kendi tenant'ında paralel koşar.
+- Tek migration seti, tek pool; her integration testi kendi tenant id'leriyle paralel koşar.
 - Admin/cross-tenant işlemler (faturalama, destek) ayrı `orbit_migrator`/`orbit_admin` rolüyle
   ve ayrı, denetlenen kod yolundan yapılır.
 
@@ -84,3 +84,17 @@ Tek Postgres kümesinde yüzlerce tenant barındırılacak. Gereksinimler:
 - M7 CI script'i: RLS policy'siz tablo → fail; `SECURITY DEFINER` → fail.
 - security-reviewer subagent'ı her PR'da "tenant_id filtresi olmayan sorgu / RLS bypass eden
   raw SQL" maddesini kontrol eder.
+
+## Uygulama notları (P0.2, 2026-09-13)
+
+| Konu | Uygulama |
+|---|---|
+| Roller | `infra/postgres/init/01-roles.sql`: **`orbit_migrator`** LOGIN CREATEDB **BYPASSRLS** NOSUPERUSER — DB ve tabloların sahibi; **`orbit_app`** LOGIN NOBYPASSRLS NOCREATEDB — sahip değil. Superuser (`orbit`) yalnızca docker init. |
+| Neden migrator `BYPASSRLS`? | Seed, veri migration'ı, tenant silme gibi çapraz-tenant işler için DB tarafından denetlenen **tek** kapı (rol niteliği yalnızca superuser tarafından verilebilir). Policy'ye GUC tabanlı kaçış (`app.bypass`) **reddedildi**: GUC'u her rol set edebilirdi. `FORCE` yine de kalır. |
+| Tenant bağlamı | `db.tenant(tenantId \| {tenantId}, fn)` → `db.transaction` + `set_config('app.tenant_id', $1, true)`. `SET LOCAL` bind parametresi almadığı için `set_config(..., is_local=true)` kullanılır; anlamı aynıdır (transaction sonunda sıfırlanır). |
+| Policy | `packages/db/rls.sql`: `ENABLE` + `FORCE` + `tenant_isolation` `USING/WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)` + `GRANT SELECT, INSERT, UPDATE, DELETE TO orbit_app`. Ayar yok/boş → sessizce boş küme. |
+| Haklar | `ALTER DEFAULT PRIVILEGES` **kullanılmaz** (veritabanı bazlı; test DB'lerinde geçersiz) — her tablo migration'ında açık GRANT. |
+| Çalışma zamanı koruması | `db.tenant()` bağlantı rolünü `pg_roles` üzerinden bir kez denetler; superuser/BYPASSRLS ise `RlsBypassRoleError`. `apps/api` ve `apps/worker` env şemalarında migrator DSN alanı **yoktur**; `DATABASE_URL` kullanıcı adı `migrator`/`postgres` ise boot'ta reddedilir; kaynak taraması testi `apps/*/src` altında `orbit_migrator`/`DATABASE_URL_MIGRATOR` geçmesini engeller. |
+| Migrator DSN'inin kullanıldığı tek yerler | `packages/db/src/cli/*` (`db:migrate`, `db:seed`, `db:reset`) ve `packages/db/test/integration/*` (globalSetup + "gerçek durum" doğrulaması). Postgres MCP (`.mcp.json`, read-only server) de migrator'ı kullanır. |
+| Kapsama denetimi | `checkRlsCoverage()` / `pnpm db:check-rls` (uygulama rolüyle, katalog okuması): `tenant_id` sütunu, ENABLE, FORCE, policy, sahip ≠ `orbit_app`, SELECT hakkı. İzin listesi: `schema_migrations` (+ ileride global tablolar, burada gerekçesiyle). CI'da `db:migrate` sonrası çalışır. |
+| Integration test DB'si | `.env`'deki `DATABASE_URL*` (host **5433**) alınır, DB adı `orbit_test`'e çevrilir (ad `_test` içermek zorunda); globalSetup drop/create + migration + `rls.sql` ile kurulmuş probe tablosu. CI'da GitHub `services: postgres` + roller `psql` ile. Testcontainers bu adımda kullanılmadı (istek: `.env` DB'si); DB yoksa fallback olarak eklenebilir. |

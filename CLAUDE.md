@@ -10,7 +10,7 @@ spesifikasyonları: docs/modules/.
 - Geliştirme: `pnpm dev` (api :4000, web :3000, worker)
 - Tip kontrolü: `pnpm typecheck`
 - Lint/format: `pnpm lint` / `pnpm format`
-- Test: `pnpm test` (unit), `pnpm test:int` (testcontainers), `pnpm test:e2e` (playwright)
+- Test: `pnpm test` (unit), `pnpm test:int` (gerçek Postgres/Redis — `.env`'deki `DATABASE_URL*`/`REDIS_URL`, docker compose; `orbit_test*` DB'leri drop/create edilir), `pnpm test:e2e` (playwright)
 - DB: `pnpm db:generate` (drizzle-kit), `pnpm db:migrate`, `pnpm db:seed`, `pnpm db:reset`
 - Tek paket: `pnpm --filter @orbit/<paket> test`
 

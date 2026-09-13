@@ -2,26 +2,53 @@
 
 > Kural: event payload'ları **geriye uyumlu** genişler; alan silinmez; her event
 > `schemaVersion` alanı taşır. Yeni event ekleyen PR bu dosyayı günceller.
-> Altyapı: [ADR-0003 Outbox + event bus](./adr/0003-outbox-events.md).
+> Altyapı: [ADR-0003 Outbox + event bus](./adr/0003-outbox-events.md) · Uygulama: P0.3 ([plan](./plans/P0.3-outbox-events.plan.md)).
 
-## Zarf (envelope)
+## Zarf (envelope) — `@orbit/core` `EventEnvelope`
 
-Her outbox satırı / stream mesajı şu zarfı taşır (P0.3'te kesinleşir):
+Her outbox satırı / stream mesajı bu zarfı taşır (`publishToOutbox` girdisi `DomainEventInput`; `eventId`,
+`tenantId`, `occurredAt` altyapı tarafından doldurulur):
 
 ```ts
 type EventEnvelope<T> = {
-  eventId: string;        // uuidv7 — idempotency anahtarı (processed_events)
-  tenantId: string;
-  aggregateType: string;  // 'issue' | 'comment' | 'sprint' | ...
-  aggregateId: string;
-  eventType: string;      // 'issue.updated'
-  schemaVersion: number;  // 1
-  occurredAt: string;     // ISO-8601 UTC
-  actorId?: string;
-  requestId?: string;
-  payload: T;
+  eventId: string;        // uuidv7 — idempotency anahtarı (processed_events), zaman sıralı
+  tenantId: string;       // DB DEFAULT: app.tenant_id GUC (sahtelenemez: trigger)
+  aggregateType: string;  // 'issue' | 'comment' | 'sprint' … (^[a-z][a-z0-9_]*$)
+  aggregateId: string;    // uuid
+  eventType: string;      // 'issue.updated' (^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$)
+  schemaVersion: number;  // ≥ 1
+  payload: T;             // JSON; geriye uyumlu genişler
+  actorId: string | null;
+  requestId: string | null;
+  occurredAt: string;     // ISO-8601 UTC; relay sırası (occurred_at, id)
 };
 ```
+
+Taşıma: `outbox_events` → relay (`FOR UPDATE SKIP LOCKED`, tek leader) → Redis Stream `orbit:events`
+(alanlar = zarf alanları, `payload` JSON string, `actorId`/`requestId` boş string = null).
+
+## Tüketim sözleşmesi
+
+- Consumer = `defineConsumer({ name, eventTypes, handle })` (`@orbit/core`); `name` = Redis consumer group =
+  `processed_events.consumer`. Modüller `packages/modules/<x>/src/events/` altında tanımlar, `apps/worker/src/main.ts` kaydeder.
+- Handler `db.tenant(event.tenantId)` transaction'ı içinde çalışır; `processed_events` satırı aynı tx'te yazılır →
+  aynı event ikinci teslimde handler ÇALIŞMAZ. Handler hatası = rollback → retry (backoff) → `maxAttempts` sonra DLQ.
+- Sıra: aynı stream, consumer başına sıralı işleme; aynı aggregate'in event'leri `occurredAt` sırasıyla gelir.
+  Yine de handler, payload'a değil güncel duruma güvenir (event = tetikleyici).
+
+## DLQ — `orbit:events:dlq`
+
+| Alan | Açıklama |
+|---|---|
+| `reason` | `handler_error` (maxAttempts tükendi) · `parse_error` (zarf bozuk, poison mesaj) |
+| `consumer` | consumer adı |
+| `streamId` | orijinal `orbit:events` mesaj id'si |
+| `attempts` | yapılan deneme sayısı |
+| `error` | son hata mesajı |
+| `failedAt` | ISO-8601 |
+| `fields` | orijinal mesaj alanları (JSON) — replay için |
+
+Replay: DLQ kaydındaki `fields` yeniden `orbit:events`'e XADD edilir; `processed_events`'te satır olmadığı için handler çalışır.
 
 ## Katalog
 
@@ -54,4 +81,4 @@ type FieldChange = {
 };
 ```
 
-_Durum: iskelet (Faz 0). Modüller uygulandıkça payload şemaları (zod) `packages/contracts` altına eklenir ve buraya link verilir._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir._

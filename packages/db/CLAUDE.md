@@ -9,6 +9,8 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 - Uygulama kodu tenant verisine yalnızca `db.tenant(tenantId | ctx, tx => ...)` içinde dokunur.
   `db.db` ile doğrudan sorgu: tenant tablolarında boş küme görür (RLS) — bu bir hata değil, tasarım.
 - `db.tenant()` bağlantı rolü superuser/BYPASSRLS ise `RlsBypassRoleError` fırlatır; bunu yakalayıp geçme.
+- Domain event: iş yazımıyla AYNI tenant tx'inde `publishToOutbox(tx, input, { clock })`. `outbox_events`/`processed_events`
+  tablolarına doğrudan sorgu YAZMA (yalnızca `src/outbox.ts`). Yeni event tipi → `docs/events.md`.
 
 ## Migration
 - Dosya: `migrations/NNNN_<snake_case>.sql`; `-- up` ve `-- down` bölümleri ZORUNLU. Down boş bırakılmaz.
@@ -23,7 +25,8 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 - `id uuid PRIMARY KEY` (uuidv7 uygulamadan gelir, DB default yok), `tenant_id uuid NOT NULL`,
   `created_at timestamptz NOT NULL DEFAULT now()`, gerekiyorsa `updated_at`.
 - `rls.sql` şablonunu birebir uygula: ENABLE + FORCE RLS, `tenant_isolation` policy, `GRANT ... TO orbit_app`.
-  Global tablolar (`users`, `tenants`) istisnadır: `DEFAULT_RLS_ALLOWLIST`'e (src/rls.ts) ekle ve ADR-0002'de gerekçelendir.
+  RLS'siz tablo yalnızca gerekçeli istisna: `DEFAULT_RLS_ALLOWLIST`'e (src/rls.ts) tablo→gerekçe ekle ve ADR'de yaz
+  (mevcut: `schema_migrations`, `outbox_events`; ileride global `users`, `tenants`). Gerekçesiz izin yok.
 - Her index'in ilk sütunu `tenant_id`. Index'in gerekçesini yorum satırında yaz.
 - Zaman sütunları `timestamptz`; `timestamp` (tz'siz) yasak.
 - `pnpm db:check-rls` ihlal vermemeli (CI'da çalışır).

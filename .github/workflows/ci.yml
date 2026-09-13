@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   ci:
-    name: install → typecheck → lint → test → test:int
+    name: install → typecheck → lint → test → migrate → check-rls → test:int
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -20,6 +20,7 @@ jobs:
       # infra/docker-compose.yml ile aynı roller/portlar (.env.example). Turbo strict env: turbo.json test:int.env
       DATABASE_URL: postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev
       DATABASE_URL_MIGRATOR: postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev
+      REDIS_URL: redis://localhost:6379
     services:
       postgres:
         image: postgres:16-alpine
@@ -31,6 +32,15 @@ jobs:
           - 5433:5432
         options: >-
           --health-cmd "pg_isready -U orbit -d orbit_dev"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
@@ -68,5 +78,5 @@ jobs:
           pnpm db:migrate
           pnpm db:check-rls
 
-      - name: Integration tests (real Postgres, orbit_test)
+      - name: Integration tests (real Postgres orbit_test* + Redis)
         run: pnpm test:int

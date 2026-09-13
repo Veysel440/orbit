@@ -1,21 +1,49 @@
 # @orbit/worker
 
-BullMQ worker — composition root. Faz 0'da "boş" worker: `system` kuyruğu + `ping` job'ı.
+BullMQ worker + **event bus runtime** (ADR-0003) — composition root.
 
 ```
 src/
-├── main.ts      # giriş: config → Redis (ioredis) → Worker(system) ; SIGINT/SIGTERM
-├── config.ts    # zod env (REDIS_URL, WORKER_CONCURRENCY, ...)
-└── jobs.ts      # QUEUES, JobHandler/JobContext tipleri, createProcessor(), ping
+├── main.ts                 # giriş: config → db (orbit_app) → Redis → relay (leader) + consumer runner + BullMQ; SIGINT/SIGTERM
+├── config.ts               # zod env: DATABASE_URL (zorunlu, migrator adı reddedilir), REDIS_URL, EVENTS_*, RELAY_*, CONSUMER_*
+├── jobs.ts                 # BullMQ: QUEUES, createProcessor(), ping
+└── events/
+    ├── streams.ts          # Redis Streams: XGROUP/XADD(MULTI)/XREADGROUP/XAUTOCLAIM/XACK, DLQ, zarf ↔ alanlar (zod)
+    ├── relay.ts            # outbox → stream: tx { claim SKIP LOCKED (occurred_at,id) → XADD → markPublished }; pg advisory leader lock
+    ├── consumer-runner.ts  # consumer başına group, sıralı; db.tenant { markProcessed → duplicate? ; handler } → XACK; retry → DLQ
+    ├── retry.ts            # exponential backoff (200ms ×4, jitter %20), maxAttempts 5
+    ├── registry.ts         # registerConsumers(): ad çakışması / sözleşme
+    └── sleep.ts
 ```
 
-Gelecek (bkz. [ADR-0003](../../docs/adr/0003-outbox-events.md)):
+## Consumer yazmak (modüller)
 
-- P0.3: outbox relay (`FOR UPDATE SKIP LOCKED` → Redis Streams) ve `defineConsumer(eventType, handler)`;
-  `processed_events` ile idempotency.
-- Modül consumer'ları (audit, notifications, realtime, hierarchy rollup, reporting snapshot) `packages/modules/<x>/src/events/` altında tanımlanır, burada kaydedilir.
+```ts
+// packages/modules/audit/src/events/issue-history.consumer.ts
+import { defineConsumer } from '@orbit/core';
+import type { TenantTx } from '@orbit/db';
+
+export const issueHistoryConsumer = defineConsumer<TenantTx, IssueUpdatedPayload>({
+  name: 'audit.issue-history',           // = Redis consumer group = processed_events.consumer
+  eventTypes: ['issue.updated', 'issue.transitioned'],
+  async handle(event, { tx, log, clock }) {
+    // tx: event'in tenant'ına bağlı transaction; yazımların + processed_events tek tx'te
+    await tx.insert(issueHistory).values({ ... });
+  },
+});
+```
+
+`apps/worker/src/main.ts` içindeki `consumers` listesine ekle. Handler idempotent olmak zorunda DEĞİL (defter var) ama
+"payload'a değil güncel duruma güven" (replay/duplicate). Hata → 5 deneme → `orbit:events:dlq`.
+
+## Garantiler (testli — `test/integration`)
+
+kayıp yok · at-least-once yayın · tam-bir-kez işleme · hata veriyi kirletmez (rollback + DLQ, defterde satır yok) ·
+aynı aggregate occurred_at sırası · iki relay instance'ı SKIP LOCKED ile çakışmaz · leader lock · poison mesaj DLQ ·
+restart sonrası PEL/XAUTOCLAIM.
 
 ```bash
-pnpm --filter @orbit/worker dev     # Redis gerekir: docker compose -f infra/docker-compose.yml up -d redis
-pnpm --filter @orbit/worker test    # Redis gerekmez (processor unit testleri)
+pnpm --filter @orbit/worker dev        # Postgres + Redis gerekir (docker compose)
+pnpm --filter @orbit/worker test       # unit (altyapısız)
+pnpm --filter @orbit/worker test:int   # gerçek Postgres (orbit_test_worker) + Redis (.env)
 ```

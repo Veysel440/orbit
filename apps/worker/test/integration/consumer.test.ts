@@ -285,7 +285,8 @@ describe('consumer runner (real Postgres + Redis)', () => {
       await rl.start();
       const a = await h.publish(tenant, { payload: { n: 1 } });
       const b = await h.publish(tenant, { payload: { n: 2 } });
-      await waitFor(() => calls.length === 2, { timeoutMs: 8000 });
+      // `calls` handler girişinde dolar; commit + XACK sonrası sinyal `stats().processed`
+      await waitFor(() => r.stats()['audit']?.processed === 2, { timeoutMs: 8000 });
       expect(calls.map((c) => c.eventId)).toEqual([a.eventId, b.eventId]);
       expect(await processedCount(h.truth, 'audit')).toBe(2);
     } finally {

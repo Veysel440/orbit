@@ -101,3 +101,16 @@ korunması, ve bunun testcontainers ile test edilebilmesi.
 - Integration (testcontainers Postgres + Redis): insert → relay → stream'de mesaj; relay
   process'i öldürülüp yeniden başlatılınca kayıp/duplicate yok; iki relay instance'ı
   `SKIP LOCKED` ile aynı satırı işlemiyor.
+
+## Uygulama notları (P0.3, 2026-09-13)
+
+| Konu | Uygulama |
+|---|---|
+| Tablolar | `migrations/0001_outbox.sql`: `outbox_events` (+ partial index `(occurred_at, id) WHERE published_at IS NULL`), `processed_events` (PK `tenant_id, consumer, event_id`, standart RLS). |
+| **`outbox_events` RLS istisnası** | Relay tüm tenant'ları tek sorguda okumalı; worker `orbit_app` ile bağlanır (BYPASSRLS yok, ADR-0002 P0.2 şartı). Telafi: `tenant_id DEFAULT = app.tenant_id` GUC (bağlam yoksa NOT NULL 23502), `outbox_events_tenant_guard` trigger (INSERT: tenant eşleşmeli; UPDATE: iş sütunları herkes için değişmez), sütun bazlı `GRANT UPDATE (published_at)` + DELETE yok, `DEFAULT_RLS_ALLOWLIST`'te gerekçeli (db:check-rls "izinli" satırı basar). Reddedilenler: SECURITY DEFINER fonksiyon, relay için bypass rolü, GUC kaçışlı policy. |
+| Yazma | `publishToOutbox(tx, input, { clock })` (`@orbit/db`): sözleşme doğrulaması (`assertDomainEventInput`), uuidv7 `eventId`, `tenant_id` DB'den (`RETURNING`). |
+| Relay | `apps/worker/src/events/relay.ts`: tx { `claimUnpublished` (SKIP LOCKED, `ORDER BY occurred_at, id`, batch 500) → `XADD` (MULTI/EXEC, batch atomik, `MAXLEN ~`) → `markPublished` } her 200 ms. **Leader lock**: `pg_try_advisory_lock(7265100002)` ayrılmış session bağlantısında; standby 1 s'de bir dener. Sıra garantisi = tek yayıncı + sıralı claim; SKIP LOCKED çift-leader'da bile çift yayını engeller. |
+| Consumer runner | `consumer-runner.ts`: consumer = group; `consumerId = hostname:pid`; başlangıçta own-PEL, periyodik `XAUTOCLAIM` (≥30 s idle), sonra `XREADGROUP BLOCK`. Mesaj: `db.tenant(event.tenantId) { markProcessed → duplicate? ; handler }` → `XACK`. **Retry sahipliği runner'da** (in-process backoff 200 ms ×4 ile, jitter %20, 5 deneme) → DLQ (`orbit:events:dlq`, `reason=handler_error`) + XACK. Poison mesaj → DLQ (`parse_error`). Consumer başına sıralı işleme (concurrency 1). |
+| Garantiler (testli) | Kayıp yok (XADD öncesi çökme → rollback → tekrar); at-least-once (XADD sonrası çökme → duplicate); tam-bir-kez işleme (`processed_events` aynı tx); hata veriyi kirletmez (rollback, DLQ, defterde satır yok); sıra (aynı aggregate occurred_at). `apps/worker/test/integration`. |
+| Karar #5'e ek | Consumer başına sıralı işleme sayesinde aynı aggregate'in event'leri `occurred_at` sırasıyla **teslim edilir** (test: ordering). "Payload'a değil güncel duruma güven" disiplini yine geçerli (replay/duplicate). |
+| Ölçek (v2) | Tenant-hash shard'lı stream'ler + shard başına leader; consumer paralelliği aggregate bazlı partition ile. `outbox_events` retention (yayınlananları 7 gün sonra sil) ve `processed_events` partition drop job'ları. |

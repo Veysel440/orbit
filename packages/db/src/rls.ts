@@ -29,16 +29,49 @@ export interface RlsTableReport {
   forceRowSecurity: boolean;
   hasTenantPolicy: boolean;
   appCanSelect: boolean;
+  /**
+   * Tablo RLS izin listesindeyse gerekçesi. İzinli tablo "ihlal" sayılmaz ama rapordan da düşmez:
+   * db:check-rls onu "izinli" satırı olarak gerekçesiyle basar. Sahiplik kuralı yine uygulanır.
+   */
+  allowlisted?: { reason: string };
   problems: string[];
 }
 
+/** Tablo adı → RLS'siz olma gerekçesi. Gerekçesiz izin verilmez. */
+export type RlsAllowlist = Readonly<Record<string, string>>;
+
 export interface RlsCoverageOptions {
-  /** RLS'e tabi olmayan tablolar (migration tablosu, global tablolar: users, tenants…). */
-  allow?: readonly string[];
+  /**
+   * RLS'e tabi olmayan tablolar ve gerekçeleri. Dizi verilirse gerekçe "no reason given" olur
+   * (yalnızca test/geçici kullanım için); üretim listesi DEFAULT_RLS_ALLOWLIST'tir.
+   */
+  allow?: RlsAllowlist | readonly string[];
   schema?: string;
 }
 
-export const DEFAULT_RLS_ALLOWLIST: readonly string[] = ['schema_migrations'];
+/**
+ * RLS'siz kalmasına izin verilen tablolar — her biri ADR'de gerekçelendirilir. Yeni bir istisna eklemek
+ * = buraya gerekçe yazmak + ADR-0002'ye not düşmek. Global tablolar (users, tenants) M7'de eklenecek.
+ */
+export const DEFAULT_RLS_ALLOWLIST: RlsAllowlist = {
+  schema_migrations:
+    'migration defteri; tenant verisi içermez, yalnızca orbit_migrator okur/yazar (orbit_app hakkı yok)',
+  outbox_events:
+    'transactional outbox (ADR-0003): relay tüm tenantların yayınlanmamış satırlarını TEK sorguda okumak zorunda ' +
+    've orbit_app rolünün BYPASSRLS yetkisi yok. Telafi: tenant_id DEFAULT = app.tenant_id GUC (bağlam yoksa NOT NULL hatası), ' +
+    'outbox_events_tenant_guard trigger (INSERT: tenant eşleşmeli; UPDATE: yalnızca published_at), ' +
+    'sütun bazlı GRANT (orbit_app: SELECT, INSERT, UPDATE(published_at); DELETE yok). Yalnızca packages/db/src/outbox.ts dokunur.',
+};
+
+export function normalizeAllowlist(
+  allow: RlsAllowlist | readonly string[] | undefined,
+): RlsAllowlist {
+  if (allow === undefined) return DEFAULT_RLS_ALLOWLIST;
+  if (Array.isArray(allow)) {
+    return Object.fromEntries((allow as readonly string[]).map((t) => [t, 'no reason given']));
+  }
+  return allow as RlsAllowlist;
+}
 
 interface CoverageRow {
   table: string;
@@ -52,13 +85,13 @@ interface CoverageRow {
 
 /**
  * `public` şemasındaki her tabloyu RLS sözleşmesine göre denetler (M7 kabul kriteri: CI'da policy'siz tablo → fail).
- * Katalog okuması olduğu için uygulama rolüyle de çalışır.
+ * Katalog okuması olduğu için uygulama rolüyle de çalışır. İzinli tablolar raporda kalır (gerekçeli), ihlal sayılmaz.
  */
 export async function checkRlsCoverage(
   sql: Sql,
   options: RlsCoverageOptions = {},
 ): Promise<RlsTableReport[]> {
-  const allow = new Set(options.allow ?? DEFAULT_RLS_ALLOWLIST);
+  const allow = normalizeAllowlist(options.allow);
   const schema = options.schema ?? 'public';
 
   const rows = await sql<CoverageRow[]>`
@@ -81,27 +114,31 @@ export async function checkRlsCoverage(
     ORDER BY c.relname
   `;
 
-  return rows
-    .filter((row) => !allow.has(row.table))
-    .map((row) => {
-      const problems: string[] = [];
+  return rows.map((row) => {
+    const reason = allow[row.table];
+    const problems: string[] = [];
+    // Sahiplik kuralı istisnasızdır: uygulama rolü hiçbir tablonun sahibi olamaz
+    if (row.owner === APP_ROLE) problems.push(`owned by application role "${APP_ROLE}"`);
+    if (reason === undefined) {
       if (!row.has_tenant_column) problems.push('missing tenant_id column');
       if (!row.row_security) problems.push('row level security not enabled');
       if (!row.force_row_security) problems.push('row level security not forced');
       if (!row.has_tenant_policy) problems.push(`missing "${TENANT_POLICY_NAME}" policy`);
-      if (row.owner === APP_ROLE) problems.push(`owned by application role "${APP_ROLE}"`);
       if (!row.app_can_select) problems.push(`"${APP_ROLE}" has no SELECT grant`);
-      return {
-        table: row.table,
-        owner: row.owner,
-        hasTenantColumn: row.has_tenant_column,
-        rowSecurity: row.row_security,
-        forceRowSecurity: row.force_row_security,
-        hasTenantPolicy: row.has_tenant_policy,
-        appCanSelect: row.app_can_select,
-        problems,
-      };
-    });
+    }
+    const report: RlsTableReport = {
+      table: row.table,
+      owner: row.owner,
+      hasTenantColumn: row.has_tenant_column,
+      rowSecurity: row.row_security,
+      forceRowSecurity: row.force_row_security,
+      hasTenantPolicy: row.has_tenant_policy,
+      appCanSelect: row.app_can_select,
+      problems,
+    };
+    if (reason !== undefined) report.allowlisted = { reason };
+    return report;
+  });
 }
 
 export function rlsViolations(reports: readonly RlsTableReport[]): RlsTableReport[] {

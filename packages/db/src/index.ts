@@ -6,6 +6,7 @@ export {
   type CreateDbOptions,
   type Database,
   type DbConnection,
+  type DbExecutor,
   type Schema,
 } from './client.js';
 
@@ -28,14 +29,28 @@ export {
 } from './tenant.js';
 
 export {
+  claimUnpublished,
+  markProcessed,
+  markPublished,
+  outboxStats,
+  publishToOutbox,
+  toEnvelope,
+  type OutboxStats,
+  type ProcessedEventKey,
+  type PublishDeps,
+} from './outbox.js';
+
+export {
   APP_ROLE,
   DEFAULT_RLS_ALLOWLIST,
   MIGRATOR_ROLE,
   RLS_TEMPLATE_PATH,
   TENANT_POLICY_NAME,
   checkRlsCoverage,
+  normalizeAllowlist,
   renderRlsTemplate,
   rlsViolations,
+  type RlsAllowlist,
   type RlsCoverageOptions,
   type RlsTableReport,
 } from './rls.js';

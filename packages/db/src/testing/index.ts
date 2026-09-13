@@ -1,0 +1,118 @@
+/**
+ * @orbit/db/testing — integration test yardımcıları. YALNIZCA test dosyalarından import edilir
+ * (apps/<x>/src taraması migrator DSN'inin uygulama koduna sızmasını zaten engeller).
+ * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
+ */
+import { loadDotEnv } from '@orbit/core';
+import postgres from 'postgres';
+
+import { migrateUp } from '../migrations/runner.js';
+import { MIGRATIONS_DIR } from '../paths.js';
+import { renderRlsTemplate } from '../rls.js';
+
+export interface TestDbUrls {
+  /** Uygulama rolü (orbit_app) → test DB. Test edilen davranış bu bağlantıyla üretilir. */
+  app: string;
+  /** Migrator rolü (orbit_migrator, BYPASSRLS) → test DB. Kurulum ve "gerçek durum" doğrulaması için. */
+  migrator: string;
+  /** Migrator rolü → bakım DB'si (DATABASE_URL_MIGRATOR'daki DB). CREATE/DROP DATABASE buradan yapılır. */
+  maintenance: string;
+  dbName: string;
+}
+
+const DB_NAME_RE = /^[a-z_][a-z0-9_]*$/;
+
+export function withDatabaseName(url: string, dbName: string): string {
+  const parsed = new URL(url);
+  parsed.pathname = `/${dbName}`;
+  return parsed.toString();
+}
+
+/**
+ * `.env`'deki (repo kökü) DATABASE_URL / DATABASE_URL_MIGRATOR alınır (port dahil), DB adı test DB'sine
+ * çevrilir. Ad `_test` içermek zorunda: drop/create edilir, dev DB'si yanlışlıkla düşmesin.
+ */
+export function resolveTestDbUrls(
+  dbName = process.env['TEST_DATABASE_NAME'] ?? 'orbit_test',
+): TestDbUrls {
+  loadDotEnv();
+  const app = process.env['DATABASE_URL'];
+  const migrator = process.env['DATABASE_URL_MIGRATOR'];
+  if (!app || !migrator) {
+    throw new Error(
+      'Integration testler için DATABASE_URL ve DATABASE_URL_MIGRATOR gerekli. ' +
+        'cp .env.example .env && docker compose -f infra/docker-compose.yml up -d',
+    );
+  }
+  if (!DB_NAME_RE.test(dbName) || !dbName.includes('_test')) {
+    throw new Error(
+      `Test DB adı "_test" içermeli ve güvenli bir tanımlayıcı olmalı (drop/create edilir): ${dbName}`,
+    );
+  }
+  return {
+    app: withDatabaseName(app, dbName),
+    migrator: withDatabaseName(migrator, dbName),
+    maintenance: migrator,
+    dbName,
+  };
+}
+
+/** `.env`'deki REDIS_URL (docker compose: redis://localhost:6379). */
+export function resolveTestRedisUrl(): string {
+  loadDotEnv();
+  return process.env['REDIS_URL'] ?? 'redis://localhost:6379';
+}
+
+/** Testlerde kullanılan probe tablosu — migration DEĞİL; rls.sql şablonuyla kurulur. */
+export const PROBE_TABLE = 'rls_probe';
+
+export const PROBE_TABLE_DDL = `
+  CREATE TABLE ${PROBE_TABLE} (
+    id         uuid PRIMARY KEY,
+    tenant_id  uuid NOT NULL,
+    note       text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX ${PROBE_TABLE}_tenant ON ${PROBE_TABLE} (tenant_id, created_at);
+`;
+
+export interface CreateTestDatabaseOptions {
+  /** Gerçek migration'ları uygula (varsayılan true). */
+  migrate?: boolean;
+  /** rls.sql şablonuyla `rls_probe` tablosunu kur (varsayılan false). */
+  probeTable?: boolean;
+}
+
+/**
+ * Test DB'sini sıfırdan kurar: DROP (FORCE) → CREATE → migration'lar (→ probe tablosu).
+ * globalSetup'ta bir kez çağrılır; test dosyaları paralel koşar ve kendi tenant id'leriyle izole olur.
+ */
+export async function createTestDatabase(
+  dbName?: string,
+  options: CreateTestDatabaseOptions = {},
+): Promise<TestDbUrls> {
+  const urls = resolveTestDbUrls(dbName);
+  const opts = { max: 1, onnotice: () => undefined } as const;
+
+  const maintenance = postgres(urls.maintenance, opts);
+  try {
+    await maintenance.unsafe(`DROP DATABASE IF EXISTS "${urls.dbName}" WITH (FORCE)`);
+    await maintenance.unsafe(`CREATE DATABASE "${urls.dbName}"`);
+  } finally {
+    await maintenance.end({ timeout: 5 });
+  }
+
+  if (options.migrate !== false || options.probeTable) {
+    const migrator = postgres(urls.migrator, opts);
+    try {
+      if (options.migrate !== false) await migrateUp(migrator, { dir: MIGRATIONS_DIR });
+      if (options.probeTable) {
+        await migrator.unsafe(PROBE_TABLE_DDL);
+        await migrator.unsafe(renderRlsTemplate(PROBE_TABLE));
+      }
+    } finally {
+      await migrator.end({ timeout: 5 });
+    }
+  }
+  return urls;
+}

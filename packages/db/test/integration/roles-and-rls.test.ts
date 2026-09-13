@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   APP_ROLE,
+  DEFAULT_RLS_ALLOWLIST,
   MIGRATOR_ROLE,
   TENANT_POLICY_NAME,
   checkRlsCoverage,
@@ -93,8 +94,27 @@ describe('database roles and RLS contract', () => {
     const reports = await checkRlsCoverage(app);
 
     expect(reports.map((r) => r.table)).toContain(PROBE_TABLE);
-    expect(reports.map((r) => r.table)).not.toContain('schema_migrations'); // allowlist
     expect(rlsViolations(reports)).toEqual([]);
+
+    // İzinli tablolar rapordan düşmez: gerekçesiyle görünür, ihlal sayılmaz ("sessizce geçme" yok)
+    const allowlisted = reports.filter((r) => r.allowlisted);
+    expect(allowlisted.map((r) => r.table).sort()).toEqual(['outbox_events', 'schema_migrations']);
+    for (const report of allowlisted) {
+      expect(report.allowlisted?.reason.length).toBeGreaterThan(20);
+      expect(report.problems).toEqual([]);
+      expect(report.owner).toBe(MIGRATOR_ROLE);
+    }
+    expect(reports.find((r) => r.table === 'outbox_events')?.allowlisted?.reason).toMatch(
+      /ADR-0003.*trigger/s,
+    );
+    const processed = reports.find((r) => r.table === 'processed_events');
+    expect(processed?.allowlisted).toBeUndefined();
+    expect(processed).toMatchObject({
+      rowSecurity: true,
+      forceRowSecurity: true,
+      hasTenantPolicy: true,
+      problems: [],
+    });
   });
 
   it('checkRlsCoverage flags a table created without the template', async () => {
@@ -117,7 +137,12 @@ describe('database roles and RLS contract', () => {
       // Şablon uygulanınca ihlal kalkar
       await migrator.unsafe(renderRlsTemplate('rls_naked'));
       const after = rlsViolations(
-        await checkRlsCoverage(migrator, { allow: ['schema_migrations', 'rls_no_tenant'] }),
+        await checkRlsCoverage(migrator, {
+          allow: {
+            ...DEFAULT_RLS_ALLOWLIST,
+            rls_no_tenant: 'test: tenant sütunu olmayan geçici tablo',
+          },
+        }),
       );
       expect(after).toEqual([]);
     } finally {

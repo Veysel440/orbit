@@ -1,4 +1,9 @@
-import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import type { PgDatabase } from 'drizzle-orm/pg-core';
+import {
+  drizzle,
+  type PostgresJsDatabase,
+  type PostgresJsQueryResultHKT,
+} from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 
 import * as schema from './schema/index.js';
@@ -6,6 +11,8 @@ import { withTenant, type TenantRef, type TenantTx, type TenantTxConfig } from '
 
 export type Schema = typeof schema;
 export type Database = PostgresJsDatabase<Schema>;
+/** Sorgu çalıştırabilen ortak tip: hem havuz (`Database`) hem transaction (`TenantTx`). */
+export type DbExecutor = PgDatabase<PostgresJsQueryResultHKT, Schema>;
 
 export interface DbConnection {
   /**

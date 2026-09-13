@@ -39,3 +39,21 @@ export { isUuid, isUuidV7, uuidv7, uuidv7Timestamp } from './ids.js';
 export { FixedClock, systemClock, toIsoUtc, type Clock } from './clock.js';
 
 export { loadDotEnv, type LoadDotEnvOptions } from './env.js';
+
+export { silentLogger, type Logger } from './logger.js';
+
+export {
+  AGGREGATE_TYPE_RE,
+  CONSUMER_NAME_RE,
+  EVENT_TYPE_RE,
+  EventContractError,
+  assertDomainEventInput,
+  assertEventType,
+  consumerAccepts,
+  defineConsumer,
+  type ConsumerContext,
+  type ConsumerDefinition,
+  type ConsumerEventTypes,
+  type DomainEventInput,
+  type EventEnvelope,
+} from './events.js';

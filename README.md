@@ -16,7 +16,7 @@ frontend Next.js. Uçtan uca TypeScript.
 ```bash
 pnpm install
 cp .env.example .env
-docker compose -f infra/docker-compose.yml up -d   # Postgres 16, Redis 7, Mailpit
+docker compose -f infra/docker-compose.yml up -d   # Postgres 16 (host :5433), Redis 7 (:6379), Mailpit (:8025)
 pnpm db:migrate
 pnpm dev                                           # api :4000, web :3000, worker
 ```

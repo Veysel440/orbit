@@ -10,7 +10,7 @@ export default defineConfig({
   schema: './src/schema/index.ts',
   out: './.drizzle',
   dbCredentials: {
-    url: process.env['DATABASE_URL'] ?? 'postgresql://orbit:orbit@localhost:5432/orbit_dev',
+    url: process.env['DATABASE_URL'] ?? 'postgresql://orbit:orbit@localhost:5433/orbit_dev',
   },
   strict: true,
   verbose: true,

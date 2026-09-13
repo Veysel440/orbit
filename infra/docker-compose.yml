@@ -9,7 +9,9 @@ services:
       POSTGRES_PASSWORD: orbit
       POSTGRES_DB: orbit_dev
     ports:
-      - '5432:5432'
+      # Host tarafı 5433: bu makinede yerel PostgreSQL servisi 5432'yi dinliyor; aynı porta bağlanmak
+      # konteyner yerine ona gider (kimlik hatası). DSN'ler (.env.example, .mcp.json) 5433 kullanır.
+      - '5433:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

@@ -14,6 +14,9 @@ services:
       - '5433:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Roller (orbit_migrator / orbit_app) yalnızca BOŞ volume'de kurulur. Mevcut volume için:
+      #   docker exec -i orbit-postgres psql -U orbit -d orbit_dev < infra/postgres/init/01-roles.sql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U orbit -d orbit_dev']
       interval: 5s

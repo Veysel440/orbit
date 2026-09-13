@@ -2,7 +2,7 @@
   "mcpServers": {
     "postgres": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://orbit:orbit@localhost:5433/orbit_dev"]
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev"]
     },
     "playwright": {
       "command": "npx",

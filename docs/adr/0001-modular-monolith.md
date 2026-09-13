@@ -1,0 +1,75 @@
+# ADR-0001: Modüler monolit
+
+- **Durum:** Kabul edildi (2026-09-13)
+- **Kapsam:** Tüm backend (apps/api, apps/worker, packages/modules/*)
+- **İlgili:** [Mimari ilkeler #1, #3, #4](../architecture-principles.md), [ADR-0003](./0003-outbox-events.md)
+
+## Bağlam
+
+Ürün 10 işlevsel modülden oluşuyor (M1..M10) ve modüller arasında yoğun bağımlılık var:
+issue yazımı workflow'a, workflow yetkiye, tahta hem workflow'a hem issue'ya, JQL history'ye
+bağlı. Tek geliştirici + Claude Code ile 18 haftada MVP hedefleniyor. Aynı anda şu ihtiyaçlar var:
+
+- Modül sınırlarının **kodda zorlanabilir** olması (Claude Code'un bir modülü uygularken
+  diğerinin tablosuna sorgu yazmasını engellemek).
+- Tek transaction içinde birden fazla aggregate'e dokunabilmek (issue + history + outbox).
+- Operasyonel basitlik: tek DB, tek deploy, tek log akışı, testcontainers ile tek komutta
+  integration test.
+- İleride büyüyen modülleri (search, notifications, integrations) ayrı servise çıkarabilme.
+
+## Karar
+
+**Modüler monolit** kuruyoruz:
+
+1. **İki deploy birimi:** `apps/api` (Fastify, HTTP + WebSocket) ve `apps/worker` (BullMQ
+   consumer'ları, outbox relay, zamanlanmış job'lar). İkisi de aynı `packages/modules/*`
+   kodunu kullanır; fark sadece composition root'tur.
+2. **Her modül bir workspace paketi** (`@orbit/<name>`), standart iç yapı ile
+   (`domain/ application/ infrastructure/ http/ events/`, bkz. [docs/modules/README.md](../modules/README.md)).
+3. **Modüller yalnızca iki kanaldan konuşur:**
+   - Senkron: diğer modülün `src/index.ts` public API'si (tipli fonksiyonlar; *sorgu* ve
+     *aynı transaction'da zorunlu iş kuralı* için — ör. `workflow.transition()` içinde
+     `authz.can()`, `fields.compileSchema()`).
+   - Asenkron: domain event'ler (outbox → Redis). *Yan etkiler* (bildirim, audit, realtime,
+     webhook, arama indeksi, rollup) yalnızca bu kanaldan.
+4. **Yasaklar (lint + review ile zorlanır):**
+   - Başka modülün tablosuna doğrudan SQL/Drizzle sorgusu yok.
+   - `@orbit/<mod>/src/...` derin import yok (`no-restricted-imports`).
+   - Bir modül başka modülün servisini yan etki için senkron çağırmaz.
+5. **Veri sahipliği:** her tablonun tek sahibi modül vardır; şema değişikliği yalnızca sahibi
+   modülün migration'ında yapılır. Paylaşılan okuma ihtiyacı public API'de *query* fonksiyonu
+   olarak açılır.
+
+## Alternatifler
+
+| Seçenek | Neden reddedildi |
+|---|---|
+| **Mikroservisler** (modül başına servis) | Dağıtık transaction (issue + history + outbox), servisler arası authz çağrısı gecikmesi, N tane deploy/CI/observability; tek geliştirici için bakım maliyeti orantısız. Modül sınırları zaten korunduğu için sonradan ayrılabilir. |
+| **Katmanlı düz monolit** (`controllers/ services/ repositories/`) | Modül sınırı yok; Claude Code uzun oturumlarda cross-module sorgular yazar, "büyük çamur topu"na gider. JQL/notification gibi ağır parçalar sonradan ayrılamaz. |
+| **Nx/NestJS modül sistemi** | Fastify + kendi paket sınırlarımız daha az boilerplate; pnpm workspace + Turborepo paket sınırını zaten doğal olarak verir. |
+
+## Sonuçlar
+
+**Olumlu**
+- Tek `pnpm test:int` ile uçtan uca gerçek DB testi; tek transaction garantisi.
+- Modül sınırı ihlali derleme/lint aşamasında yakalanır; review-pr skill'i ve
+  security-reviewer bunu kontrol eder.
+- Bir modül ayrı servise çıkarılacaksa: public API bir HTTP/gRPC istemcisine, event'ler
+  zaten bus'ta → kod değişikliği modül dışına taşmaz.
+
+**Olumsuz / kabul edilen riskler**
+- Tek process'te bir modülün bug'ı (ör. sonsuz döngü) tüm API'yi etkiler → worker ayrı
+  process, ağır işler (rebalance, webhook, fan-out) worker'da.
+- Public API disiplini insan/Claude disiplinine dayanır → ESLint kuralı + CI'da grep
+  (`packages/modules/*/src/infrastructure` içinden başka modülün tablosuna referans).
+- Paylaşılan DB şeması: bir modülün migration'ı diğerini kırabilir → migration'lar elle
+  yazılır, up/down CI'da denenir (ilke #9).
+
+## Uygulama notları
+
+- Composition root: `apps/api/src/server.ts` ve `apps/worker/src/main.ts` modüllerin
+  `register(app, deps)` / `registerConsumers(bus, deps)` fonksiyonlarını çağırır.
+- Bağımlılık enjeksiyonu: DI container yok; her modülün `create<Module>(deps)` fabrikası
+  var, `deps` tipli bir obje (db, clock, outbox, authz…). Testte fake ile değiştirilir.
+- Modüller arası tip paylaşımı `packages/contracts` (zod şemaları) üzerinden; domain
+  tipleri dışarı sızmaz.

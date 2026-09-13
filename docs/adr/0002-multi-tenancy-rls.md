@@ -1,0 +1,86 @@
+# ADR-0002: Çoklu kiracılık — shared schema + `tenant_id` + Postgres Row Level Security
+
+- **Durum:** Kabul edildi (2026-09-13)
+- **Kapsam:** `packages/db` (tenant-scoped client, RLS şablonu), tüm migration'lar, `apps/api` request pipeline
+- **İlgili:** [Mimari ilkeler #2](../architecture-principles.md), [M7 spesifikasyonu](../modules/M7-authz.md), Faz 0 P0.2
+
+## Bağlam
+
+Tek Postgres kümesinde yüzlerce tenant barındırılacak. Gereksinimler:
+
+- **Sıfır sızıntı:** uygulama kodunda unutulmuş bir `WHERE tenant_id = ?` başka müşterinin
+  verisini göstermemeli. Claude Code ile üretilen kodda bu tür hata ihtimali insan kodundan
+  düşük değil; savunma DB katmanında olmalı.
+- **Operasyonel basitlik:** tek migration seti, tek connection pool, tek yedek.
+- **Maliyet:** küçük tenant'lar (10 kullanıcı) ile büyük tenant'lar (10k issue/gün) aynı
+  altyapıda; büyükler için sonradan izole yol açılabilmeli.
+- **Test edilebilirlik:** integration testlerde her test kendi tenant'ını yaratıp paralel
+  çalışabilmeli.
+
+## Karar
+
+1. **Shared database, shared schema.** Her tablo `tenant_id uuid NOT NULL` taşır (global
+   tablolar hariç: `users`, `tenants`; bunlar tenant üyeliği üzerinden erişilir).
+2. **Row Level Security her tabloda açık ve zorunlu:**
+   ```sql
+   ALTER TABLE <t> ENABLE ROW LEVEL SECURITY;
+   ALTER TABLE <t> FORCE ROW LEVEL SECURITY;      -- tablo sahibi bile bypass edemez
+   CREATE POLICY tenant_isolation ON <t>
+     USING      (tenant_id = current_setting('app.tenant_id', true)::uuid)
+     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+   ```
+   Şablon `packages/db/rls.sql`'de; `/new-migration` skill'i her yeni tabloya uygular.
+3. **Tenant bağlamı transaction başında set edilir:** `db.tenant(tenantId, fn)` bir
+   transaction açar, `SET LOCAL app.tenant_id = $1` çalıştırır, callback'e Drizzle `tx` verir.
+   `SET LOCAL` transaction sonunda otomatik sıfırlanır → connection pool'da sızıntı yok.
+   `current_setting(..., true)` ayar yoksa NULL döner → policy hiçbir satırı geçirmez
+   ("tenant set edilmemişse boş küme", hata değil sessiz güvenlik).
+4. **İki DB rolü:** `orbit_migrator` (tablo sahibi, migration çalıştırır, RLS'e tabi değil)
+   ve `orbit_app` (uygulama; tablo sahibi DEĞİL, `FORCE RLS` ile birlikte bypass imkânı yok).
+   `audit_log` üzerinde `orbit_app`'e UPDATE/DELETE verilmez (M9).
+5. **Her index'in ilk sütunu `tenant_id`** (composite PK/index'ler dahil) — RLS filtresi ile
+   index'in örtüşmesi için; db-architect subagent'ı bunu denetler.
+6. **Dedicated DB yolu (v2):** `tenants.database_dsn` + connection router; `db.tenant()`
+   arayüzü değişmez, sadece hangi pool'un kullanıldığı değişir. Bugün kod yazmıyoruz, sadece
+   arayüzü bu genişlemeye kapatmıyoruz.
+7. **CI kontrolü:** `pg_policies` sorgusu ile RLS policy'si olmayan tablo varsa pipeline fail
+   (M7 kabul kriteri). Migration'larda `SECURITY DEFINER` fonksiyon yasak (grep ile).
+
+## Alternatifler
+
+| Seçenek | Değerlendirme |
+|---|---|
+| **Schema-per-tenant** (`tenant_123.issues`) | İzolasyon iyi, ama migration ×N tenant (1000 tenant → 1000 kez ALTER), `search_path` yönetimi, connection pool'da schema başına prepared statement şişmesi, cross-tenant raporlama (admin) zor. Reddedildi. |
+| **Database-per-tenant** | En güçlü izolasyon; en pahalı (N pool, N yedek, N migration). Büyük/regülasyonlu müşteriler için v2'de "dedicated" seçeneği olarak router ile eklenecek; varsayılan değil. |
+| **Sadece uygulama katmanı filtresi** (RLS yok) | Tek unutulan `WHERE` = veri sızıntısı. Kabul edilemez; RLS'in maliyeti (her sorguda ek predicate, index ile ~sıfır) buna değer. |
+| **RLS'i `SET ROLE tenant_x`** ile yapmak | Tenant başına DB rolü → rol yönetimi migration'a döner; `SET LOCAL` GUC yaklaşımı daha hafif ve pooler dostu. |
+
+## Sonuçlar
+
+**Olumlu**
+- Uygulama kodundaki tenant hatası veri sızdırmaz; integration testte "tenant A client'ı ile
+  tenant B satırını oku → 0 satır" her tablo için otomatik doğrulanır.
+- Tek migration seti, tek pool; testcontainers ile her test kendi tenant'ında paralel koşar.
+- Admin/cross-tenant işlemler (faturalama, destek) ayrı `orbit_migrator`/`orbit_admin` rolüyle
+  ve ayrı, denetlenen kod yolundan yapılır.
+
+**Olumsuz / kabul edilen riskler**
+- Her sorguda `current_setting()` çağrısı + ek predicate: planner `tenant_id` index'iyle
+  örtüştürür; ölçüm M7-P4'te. `current_setting` `STABLE` olduğu için sorgu başına bir kez
+  değerlendirilir.
+- **Connection pooler:** PgBouncer *transaction* modunda `SET LOCAL` güvenlidir; *session*
+  modunda `RESET ALL` zorunlu. Karar: transaction mode; `db.tenant()` dışında raw bağlantı
+  kullanımı yasak.
+- RLS `WITH CHECK` nedeniyle `INSERT` sırasında `tenant_id` set'teki değerle eşleşmeli; repository
+  katmanı `tenant_id`'yi ctx'ten alır, dışarıdan parametre olarak kabul etmez.
+- Global tablolar (`users`) tenant'a bağlı değil → erişim `tenant_members` join'i ile ve
+  identity modülünün public API'si üzerinden; başka modül `users`'a doğrudan sorgu atmaz.
+- Büyük tenant'lar "noisy neighbour" olabilir → v2'de dedicated DB yolu; MVP'de rate limit
+  (tenant bazlı) ve `statement_timeout` ile sınırlandırılır.
+
+## Doğrulama
+
+- P0.2 integration testi: iki tenant, çapraz okuma boş; `SET LOCAL` olmadan sorgu boş.
+- M7 CI script'i: RLS policy'siz tablo → fail; `SECURITY DEFINER` → fail.
+- security-reviewer subagent'ı her PR'da "tenant_id filtresi olmayan sorgu / RLS bypass eden
+  raw SQL" maddesini kontrol eder.

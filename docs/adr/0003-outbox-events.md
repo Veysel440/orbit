@@ -1,0 +1,103 @@
+# ADR-0003: Transactional outbox + Redis event bus, idempotent consumer'lar
+
+- **Durum:** Kabul edildi (2026-09-13)
+- **Kapsam:** `packages/core` (event zarfı, bus arayüzü), `packages/db` (`outbox_events`, `processed_events`), `apps/worker` (relay + consumer'lar), tüm modüllerin `events/` klasörü
+- **İlgili:** [Mimari ilkeler #3, #8](../architecture-principles.md), [ADR-0001](./0001-modular-monolith.md), [docs/events.md](../events.md), Faz 0 P0.3
+
+## Bağlam
+
+Bir issue güncellemesinin en az altı yan etkisi var: history/audit, bildirim, realtime
+yayını, giden webhook, arama indeksi, hiyerarşi rollup'ı ve rapor snapshot'ı. Bunları
+komut handler'ında senkron çağırmak:
+
+- handler'ı 6 modüle bağımlı kılar (ADR-0001'i ihlal eder),
+- yanıt süresini yan etkilerin toplamına çıkarır (e-posta, webhook HTTP çağrısı),
+- kısmi başarısızlık üretir: DB commit oldu ama bildirim gitmedi (ya da tersi).
+
+"Önce commit, sonra Redis'e publish" (dual write) da güvenli değil: commit ile publish
+arasında process ölürse event kaybolur; publish önce yapılırsa commit rollback olabilir.
+
+Gereksinimler: **DB'deki her state değişikliği için tam olarak bir event kaydı** (kayıp yok),
+consumer'ların **en az bir kez** teslimatla başa çıkması, event sırasının aynı aggregate için
+korunması, ve bunun testcontainers ile test edilebilmesi.
+
+## Karar
+
+1. **Transactional outbox.** Her state değişikliği, iş verisiyle **aynı transaction'da**
+   `outbox_events` tablosuna yazılır:
+   ```sql
+   CREATE TABLE outbox_events (
+     id             uuid PRIMARY KEY,          -- uuidv7 = event_id, zaman sıralı
+     tenant_id      uuid NOT NULL,
+     aggregate_type text NOT NULL, aggregate_id uuid NOT NULL,
+     event_type     text NOT NULL,             -- 'issue.updated'
+     schema_version int  NOT NULL DEFAULT 1,
+     payload        jsonb NOT NULL,
+     occurred_at    timestamptz NOT NULL DEFAULT now(),
+     published_at   timestamptz                -- null = henüz relay edilmedi
+   );
+   CREATE INDEX outbox_unpublished ON outbox_events (occurred_at) WHERE published_at IS NULL;
+   ```
+   API: `outbox.publish(tx, event)` — sadece INSERT; Redis'e dokunmaz.
+2. **Relay worker** (`apps/worker`): her 200ms `published_at IS NULL` satırlarını
+   `FOR UPDATE SKIP LOCKED` ile (batch 500) çeker, Redis Streams'e (`events:<tenant>` veya tek
+   `events` stream'i, `XADD`) yazar, `published_at = now()` işaretler. Birden fazla relay
+   instance'ı `SKIP LOCKED` sayesinde çakışmadan çalışır. Polling yerine `LISTEN/NOTIFY`
+   ile uyandırma v2 optimizasyonu.
+3. **Consumer modeli:** `defineConsumer(name, eventType, handler)`; her consumer kendi
+   consumer group'u ile (Redis Streams `XREADGROUP`) okur. Bir consumer'ın yavaşlığı
+   diğerini etkilemez; her consumer bağımsız offset taşır.
+4. **Idempotency zorunlu:** her event `event_id` taşır. Consumer, handler'ı çalıştırdığı
+   transaction'da `processed_events (consumer, event_id, processed_at)` tablosuna yazar;
+   PK çakışması → event daha önce işlenmiş → atla. Handler'ın kendi DB yazımları aynı
+   transaction'da olduğundan "işlendi ama kaydedilmedi" durumu yok.
+5. **Sıra garantisi:** aynı aggregate'in event'leri `occurred_at` + uuidv7 ile sıralı yazılır;
+   relay tek batch'i sıralı gönderir. Consumer tarafında tam sıra garantisi *verilmez*
+   (paralel worker'lar); sıraya duyarlı consumer'lar (`is_blocked`, rollup) event'i tetikleyici
+   olarak kullanıp güncel durumu DB'den yeniden okur (event payload'ına değil, kaynağa güvenir).
+6. **Hata yönetimi:** handler hata atarsa event ACK edilmez; BullMQ/Streams retry (5 deneme,
+   exponential backoff), sonra dead-letter (`events:dlq`). DLQ boyutu > 0 alarm (8.3).
+7. **Event sözleşmesi:** payload'lar `schemaVersion` taşır, geriye uyumlu genişler, alan
+   silinmez; katalog `docs/events.md`'de zorunlu güncellenir.
+8. **Senkron istisnası (bilinçli):** issue history yazımı (M9) *aynı transaction'da* yapılır
+   çünkü JQL `WAS` anında tutarlı olmalı. Bu, "yan etki consumer'da" kuralının tek istisnasıdır
+   ve M9 ADR'sinde ayrıca gerekçelendirilir; event yine yayınlanır.
+
+## Alternatifler
+
+| Seçenek | Değerlendirme |
+|---|---|
+| **Senkron servis çağrıları** (`notifications.send()` handler içinde) | Modül bağımlılığı, gecikme, kısmi başarısızlık. Reddedildi (ADR-0001). |
+| **Dual write** (commit + `PUBLISH`) | Event kaybı / hayalet event. Reddedildi. |
+| **CDC (Debezium, wal2json)** | Doğru ve outbox'sız çalışır ama ek altyapı (Kafka Connect / Debezium server), tek geliştirici için ağır. Outbox tablosu zaten CDC ile de okunabilir → ileride geçiş mümkün. |
+| **Postgres `LISTEN/NOTIFY` tek başına** | Bağlantı koparsa bildirim kaybolur, payload 8KB sınırı, consumer group yok. Sadece relay'i uyandırmak için v2'de kullanılabilir. |
+| **BullMQ'ya doğrudan job ekleme (outbox yok)** | Yine dual write. BullMQ'yu relay *sonrası* iş kuyruğu olarak kullanıyoruz (zamanlanmış/gecikmeli job'lar: coalesce, rebalance, digest); event taşıma katmanı Redis Streams. |
+| **Kafka / NATS JetStream** | Daha güçlü stream semantiği; MVP için Redis zaten cache/pubsub/queue için var, ek sistem eklemiyoruz. Bus arayüzü (`EventBus`) soyut → ileride değiştirilebilir. |
+
+## Sonuçlar
+
+**Olumlu**
+- "DB'de değişiklik varsa event vardır" garantisi; consumer'lar yeniden oynatılabilir
+  (`published_at` sıfırlanarak replay).
+- Modüller birbirini tanımaz; yeni yan etki = yeni consumer dosyası, mevcut kod değişmez.
+- Test: outbox tablosu integration testte doğrudan assert edilir ("transition → 1 outbox satırı,
+  payload şu"); consumer'lar in-memory bus ile unit test edilir.
+
+**Olumsuz / kabul edilen riskler**
+- **Gecikme:** relay periyodu (200ms) + consumer → realtime yayını ~300ms. Kabul kriteri
+  (< 300ms) bunu hedefler; metrik `occurred_at → published_at` izlenir, > 5s alarm.
+- **En az bir kez** teslimat → her consumer idempotent olmak zorunda; `processed_events`
+  tablosu büyür → 30 gün sonra partition drop.
+- **Outbox tablosu büyür:** `published_at IS NOT NULL AND occurred_at < now() - 7d` satırları
+  gece job'u ile silinir (ya da aylık partition).
+- Consumer'da sıra garantisi olmaması → payload'a değil güncel duruma güvenme disiplini;
+  review-pr bunu kontrol eder.
+- Eventual consistency UI'da görünür (bildirim sayacı birkaç yüz ms geç) — kabul.
+
+## Doğrulama (P0.3 kabul kriterleri)
+
+- Unit: `outbox.publish` transaction rollback'te satır bırakmaz; `defineConsumer` aynı
+  `event_id`'yi ikinci kez almayı atlar.
+- Integration (testcontainers Postgres + Redis): insert → relay → stream'de mesaj; relay
+  process'i öldürülüp yeniden başlatılınca kayıp/duplicate yok; iki relay instance'ı
+  `SKIP LOCKED` ile aynı satırı işlemiyor.

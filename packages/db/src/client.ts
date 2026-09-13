@@ -2,19 +2,29 @@ import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 
 import * as schema from './schema/index.js';
+import { withTenant, type TenantRef, type TenantTx, type TenantTxConfig } from './tenant.js';
 
 export type Schema = typeof schema;
 export type Database = PostgresJsDatabase<Schema>;
 
 export interface DbConnection {
-  /** Drizzle query builder (şema tipli). */
+  /**
+   * Drizzle query builder (şema tipli). Tenant bağlamı TAŞIMAZ: RLS nedeniyle tenant tablolarında
+   * boş küme görür. Uygulama kodu tenant verisi için yalnızca `tenant()` kullanır.
+   */
   db: Database;
-  /** Alt seviye postgres.js bağlantısı — migration ve raw SQL için. */
+  /** Alt seviye postgres.js bağlantısı — raw SQL, health check. */
   sql: Sql;
+  /**
+   * Tenant-scoped transaction: `set_config('app.tenant_id', $1, true)` (= SET LOCAL) + Drizzle `tx`.
+   * Bağlantı rolü RLS'i atlayabiliyorsa (superuser/BYPASSRLS) `RlsBypassRoleError` fırlatır.
+   */
+  tenant<T>(ref: TenantRef, fn: (tx: TenantTx) => Promise<T>, config?: TenantTxConfig): Promise<T>;
   close(): Promise<void>;
 }
 
 export interface CreateDbOptions {
+  /** Uygulama rolü DSN'i (`orbit_app`). Migrator DSN'i buraya verilmez; verilirse tenant() reddeder. */
   url: string;
   /** Havuz boyutu (worker/api için ayrı ayarlanır). */
   max?: number;
@@ -22,15 +32,13 @@ export interface CreateDbOptions {
 }
 
 /**
- * Havuzlu bağlantı oluşturur. Tenant bağlamı taşımaz — uygulama kodu bunu doğrudan DEĞİL,
- * P0.2'de eklenecek `db.tenant(tenantId, fn)` (transaction + `SET LOCAL app.tenant_id`) üzerinden kullanır.
- * Bkz. docs/adr/0002-multi-tenancy-rls.md.
+ * Havuzlu bağlantı oluşturur. Bkz. docs/adr/0002-multi-tenancy-rls.md.
  */
 export function createDb(options: CreateDbOptions): DbConnection {
   const sql = postgres(options.url, {
     max: options.max ?? 10,
     connection: { application_name: options.applicationName ?? 'orbit' },
-    // RLS `SET LOCAL` ile birlikte prepared statement'lar transaction pooler'da sorun çıkarabilir (PgBouncer tx mode)
+    // RLS `set_config` ile birlikte prepared statement'lar transaction pooler'da sorun çıkarabilir (PgBouncer tx mode)
     prepare: false,
     onnotice: () => undefined,
   });
@@ -39,6 +47,7 @@ export function createDb(options: CreateDbOptions): DbConnection {
   return {
     db,
     sql,
+    tenant: (ref, fn, config) => withTenant(db, ref, fn, config),
     close: () => sql.end({ timeout: 5 }),
   };
 }

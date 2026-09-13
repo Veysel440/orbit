@@ -5,12 +5,12 @@
  */
 import { migrateDown, migrateUp, migrationStatus } from '../migrations/runner.js';
 import { MIGRATIONS_DIR } from '../paths.js';
-import { cliLogger, fail, withConnection } from './shared.js';
+import { cliLogger, fail, withMigratorConnection } from './shared.js';
 
 const [command = 'up', arg] = process.argv.slice(2);
 
 try {
-  await withConnection(async (sql) => {
+  await withMigratorConnection(async (sql) => {
     switch (command) {
       case 'up':
         await migrateUp(sql, { dir: MIGRATIONS_DIR, logger: cliLogger });

@@ -23,7 +23,8 @@
     "db:generate": "pnpm --filter @orbit/db db:generate",
     "db:migrate": "pnpm --filter @orbit/db db:migrate",
     "db:seed": "pnpm --filter @orbit/db db:seed",
-    "db:reset": "pnpm --filter @orbit/db db:reset"
+    "db:reset": "pnpm --filter @orbit/db db:reset",
+    "db:check-rls": "pnpm --filter @orbit/db db:check-rls"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

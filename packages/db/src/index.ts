@@ -10,6 +10,29 @@ export {
 } from './client.js';
 
 export {
+  RlsBypassRoleError,
+  currentTenantId,
+  resolveTenantId,
+  withTenant,
+  type TenantRef,
+  type TenantTx,
+  type TenantTxConfig,
+} from './tenant.js';
+
+export {
+  APP_ROLE,
+  DEFAULT_RLS_ALLOWLIST,
+  MIGRATOR_ROLE,
+  RLS_TEMPLATE_PATH,
+  TENANT_POLICY_NAME,
+  checkRlsCoverage,
+  renderRlsTemplate,
+  rlsViolations,
+  type RlsCoverageOptions,
+  type RlsTableReport,
+} from './rls.js';
+
+export {
   MigrationParseError,
   MigrationPlanError,
   parseMigration,

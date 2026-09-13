@@ -19,7 +19,8 @@
       "outputs": []
     },
     "test:int": {
-      "cache": false
+      "cache": false,
+      "env": ["DATABASE_URL", "DATABASE_URL_MIGRATOR", "TEST_DATABASE_NAME"]
     },
     "test:e2e": {
       "cache": false

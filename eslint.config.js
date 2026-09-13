@@ -13,8 +13,9 @@ export default [
       '**/.turbo/**',
       '**/coverage/**',
       '**/.drizzle/**',
-      'apps/web/next-env.d.ts',
-      'pnpm-lock.yaml',
+      // üretilen dosyalar (anchored pattern yerine `**/` — Windows'ta non-ASCII kök yolunda anchored eşleşme başarısız oluyor)
+      '**/next-env.d.ts',
+      '**/pnpm-lock.yaml',
     ],
   },
   js.configs.recommended,

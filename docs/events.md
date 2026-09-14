@@ -64,7 +64,10 @@ Replay: DLQ kaydındaki `fields` yeniden `orbit:events`'e XADD edilir; `processe
 | `worklog.added` / `worklog.updated` / `worklog.deleted` | worklog | worklogId, issueId, seconds | issues(denormalize), reporting, notifications |
 | `sprint.started` / `sprint.completed` / `sprint.scope_changed` | reporting | sprintId, issueIds | reporting(snapshot), notifications |
 | `workflow.published` | workflow | workflowId, version, mapping | workflow(migration job) |
-| `authz.changed` | authz/identity | userIds? projectId? | authz(cache), realtime(kick) |
+| `authz.changed` | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema`; aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz` | authz(cache-invalidator), realtime(kick, M3), audit(M9) |
+| `tenant_member.updated` / `tenant_member.removed` *(planlanan, identity)* | identity | userId, status, isTenantAdmin | authz(cache-invalidator, referential-cleanup) |
+| `group_member.added` / `group_member.removed` / `group.deleted` *(planlanan, identity)* | identity | groupId, userId · `group.deleted`: groupId, memberIds | authz(cache-invalidator, referential-cleanup) |
+| `project.updated` / `project.deleted` *(planlanan, M1)* | projects | projectId, changes[] (`lead` alanı authz için) | authz(cache-invalidator, referential-cleanup), realtime, audit |
 | `vcs.commit_linked` / `vcs.pr_merged` / `vcs.pipeline_finished` | integrations | issueIds, entity | workflow(post-function), notifications, realtime |
 | `webhook.received` | integrations | deliveryId | integrations(process) |
 
@@ -81,4 +84,4 @@ type FieldChange = {
 };
 ```
 
-_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` sözleşmesi M7 authz planında (§8, [M7-authz.plan.md](./modules/M7-authz.plan.md)) kesinleşti; "planlanan" satırlar identity ve M1 planlarında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._

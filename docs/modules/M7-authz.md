@@ -30,28 +30,61 @@ proje bazlı roller, grup üyelikleri, "assignee kendi issue'sunu düzenleyebili
   SAML v2.
 
 ## Veri modeli
-_Plan aşamasında doldurulur (`/plan-module authz`, `/plan-module identity`)._
+**authz** (plan §5, [M7-authz.plan.md](./M7-authz.plan.md)): `project_roles` (yerleşik `admin|developer|viewer` + özel),
+`project_role_actors` (proje × rol × user|group), `permission_schemes` (tenant başına tam 1 varsayılan),
+`permission_grants` (permission × grantee tipi `anyone_logged_in|user|group|project_role|project_lead|assignee|reporter`
+× koşul `[{field, in}]`), `project_permission_schemes` (proje → scheme; **spec'teki `projects.permission_scheme_id`
+yerine authz sahipli tablo**, ADR-0004). Hepsi RLS'li; FK'lar bileşik `(tenant_id, x_id)`; grant tekilliği
+`UNIQUE NULLS NOT DISTINCT`. Varsayılan roller/scheme `provisionTenantDefaults()` ile (migration değil).
+**identity** tabloları (`tenants`, `users`, `tenant_members`, `groups`, `group_members`, `sessions`, `api_tokens`)
+`/plan-module identity` ile planlanır.
 
 ## Yetki değerlendirme algoritması
-_Plan aşamasında doldurulur._
+Saf `evaluate(effectiveRules, actor, permission, scope) → Decision` (plan §6.4): üyelik aktif mi → API token
+scope → tenant admin (her şeyi geçer) → `*_own` sahiplik (`scope.ownerId`) → grant'ler (statik: anyone/user/group/
+project_role/project_lead; dinamik: assignee/reporter yalnızca `scope.issue` ile; koşullar issue öznitelikleri
+üzerinde, değerler **id**). `Decision.reason ∈ tenant_admin|grant|not_member|token_scope|not_owner|owner_required|no_grant`.
+Etkin kural kümesi (kullanıcı, proje) başına cache'lenir: L1 process içi 500 ms + Redis 300 s, generation
+token'larıyla event tabanlı geçersizleme (plan §7.5). `browsableProjects()` küme hesabı issue'suz tamdır çünkü
+`project.browse` koşul alamaz (M4 için kritik). Katalog: 24 izin (plan §6.1); `issue.edit_own` yok, `link.manage`
+→ `issue.link`, `project.view` (M3) → `project.browse`.
 
 ## Request pipeline
-_Plan aşamasında doldurulur._
+`error-mapper → authenticate (session/Bearer → Actor) → tenantContext (tenant çözümü + tenant_members taze okuma;
+üye değil/askıda → 403/404) → route: db.tenant(ctx, tx => … authz.assert(ctx, actor, perm, scope) …)`.
+authz yalnızca `request.ctx = { tenantId, requestId, actor }` şekline bağımlıdır (`@orbit/contracts`);
+authenticate/tenantContext plugin'leri identity planında.
 
 ## Edge case'ler
-_Plan aşamasında doldurulur._
+Plan §2 ve §6.4: `project.browse` diğer izinlerin ön koşulu değildir ("atanan ama projeyi göremeyen" olabilir; UI
+browse'u ayrıca arar); admin-ama-browse-yok kullanıcı tüm redlerde 404 alır (politika); üye olmayan/askıdaki
+kullanıcının stale rol aktörü satırı etkisizdir; `anyone_logged_in` aktif üyelik ister; koşul alanı snapshot'ta yoksa
+sessiz red (fırlatmaz); `*_own` izin `ownerId`'siz → `owner_required`; token scope tenant admin'i de daraltır;
+`can()` proje varlığını kontrol etmez (çağıran 404 verir); grup silme / üyelik kaldırma / proje silme →
+`authz.referential-cleanup` consumer'ı; varsayılan scheme değişimi yalnızca satırsız (eski) projeleri etkiler.
 
 ## API
-_Plan aşamasında doldurulur._
+Plan §7.2-7.3 (modül API'si) ve §9 (HTTP): `GET /permissions` · CRUD `/project-roles` · CRUD `/permission-schemes`
+(+ `PUT /permission-schemes/default`, `/permission-schemes/:id/grants`) · `GET|PUT /projects/:idOrKey/permission-scheme`
+· `GET /projects/:idOrKey/roles`, `PUT /projects/:idOrKey/roles/:roleId/actors` · `GET /projects/:idOrKey/permissions/me`
+· `GET /me/browsable-projects`. 404/403 politikası: [docs/api/README.md](../api/README.md). Modüller arası:
+`can / canAny / assert / explain / effectivePermissions / browsableProjects / filterUsersWithPermission /
+usersWithPermission / projectAuthz.initProject / provisionTenantDefaults`.
 
 ## Test stratejisi
-_Plan aşamasında doldurulur._
+Plan §11: izin matrisi `test/fixtures/permission-matrix.csv` (**167 satır**; sütunlar `id,subject,project,permission,
+issue,owner,expected,reason,http,note`; 10 kullanıcı × 3 scheme, 7 grantee tipi, token scope'ları, `own` durumları)
+hem saf `evaluate()` hem gerçek Postgres + Redis yığınında; repository/RLS/bileşik-FK integration testleri;
+invalidation ≤ 1 s (API yolu); `can()` p99 < 2 ms (L1) ölçümü; fast-check property testleri (monotonluk, admin,
+own); HTTP `app.inject` testleri.
 
 ## Kabul kriterleri
 - [ ] Yeni tablo eklendiğinde RLS policy yoksa CI fail (script: `pg_policies` kontrolü)
-- [ ] İzin matrisi testi yeşil; `can()` p99 < 2ms (cache hit)
-- [ ] Yetkisiz kaynak 404/403 policy'si dokümante ve tutarlı
+- [ ] İzin matrisi testi yeşil (saf + tam yığın); `can()` p99 < 2ms (cache hit)
+- [ ] Yetkisiz kaynak 404/403 policy'si dokümante ([docs/api/README.md](../api/README.md)) ve matris `http` sütunuyla testli
+- [ ] Yetki değişikliği ≤ 1 s içinde etkili (integration testi)
 - [ ] security-reviewer subagent raporunda blocker yok
 
 ## Durum
-Henüz başlanmadı.
+- **authz:** plan onaylandı (2026-09-14) → [M7-authz.plan.md](./M7-authz.plan.md), [ADR-0004](../adr/0004-authz-model.md). Uygulama (M7-P3) identity sonrasında.
+- **identity:** planlanmadı (`/plan-module identity`, M7-P2).

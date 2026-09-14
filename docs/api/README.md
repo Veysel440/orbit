@@ -10,6 +10,33 @@ Tüm hatalar `{ "error": { "code", "message", "details?", "requestId" } }` biçi
 `NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `INTERNAL` 500.
 Her yanıt `x-request-id` (uuidv7) taşır.
 
+## Kimlik doğrulama (M7, [ADR-0005](../adr/0005-authentication.md))
+
+| Kimlik bilgisi | Nasıl gönderilir | Not |
+|---|---|---|
+| Oturum çerezi | `Cookie: orbit_sid=<tenantId>.<secret>` (prod'da `__Host-orbit_sid`; `HttpOnly; SameSite=Lax; Path=/; Secure`) | OIDC login (`GET /auth/oidc/start?tenant=<slug>`) ile verilir; absolute 30 gün, idle 7 gün. Çerezle gelen **mutasyon** isteklerinde (POST/PUT/PATCH/DELETE, `/auth/logout` dahil) `X-Requested-With: orbit` başlığı zorunludur (403 `CSRF_HEADER_REQUIRED`) |
+| API token | `Authorization: Bearer orbt_<tenantId>_<secret>` | `POST /me/api-tokens` ile bir kez gösterilir; `scopes ⊆ {read, write, admin}` izin kümesini daraltır; Bearer varsa çerez dikkate alınmaz, geçersiz Bearer çereze düşmez |
+
+Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `authenticated` (`/auth/logout`, `/me`, `/me/sessions*` — askıdaki üye de erişir), `member` (geri kalan her şey; aktif üyelik şart). Auth/me/token yanıtları `Cache-Control: no-store`.
+
+> ### ⚠️ Dağıtım kısıtı — web ve API **aynı site** olmalı
+>
+> CSRF korumasının tabanı `SameSite=Lax` çerezdir. Bu yalnızca web uygulaması ile API **aynı kayıtlı alan** altındaysa çalışır
+> (ör. `app.orbit.example` ↔ `api.orbit.example`; yerelde `localhost:3000` ↔ `localhost:4000`).
+> Web ve API **farklı sitelere** (ör. `orbit-web.vercel.app` ↔ `api.orbit.example`) dağıtılırsa tarayıcı çerezi göndermez;
+> "çalışsın diye" `SameSite=None; Secure` yapıldığında ise CSRF koruması **sessizce** yalnızca `X-Requested-With` başlığına
+> ve CORS allowlist'ine (M7-P4) kalır. Böyle bir dağıtım kararı bilinçli verilmeli, çift-token CSRF (M7-P4) devreye
+> alınmalı ve bu blok güncellenmelidir. Prod deploy kontrol listesinde doğrulanır.
+
+| Durum | Yanıt |
+|---|---|
+| Kimlik bilgisi yok / geçersiz / süresi dolmuş / üyelik silinmiş (oturum CASCADE) | **401** `UNAUTHORIZED` (+ çerez temizlenir) |
+| Üyelik askıda | **403** `FORBIDDEN`, `details.reason = MEMBERSHIP_SUSPENDED` (oturum iptal edilmez; `/me` ve `/auth/logout` çalışır) |
+| Tenant silinmiş (`deleted_at`) | login start'ta **404**; doğrulanmış özne için **403** `TENANT_UNAVAILABLE` |
+| Login: üye değil / e-posta doğrulanmamış / akış geçersiz | tarayıcı akışı → `WEB_URL/login?error=NOT_A_MEMBER \| EMAIL_NOT_VERIFIED \| FLOW_INVALID` |
+| Tenant admin değil (üye/grup/rol/scheme yönetimi) | **403** |
+| Son aktif tenant admin'i düşürme/askıya alma/çıkarma | **409** `CONFLICT`, `details.reason = LAST_TENANT_ADMIN` |
+
 ## Yetki reddi politikası: 404 mü 403 mü? (M7, [ADR-0004](../adr/0004-authz-model.md))
 
 `authz.assert(actor, permission, { projectId, … })` reddettiğinde:
@@ -28,6 +55,8 @@ kapalı/tek-tenant kurulumlar için). Bu politika izin matrisi testinin `http` s
 ## MVP'de tenant-genel izinler
 
 MVP'de tenant düzeyinde tek yetki bayrağı vardır: `tenant_members.is_tenant_admin`.
-**Proje yaratma (`POST /projects`), grup/rol/permission-scheme yönetimi ve scheme atama yalnızca
-tenant admin'e açıktır.** Jira'daki "global permissions" (create projects, browse users, bulk change…)
-v2'de `tenant_permissions` tablosuyla gelir (M7 planı §13, karar Q3).
+**Proje yaratma (`POST /projects`), üye davet/askıya alma, grup/rol/permission-scheme yönetimi ve scheme
+atama yalnızca tenant admin'e açıktır.** Jira'daki "global permissions" (create projects, browse users,
+bulk change…) v2'de `tenant_permissions` tablosuyla gelir (M7 authz planı §13, karar Q3).
+**Tenant yaratma HTTP'de yoktur** (MVP tek tenant): `pnpm tenant:create -- --slug … --admin-email …`
+ve `pnpm db:seed` (ADR-0005 karar 10); self-serve kayıt v2.

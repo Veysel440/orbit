@@ -309,7 +309,7 @@ type Decision = { allowed: boolean; reason: DecisionReason; rule?: { granteeType
 ### 6.4 Değerlendirme algoritması — `evaluate(eff, actor, permission, scope): Decision` (saf)
 ```
 1. eff.membership !== 'active'                     → deny(not_member)        (invited/suspended/none; anyone_logged_in bile geçmez)
-2. actor.kind === 'api_token' && !scopeCovers(actor.tokenScopes, class(permission)) → deny(token_scope)   (tenant admin dahil daraltır)
+2. actor.tokenScopes !== undefined && !scopeCovers(actor.tokenScopes, class(permission)) → deny(token_scope)   (tenant admin dahil daraltır; kind'a değil scope VARLIĞINA bakılır — servis hesabı token'ı kind='service' ile gelir, identity planı K10/§13-12)
 3. eff.isTenantAdmin                               → allow(tenant_admin)     (own/koşul/grant bakılmaz)
 4. own(permission):  scope.ownerId yok → deny(owner_required); ownerId !== actor.userId → deny(not_owner)
 5. for rule in eff.rules where rule.permission === permission (statik önce, sonra dinamik):
@@ -411,7 +411,8 @@ Faz 1 stub `ProjectsReadPort`: `findById` → `{ id, key: id, leadId: null, arch
 | scheme.created/updated (etkisiz) | – | – |
 | grant.added/removed, grants.replaced, scheme.deleted, scheme.default_changed, role.deleted, role.created/updated(etkisiz) | **t** | (t) |
 | role_actors.replaced(p), project_scheme.assigned(p), initProject(p), project lead değişimi(p), project.deleted(p) | **p** | **b** |
-| tenant_member.updated/removed(u), group_member.added/removed(u) | **u** | **u** |
+| tenant_member.updated/removed(u), group_members.changed (added ∪ removed her u) | **u** | **u** |
+| group_members.changed / group.deleted `bulk: true` (> 500 kullanıcı; listeler boş) | **t** | (t) |
 | group.deleted (üyeler artık bilinmiyor; identity payload'a `memberIds` koyarsa → u) | **t** | (t) |
 | cleanup (consumer'ın kendi event'i) | silinen satırlara göre: p / u / t | b |
 
@@ -446,10 +447,10 @@ payload: {
 ### 8.2 Dinlenen (consumer'lar, `apps/worker`)
 | Consumer | eventTypes | İş |
 |---|---|---|
-| `authz.cache-invalidator` | `authz.changed`, `tenant_member.updated`, `tenant_member.removed`, `group_member.added`, `group_member.removed`, `group.deleted`, `project.updated` (`changes[]` içinde `lead` varsa: eski+yeni lead → u, proje → p+b), `project.deleted` | `invalidate` bloğuna / event türüne göre gen token'larını yeniler (§7.5 tablosu). Redis yan etkisi tx dışı; retry'da tekrar SET zararsız (ekstra miss) |
+| `authz.cache-invalidator` | `authz.changed`, `tenant_member.updated`, `tenant_member.removed`, `group_members.changed`, `group.deleted`, `project.updated` (`changes[]` içinde `lead` varsa: eski+yeni lead → u, proje → p+b), `project.deleted` | `invalidate` bloğuna / event türüne göre gen token'larını yeniler (§7.5 tablosu). Redis yan etkisi tx dışı; retry'da tekrar SET zararsız (ekstra miss) |
 | `authz.referential-cleanup` | `group.deleted`, `tenant_member.removed`, `project.deleted` | `project_role_actors` / `permission_grants` (grantee) / `project_permission_schemes` satırlarını siler (ctx.tx), `authz.changed{cleanup}` yayınlar (aynı tx). Idempotent (ikinci koşuda 0 satır) |
 
-Identity/projects event adları ve payload beklentileri (**öneri**, identity ve M1 planlarında kesinleşir; docs/events.md'ye "planlanan" olarak yazılır): `tenant_member.updated { userId, status, isTenantAdmin }`, `tenant_member.removed { userId }`, `group_member.added/removed { groupId, userId }`, `group.deleted { groupId, memberIds }` (memberIds yoksa tenant bump), `project.updated { projectId, changes: FieldChange[] }` (`field: 'lead'`), `project.deleted { projectId }`. Consumer'lar `createAuthzConsumers({ cache, clock, log })` fabrikasından gelir (ConsumerContext'te Redis yok → closure).
+Identity event'leri identity planında kesinleşti (2026-09-14, [M7-identity.plan.md](./M7-identity.plan.md) §8): `tenant_member.updated { userId, status, isTenantAdmin, previous }`, `tenant_member.removed { userId, removedBy }`, `group_members.changed { groupId, added[], removed[], bulk }` (K11: added/removed çifti yerine tek event; `bulk: true` → tenant gen), `group.deleted { groupId, name, memberIds, bulk }`. Projects event'leri **öneri** (M1 planında kesinleşir): `project.updated { projectId, changes: FieldChange[] }` (`field: 'lead'`), `project.deleted { projectId }`. Consumer'lar `createAuthzConsumers({ cache, clock, log })` fabrikasından gelir (ConsumerContext'te Redis yok → closure).
 
 ---
 
@@ -479,7 +480,7 @@ Aktör/tenant `getContext(request): RequestContext` ile alınır (`RequestContex
 ## 10. Composition root değişiklikleri
 - `apps/api`: `ioredis` bağımlılığı; `REDIS_URL` **zorunlu** (M7-P3; bugün `optional`); `createDb` + `new Redis(REDIS_URL, { enableOfflineQueue: false, commandTimeout: 50, maxRetriesPerRequest: 1, lazyConnect: true })` (fail-fast, §7.5); `createAuthz({ clock, log, cache: createRedisCacheStore(redis), identity: identityModule.readPort ?? stub, projects: projectsStub, l1: { ttlMs: 500, maxEntries: 20_000 }, hideAsNotFound: true })`; `registerAuthzRoutes(app, { db, authz, getContext })`. Kapanışta `redis.quit()`. `apps/api/test/unit/config.test.ts` kaynak taraması (migrator DSN yasağı) etkilenmez.
 - `apps/worker`: `consumers.push(...createAuthzConsumers({ cache: createRedisCacheStore(cacheConnection), clock, log }))`; `cacheConnection` = ayrı Redis bağlantısı (bloklayan XREADGROUP bağlantısı paylaşılmaz).
-- `packages/db/src/cli/seed.ts` (M7-P2 ile): tenant yaratma + `provisionTenantDefaults` **uygulama rolüyle** (`withAppConnection` → `createDb(app)` → `db.tenant(newTenantId, …)`) çalışır; migrator bağlantısı `RlsBypassRoleError` alır. Bu plan seed'e dokunmaz; sözleşme notu identity planına.
+- Seed/CLI (identity planı K12): `apps/api/src/cli/{seed,tenant}.ts` **uygulama rolüyle** (`createDb(DATABASE_URL)` → `db.tenant(newTenantId, …)`); `packages/db` seed'i kaldırılır. identity `tenants.create` provisioning'i `TenantProvisioningPort` üzerinden çağırır: P2'de no-op, **P3'te `authz.provisionTenantDefaults` takılır** ve P2'de yaratılmış tenant'lar `pnpm tenant:provision` ile tamamlanır. Migrator bağlantısı `db.tenant()`'ta `RlsBypassRoleError` alır (bu yüzden seed migrator ile çalışamaz).
 - identity `createTenant` (M7-P2): `tenantId = uuidv7()` **önce** üretilir, `tenants` (global) satırı ve `provisionTenantDefaults` aynı `db.tenant(tenantId, tx => …)` içinde (WITH CHECK: authz satırlarının `tenant_id` = GUC).
 
 ---
@@ -561,7 +562,7 @@ Dokunulmayan: `outbox`/`processed_events`, `rls.ts` allowlist, `apps/web`.
 4. **K11/K12 – senkron çağrılar** (`provisionTenantDefaults` identity tx'inde, `initProject` M1 tx'inde) — "yan etki consumer'da" kuralının belgelenmiş istisnaları (invariant gereği). Öneri: kabul; ADR-0004'e not.
 5. **Cache staleness ≤ ~1 s** (revocation dahil; worker Redis kesintisinde L2 TTL 300 s üst sınır) ve scheme/grant değişimlerinin tenant-genel bump'ı (proje kapsamlı değişimler proje-gen'iyle sınırlı). Öneri: kabul.
 6. **`REDIS_URL` api'de zorunlu** olur (M7-P3); api Redis istemcisi fail-fast ayarlı. Öneri: kabul.
-7. **Identity/projects event adları ve payload'ları** (`tenant_member.*`, `group_member.*`, `group.deleted{memberIds}`, `project.updated{changes:[lead]}`, `project.deleted`) bu planda varsayım; identity/M1 planlarında kesinleşir.
+7. **Identity/projects event adları ve payload'ları:** identity tarafı kesinleşti (2026-09-14, identity planı §8: `tenant_member.updated/removed`, `group_members.changed{added,removed,bulk}`, `group.deleted{memberIds,bulk}`); projects tarafı (`project.updated{changes:[lead]}`, `project.deleted`) M1 planında kesinleşir.
 8. **Migration numarası** 0003 varsayımı (identity 0002'yi alırsa). Uygulama anında "son + 1".
 9. **K13 – plan dosyası adı** `M7-authz.plan.md` + skill glob düzeltmesi. Alternatif: `authz.plan.md` (skill'e uyar, README'ye uymaz).
 10. Koşul alanı `status`/`issue_type` değerleri **id** mi **ad** mı? Öneri: id (M2/M1 yeniden adlandırmaya dayanıklı); UI adı gösterir. M1/M2 planlarında teyit.

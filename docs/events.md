@@ -65,8 +65,15 @@ Replay: DLQ kaydındaki `fields` yeniden `orbit:events`'e XADD edilir; `processe
 | `sprint.started` / `sprint.completed` / `sprint.scope_changed` | reporting | sprintId, issueIds | reporting(snapshot), notifications |
 | `workflow.published` | workflow | workflowId, version, mapping | workflow(migration job) |
 | `authz.changed` | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema`; aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz` | authz(cache-invalidator), realtime(kick, M3), audit(M9) |
-| `tenant_member.updated` / `tenant_member.removed` *(planlanan, identity)* | identity | userId, status, isTenantAdmin | authz(cache-invalidator, referential-cleanup) |
-| `group_member.added` / `group_member.removed` / `group.deleted` *(planlanan, identity)* | identity | groupId, userId · `group.deleted`: groupId, memberIds | authz(cache-invalidator, referential-cleanup) |
+| `tenant.created` / `tenant.updated` | identity | slug, name, plan / changes[] | audit |
+| `user.created` / `user.updated` | identity | userId, kind, email, name / userId, changes[] — **yalnızca komutun çalıştığı tenant'ın outbox'ına** yazılır (kullanıcı görüntü verisi canlı okunur ya da kısa TTL ile cache'lenir) | audit, notifications |
+| `tenant_member.invited` | identity | userId, email, isTenantAdmin, invitedBy | audit, notifications(v2 davet e-postası) |
+| `tenant_member.updated` | identity | userId, status, isTenantAdmin, previous{status,isTenantAdmin} | authz(cache-invalidator), audit |
+| `tenant_member.removed` | identity | userId, removedBy — sessions/api_tokens/group_members CASCADE ile silinir (bu event onların audit kaydıdır) | authz(cache-invalidator, referential-cleanup), audit, notifications(job iptali) |
+| `group.created` / `group.updated` / `group.deleted` | identity | groupId, name / changes[] / groupId, name, memberIds[], bulk (> 500 üye → memberIds boş, `bulk: true`) | authz(deleted: cleanup + invalidation; bulk → tenant gen), audit |
+| `group_members.changed` | identity | groupId, added[], removed[], bulk (tek komut = tek event; > 500 değişiklik → listeler boş, `bulk: true`) | authz(cache-invalidator: added ∪ removed → kullanıcı gen'i; bulk → tenant gen), audit |
+| `auth.session_created` / `auth.session_revoked` / `auth.login_failed` | identity | sessionId, userId, method, ip?, userAgent? / sessionId, userId, reason / reason, email?, issuer? | audit(`auth`) |
+| `api_token.created` / `api_token.revoked` | identity | tokenId, userId, name, scopes, expiresAt? / tokenId, userId, reason | audit |
 | `project.updated` / `project.deleted` *(planlanan, M1)* | projects | projectId, changes[] (`lead` alanı authz için) | authz(cache-invalidator, referential-cleanup), realtime, audit |
 | `vcs.commit_linked` / `vcs.pr_merged` / `vcs.pipeline_finished` | integrations | issueIds, entity | workflow(post-function), notifications, realtime |
 | `webhook.received` | integrations | deliveryId | integrations(process) |
@@ -84,4 +91,4 @@ type FieldChange = {
 };
 ```
 
-_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` sözleşmesi M7 authz planında (§8, [M7-authz.plan.md](./modules/M7-authz.plan.md)) kesinleşti; "planlanan" satırlar identity ve M1 planlarında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` sözleşmesi M7 authz planında (§8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri M7 identity planında (§8, [M7-identity.plan.md](./modules/M7-identity.plan.md)) kesinleşti; `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._

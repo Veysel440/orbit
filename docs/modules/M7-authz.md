@@ -36,8 +36,11 @@ proje bazlı roller, grup üyelikleri, "assignee kendi issue'sunu düzenleyebili
 × koşul `[{field, in}]`), `project_permission_schemes` (proje → scheme; **spec'teki `projects.permission_scheme_id`
 yerine authz sahipli tablo**, ADR-0004). Hepsi RLS'li; FK'lar bileşik `(tenant_id, x_id)`; grant tekilliği
 `UNIQUE NULLS NOT DISTINCT`. Varsayılan roller/scheme `provisionTenantDefaults()` ile (migration değil).
-**identity** tabloları (`tenants`, `users`, `tenant_members`, `groups`, `group_members`, `sessions`, `api_tokens`)
-`/plan-module identity` ile planlanır.
+**identity** (plan §5, [M7-identity.plan.md](./M7-identity.plan.md), [ADR-0005](../adr/0005-authentication.md)): global
+(RLS allowlist, gerekçeli) `tenants`, `users` (`kind user|service`, e-posta `lower()` tekil, `citext` yok), `user_identities`
+(`(issuer, subject)` → user); tenant-scoped (RLS) `tenant_members` (`invited|active|suspended`, `is_tenant_admin`),
+`groups`, `group_members`, `sessions` (`secret_hash`, absolute/idle TTL), `api_tokens` (`secret_hash`, `scopes`). Oturum çerezi ve
+API token tenant id taşır → doğrulama tenant tx'i içinde. Migration `0002_identity.sql` (authz `0003`).
 
 ## Yetki değerlendirme algoritması
 Saf `evaluate(effectiveRules, actor, permission, scope) → Decision` (plan §6.4): üyelik aktif mi → API token
@@ -50,10 +53,12 @@ token'larıyla event tabanlı geçersizleme (plan §7.5). `browsableProjects()` 
 → `issue.link`, `project.view` (M3) → `project.browse`.
 
 ## Request pipeline
-`error-mapper → authenticate (session/Bearer → Actor) → tenantContext (tenant çözümü + tenant_members taze okuma;
-üye değil/askıda → 403/404) → route: db.tenant(ctx, tx => … authz.assert(ctx, actor, perm, scope) …)`.
-authz yalnızca `request.ctx = { tenantId, requestId, actor }` şekline bağımlıdır (`@orbit/contracts`);
-authenticate/tenantContext plugin'leri identity planında.
+`error-mapper → @fastify/cookie → authenticate (onRequest: çerez `orbit_sid` | Bearer `orbt_…` → tek salt-okunur tenant tx'i:
+oturum/token + üyelik + kullanıcı + tenant → request.auth; yoksa 401; çerezli mutasyonda `X-Requested-With: orbit` şart) →
+tenantContext (preHandler: askıda → 403, tenant silik → 403; request.ctx = { tenantId, tenantSlug, requestId, actor, membership })
+→ route: db.tenant(ctx, tx => … authz.assert(ctx, actor, perm, scope) …)`. Route seviyeleri `public | authenticated | member`.
+Kimlik mantığı identity'de (`identity.auth.authenticate/resolveContext`), Fastify yapıştırıcısı `apps/api/src/plugins/`
+(identity planı §9.1). authz yalnızca `request.ctx` şekline bağımlıdır (`@orbit/contracts`).
 
 ## Edge case'ler
 Plan §2 ve §6.4: `project.browse` diğer izinlerin ön koşulu değildir ("atanan ama projeyi göremeyen" olabilir; UI
@@ -86,5 +91,5 @@ own); HTTP `app.inject` testleri.
 - [ ] security-reviewer subagent raporunda blocker yok
 
 ## Durum
+- **identity:** plan onaylandı (2026-09-14) → [M7-identity.plan.md](./M7-identity.plan.md), [ADR-0005](../adr/0005-authentication.md). Sıradaki adım: `/implement-module identity` (M7-P2).
 - **authz:** plan onaylandı (2026-09-14) → [M7-authz.plan.md](./M7-authz.plan.md), [ADR-0004](../adr/0004-authz-model.md). Uygulama (M7-P3) identity sonrasında.
-- **identity:** planlanmadı (`/plan-module identity`, M7-P2).

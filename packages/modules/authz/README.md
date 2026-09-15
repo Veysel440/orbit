@@ -1,8 +1,51 @@
 # @orbit/authz
 
-**Modül:** M7 — permission schemes, evaluator
-**Spesifikasyon:** [docs/modules/M7-authz.md](../../../docs/modules/M7-authz.md)
-**Plan:** [docs/modules/M7-authz.plan.md](../../../docs/modules/M7-authz.plan.md) (onaylı, 2026-09-14) · **Karar:** [ADR-0004](../../../docs/adr/0004-authz-model.md)
-**Durum:** henüz uygulanmadı (placeholder). Sıra: `/plan-module identity` → identity uygulaması (M7-P2) → `/implement-module authz` (M7-P3).
+**Modül:** M7 — permission scheme + project role + koşul (ABAC-lite) motoru, etkin izin cache'i, `authz.changed`
+**Spesifikasyon:** [docs/modules/M7-authz.md](../../../docs/modules/M7-authz.md) · **Plan:** [M7-authz.plan.md](../../../docs/modules/M7-authz.plan.md) · **Karar:** [ADR-0004](../../../docs/adr/0004-authz-model.md)
+**Durum:** uygulandı (M7-P3, 2026-09-15). Bağımlılık: hiçbir modüle değil — `IdentityReadPort` / `ProjectsReadPort` port'larını kendisi tanımlar (K2); composition root gerçek modülleri geçirir (projects M1'e kadar `createStubProjectsPort`).
 
-Standart iç yapı için bkz. [docs/modules/README.md](../../../docs/modules/README.md).
+```
+src/
+├── index.ts                    createAuthz(deps) → { can, canAny, explain, assert, isTenantAdmin, assertTenantAdmin, effectivePermissions,
+│                               browsableProjects, filterUsersWithPermission, usersWithPermission, roles, schemes, grants, projectAuthz,
+│                               catalog, provisionTenantDefaults }; düz `provisionTenantDefaults`, `createTenantProvisioningPort`
+├── domain/                     saf: permissions (katalog sorguları), condition (normalize / matches), role, scheme (grant invariant'ları, diff),
+│                               effective (EffectiveRules + evaluate — karar sırası §6.4), browse (küme cebiri), invalidation (event → gen), defaults (Ek B)
+├── application/                ports, context (AuthzCtx/CommandCtx), effective-loader (L1 → L2 gen token'ları → DB; FAIL-SAFE),
+│                               decision (404/403 politikası), users-with-permission, roles/schemes/grants/project-authz komutları
+│                               (her biri aynı tx'te tam 1 `authz.changed`), provisioning
+├── infrastructure/             drizzle-authz-repository (5 tablo; tek dokunan dosya), redis-cache-store (ioredis), memory-cache-store,
+│                               l1-cache, outbox-adapter, stub-projects-port, pg-errors
+├── events/                     authz.cache-invalidator, authz.referential-cleanup, createAuthzConsumers (worker)
+├── http/routes.ts              registerAuthzRoutes(app, { db, authz }) — /permissions, /project-roles, /permission-schemes[/default|/:id/grants],
+│                               /projects/:idOrKey/{permission-scheme,roles,roles/:roleId/actors,permissions/me}, /me/browsable-projects
+└── testing/                    @orbit/authz/testing: in-memory repo/db/outbox, fake identity/projects port'ları, Ek A dünyası (buildWorld,
+                                effectiveRulesFor oracle'ı, loadMatrix), seedWorldStore / seedWorldWithCommands
+```
+
+## Karar (özet)
+
+`evaluate(effectiveRules, actor, permission, scope)` saf: üyelik aktif → API token scope (`tokenScopes` varlığı; tenant admin'i de
+daraltır) → tenant admin → `*_own` sahiplik (`scope.ownerId`) → statik kurallar (anyone / user / group / project_role / project_lead;
+koşul varsa issue şart) → dinamik kurallar (assignee / reporter; issue şart) → `no_grant`. `project.browse` başka izinlerin ön koşulu
+değildir; `assert()` reddinde projeyi göremeyen aktör **404**, gören **403** (`hideAsNotFound`, [docs/api/README.md](../../../docs/api/README.md)).
+
+## Cache (plan §7.5)
+
+(kullanıcı, proje) başına `EffectiveRules`: L1 process içi 500 ms → L2 Redis (tek pipeline, generation token'ları `gen:t|u|p|b`
+değerin içinde) → DB. Invalidation: komut → `authz.changed{invalidate}` → worker `authz.cache-invalidator` gen bump → ≤ ~1 s
+(ölçüm: 514 ms). **Fail-safe:** Redis erişilemezse DB'den hesap + WARN, yalnızca L1'e yazılır; asla deny/fail-open.
+
+## Diğer modüller için
+
+- `authz.assert(ctx, actor, permission, { projectId, issue?, ownerId? })` route/handler'larda; `browsableProjects` (M4 JQL `IN`),
+  `filterUsersWithPermission` (M10), `usersWithPermission` (`issue.assignable`, M1)
+- `projectAuthz.initProject(ctx, { projectId, creatorId, leadId? })` — M1 `createProject` ile AYNI tx'te (ADR-0004 karar 5)
+- `provisionTenantDefaults` — identity `createTenant` ile aynı tx'te (`createTenantProvisioningPort`); `pnpm tenant:provision`
+- Event'ler: `authz.changed` ([docs/events.md](../../../docs/events.md)); dinlenen: `tenant_member.*`, `group_members.changed`, `group.deleted`, `project.*` (M1)
+
+## Test
+
+- `pnpm --filter @orbit/authz test` — 410 unit: Ek A matrisi (167) saf + application yolu, loader (fail-safe, yarış, gen), komutlar, consumer'lar, fast-check
+- `pnpm --filter @orbit/authz test:int` — 188 integration (`orbit_test_authz` + Redis): izolasyon/bileşik FK, kısıtlar, tam yığın matris,
+  invalidation, cleanup, atomiklik, provisioning (+ migrator tuzağı), ölçüm (p50/p95/p99 raporu — eşik yok), Redis kapalı

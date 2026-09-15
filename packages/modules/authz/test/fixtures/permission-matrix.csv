@@ -1,0 +1,168 @@
+id,subject,project,permission,issue,owner,expected,reason,http,note
+A01,alice,P1,project.browse,,,allow,tenant_admin,200,tenant admin
+A02,alice,P1,project.admin,,,allow,tenant_admin,200,
+A03,alice,P1,issue.delete,I1,,allow,tenant_admin,200,
+A04,alice,P1,comment.edit_all,I1,,allow,tenant_admin,200,
+A05,alice,P1,board.manage,,,allow,tenant_admin,200,
+A06,alice,P2,project.browse,,,allow,tenant_admin,200,Locked: ADM browse yok ama admin bypass
+A07,alice,P2,issue.edit,I3,,allow,tenant_admin,200,
+A08,alice,P2,comment.delete_all,I2,erin,allow,tenant_admin,200,
+A09,alice,P3,project.browse,,,allow,tenant_admin,200,Empty scheme
+A10,alice,P3,issue.create,,,allow,tenant_admin,200,
+A11,alice,P2,comment.edit_own,I2,erin,allow,tenant_admin,200,admin ownership'i de atlar
+A12,alice,P1,issue.assignable,,,allow,tenant_admin,200,
+B01,bob,P1,project.browse,,,allow,grant,200,DEV user aktörü
+B02,bob,P1,project.admin,,,deny,no_grant,403,
+B03,bob,P1,issue.create,,,allow,grant,200,
+B04,bob,P1,issue.edit,I1,,allow,grant,200,
+B05,bob,P1,issue.edit,,,allow,grant,200,statik koşulsuz → issue'suz da allow
+B06,bob,P1,issue.delete,I1,,deny,no_grant,403,
+B07,bob,P1,issue.transition,I1,,allow,grant,200,
+B08,bob,P1,issue.assign,I1,,allow,grant,200,
+B09,bob,P1,issue.assignable,,,allow,grant,200,
+B10,bob,P1,issue.link,I1,,allow,grant,200,
+B11,bob,P1,comment.add,I1,,allow,grant,200,
+B12,bob,P1,comment.edit_own,I1,carol,deny,not_owner,403,carol'un yorumu
+B13,bob,P1,comment.edit_own,I1,bob,allow,grant,200,
+B14,bob,P1,comment.edit_all,I1,carol,deny,no_grant,403,
+B15,bob,P1,comment.delete_own,I1,bob,allow,grant,200,
+B16,bob,P1,comment.delete_all,I1,carol,deny,no_grant,403,
+B17,bob,P1,worklog.add,I1,,allow,grant,200,
+B18,bob,P1,worklog.edit_own,I1,bob,allow,grant,200,
+B19,bob,P1,worklog.edit_all,I1,carol,deny,no_grant,403,
+B20,bob,P1,worklog.delete_own,I1,bob,allow,grant,200,
+B21,bob,P1,worklog.delete_all,I1,bob,deny,no_grant,403,delete_own var ama delete_all soruldu
+B22,bob,P1,attachment.add,I1,,allow,grant,200,
+B23,bob,P1,attachment.delete_own,I1,bob,allow,grant,200,
+B24,bob,P1,attachment.delete_all,I1,carol,deny,no_grant,403,
+B25,bob,P1,board.manage,,,deny,no_grant,403,
+B26,bob,P1,sprint.manage,,,allow,grant,200,
+C01,carol,P1,project.browse,,,allow,grant,200,VWR rolü grup qa üzerinden
+C02,carol,P1,project.admin,,,deny,no_grant,403,
+C03,carol,P1,issue.create,,,deny,no_grant,403,
+C04,carol,P1,issue.edit,I1,,deny,no_grant,403,reporter ama Default'ta reporter grantee yok
+C05,carol,P1,issue.transition,I1,,deny,no_grant,403,
+C06,carol,P1,comment.add,I1,,allow,grant,200,
+C07,carol,P1,comment.edit_own,I1,carol,allow,grant,200,
+C08,carol,P1,comment.edit_own,I1,bob,deny,not_owner,403,
+C09,carol,P1,comment.delete_own,I1,carol,allow,grant,200,
+C10,carol,P1,comment.delete_all,I1,bob,deny,no_grant,403,
+C11,carol,P1,worklog.add,I1,,deny,no_grant,403,
+C12,carol,P1,attachment.add,I1,,allow,grant,200,
+C13,carol,P1,attachment.delete_own,I1,carol,allow,grant,200,
+C14,carol,P1,sprint.manage,,,deny,no_grant,403,
+D01,dave,P1,project.browse,,,deny,no_grant,404,lead ama Default'ta project_lead grant'i yok
+D02,dave,P1,project.admin,,,deny,no_grant,404,browse yok → 404
+D03,dave,P1,issue.create,,,deny,no_grant,404,
+D04,dave,P1,comment.add,I1,,deny,no_grant,404,
+D05,dave,P2,project.browse,,,deny,no_grant,404,P2'de lead değil
+D06,dave,P2,issue.delete,I5,,allow,grant,200,reporter grantee; browse olmadan delete
+D07,dave,P2,issue.edit,I5,,allow,grant,200,reporter + koşul priority medium ∈ {low;medium}
+D08,dave,P2,comment.add,I5,,allow,grant,200,anyone_logged_in
+D09,dave,P2,issue.assignable,,,allow,grant,200,anyone_logged_in
+D10,dave,P2,issue.transition,I5,,deny,no_grant,404,assignee yok; DEV değil; browse yok
+E01,erin,P1,project.browse,,,deny,no_grant,404,
+E02,erin,P1,comment.add,I1,,deny,no_grant,404,
+E03,erin,P2,project.browse,,,deny,no_grant,404,
+E04,erin,P2,worklog.add,I3,,allow,grant,200,doğrudan user grantee
+E05,erin,P2,worklog.add,I2,,allow,grant,200,user grantee issue'dan bağımsız
+E06,erin,P2,issue.edit,I3,,allow,grant,200,assignee
+E07,erin,P2,issue.edit,I2,,deny,no_grant,404,I2'de assignee/reporter değil; browse yok
+E08,erin,P2,issue.edit,,,deny,no_grant,404,yalnızca dinamik grant → issue şart
+E09,erin,P2,issue.transition,I3,,allow,grant,200,assignee
+E10,erin,P2,issue.transition,I2,,deny,no_grant,404,
+E11,erin,P2,comment.delete_own,I3,erin,allow,grant,200,kendi yorumu + I3 assignee'si
+E12,erin,P2,comment.delete_own,I2,erin,deny,no_grant,404,kendi yorumu ama I2 assignee'si değil
+E13,erin,P2,comment.edit_own,I2,erin,allow,grant,200,anyone + owner
+E14,erin,P2,comment.edit_own,I2,ivan,deny,not_owner,404,
+E15,erin,P2,issue.delete,I3,,deny,no_grant,404,reporter carol
+E16,erin,P2,issue.assignable,,,allow,grant,200,anyone
+E17,erin,P2,worklog.edit_own,I3,erin,deny,no_grant,404,Locked'ta worklog.edit_own yok
+F01,frank,P1,project.browse,,,deny,not_member,404,suspended; ADM aktörü olsa da
+F02,frank,P1,project.admin,,,deny,not_member,404,
+F03,frank,P1,issue.delete,I1,,deny,not_member,404,
+F04,frank,P2,comment.add,I2,,deny,not_member,404,anyone_logged_in aktif üyelik ister
+G01,grace,P1,project.browse,,,deny,not_member,404,üye değil; stale DEV aktör satırı
+G02,grace,P1,issue.create,,,deny,not_member,404,
+G03,grace,P2,comment.add,I2,,deny,not_member,404,
+G04,kate,P1,project.browse,,,deny,not_member,404,invited ≠ active
+G05,kate,P2,comment.add,I2,,deny,not_member,404,
+G06,kate,P2,issue.assignable,,,deny,not_member,404,
+H01,ivan,P2,project.browse,,,allow,grant,200,DEV
+H02,ivan,P2,project.admin,,,deny,no_grant,403,
+H03,ivan,P2,issue.create,,,allow,grant,200,
+H04,ivan,P2,issue.edit,I2,,allow,grant,200,assignee
+H05,ivan,P2,issue.edit,I3,,deny,no_grant,403,
+H06,ivan,P2,issue.edit,I5,,deny,no_grant,403,assignee null
+H07,ivan,P2,issue.edit,,,deny,no_grant,403,statik grant yok; dinamik issue ister
+H08,ivan,P2,issue.transition,I2,,allow,grant,200,assignee ve DEV
+H09,ivan,P2,issue.transition,I3,,allow,grant,200,DEV statik
+H10,ivan,P2,issue.assign,I2,,allow,grant,200,DEV + koşul issue_type bug
+H11,ivan,P2,issue.assign,I3,,deny,no_grant,403,koşul: task
+H12,ivan,P2,issue.assign,,,deny,no_grant,403,koşullu grant issue'suz geçmez
+H13,ivan,P2,issue.assignable,,,allow,grant,200,
+H14,ivan,P2,issue.delete,I2,,deny,no_grant,403,reporter bob
+H15,ivan,P2,comment.add,I2,,allow,grant,200,
+H16,ivan,P2,comment.delete_own,I2,ivan,allow,grant,200,owner + assignee
+H17,ivan,P2,comment.delete_own,I2,erin,deny,not_owner,403,
+H18,ivan,P2,comment.delete_all,I2,erin,deny,no_grant,403,yalnızca project_lead
+H19,ivan,P2,worklog.add,I2,,deny,no_grant,403,yalnızca erin
+H20,ivan,P2,board.manage,,,deny,no_grant,403,
+H21,ivan,P2,sprint.manage,,,deny,no_grant,403,
+H22,ivan,P2,issue.link,I2,,deny,no_grant,403,Locked'ta issue.link yok
+H23,ivan,P2,attachment.add,I2,,deny,no_grant,403,
+H24,ivan,P1,project.browse,,,deny,no_grant,404,rol yalnızca P2'de
+H25,ivan,P2,issue.assign,I7,,deny,no_grant,403,koşul alanı issue_type snapshot'ta yok → sessiz red
+I01,judy,P2,project.browse,,,deny,no_grant,404,ADM ama Locked browse'u DEV/lead'e verir
+I02,judy,P2,project.admin,,,allow,grant,200,ADM grup p2-admins üzerinden
+I03,judy,P2,issue.edit,I3,,allow,grant,200,ADM statik
+I04,judy,P2,issue.edit,,,allow,grant,200,statik → issue'suz allow
+I05,judy,P2,board.manage,,,allow,grant,200,
+I06,judy,P2,issue.delete,I2,,deny,no_grant,404,admin ama browse yok → politika 404
+I07,judy,P2,comment.delete_all,I2,erin,deny,no_grant,404,
+I08,judy,P2,sprint.manage,,,deny,no_grant,404,
+I09,judy,P1,project.browse,,,deny,no_grant,404,
+I10,judy,P2,issue.edit,I7,,allow,grant,200,reporter koşulu (high) başarısız ama ADM statik grant yener
+J01,bob,P2,project.browse,,,allow,grant,200,project_lead
+J02,bob,P2,project.admin,,,allow,grant,200,project_lead
+J03,bob,P2,comment.delete_all,I2,erin,allow,grant,200,project_lead
+J04,bob,P2,issue.create,,,deny,no_grant,403,DEV değil
+J05,bob,P2,issue.edit,I2,,allow,grant,200,reporter + priority low
+J06,bob,P2,issue.edit,I6,,deny,no_grant,403,reporter ama priority high ∉ koşul
+J07,bob,P2,issue.edit,I3,,deny,no_grant,403,
+J08,bob,P2,issue.delete,I2,,allow,grant,200,reporter koşulsuz
+J09,bob,P2,issue.delete,I6,,allow,grant,200,
+J10,bob,P2,issue.delete,I3,,deny,no_grant,403,
+J11,bob,P2,issue.transition,I2,,deny,no_grant,403,assignee ivan; DEV değil
+J12,bob,P2,issue.assignable,,,allow,grant,200,anyone
+J13,bob,P2,sprint.manage,,,deny,no_grant,403,
+J14,bob,P2,worklog.add,I2,,deny,no_grant,403,
+J15,bob,P2,board.manage,,,deny,no_grant,403,ADM değil
+K01,bob,P3,project.browse,,,deny,no_grant,404,Empty scheme; DEV aktörü işe yaramaz
+K02,bob,P3,issue.create,,,deny,no_grant,404,
+K03,bob,P3,issue.edit,I4,,deny,no_grant,404,assignee+reporter ama grant yok
+K04,bob,P3,comment.add,I4,,deny,no_grant,404,
+L01,carol,P2,sprint.manage,,,allow,grant,200,grup qa doğrudan grantee
+L02,carol,P2,project.browse,,,deny,no_grant,404,
+L03,carol,P2,issue.delete,I3,,allow,grant,200,reporter
+L04,carol,P2,issue.edit,I3,,deny,no_grant,404,reporter ama priority high; browse yok
+L05,carol,P2,comment.add,I3,,allow,grant,200,
+L06,carol,P2,board.manage,,,deny,no_grant,404,
+M01,bob@token:read,P1,project.browse,,,allow,grant,200,
+M02,bob@token:read,P1,issue.edit,I1,,deny,token_scope,403,
+M03,bob@token:read,P1,comment.add,I1,,deny,token_scope,403,
+M04,bob@token:write,P1,issue.edit,I1,,allow,grant,200,
+M05,bob@token:write,P1,comment.add,I1,,allow,grant,200,
+M06,bob@token:write,P1,sprint.manage,,,deny,token_scope,403,admin sınıfı
+M07,bob@token:admin,P1,sprint.manage,,,allow,grant,200,
+M08,bob@token:write,P1,issue.delete,I1,,deny,no_grant,403,scope yeter grant yok
+M09,alice@token:read,P1,issue.delete,I1,,deny,token_scope,403,scope tenant admin'i de daraltır
+M10,alice@token:read,P1,project.browse,,,allow,tenant_admin,200,
+M11,alice@token:admin,P3,board.manage,,,allow,tenant_admin,200,
+M12,frank@token:admin,P1,project.browse,,,deny,not_member,404,
+N01,alice,P9,project.browse,,,allow,tenant_admin,200,bilinmeyen proje: varlık kontrolü yok
+N02,bob,P9,project.browse,,,deny,no_grant,404,
+N03,bob,P9,issue.create,,,deny,no_grant,404,
+O01,bob,P1,comment.edit_own,I1,,deny,owner_required,403,own izin ownerId'siz
+O02,alice,P1,comment.edit_own,I1,,allow,tenant_admin,200,admin owner'sız da geçer
+O03,carol,P1,attachment.delete_own,I1,,deny,owner_required,403,

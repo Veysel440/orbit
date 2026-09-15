@@ -26,7 +26,9 @@ Yerel giriş (IdP'siz): `.env` `AUTH_DEV_LOGIN=true` iken
 `curl -c c.txt -X POST localhost:4000/auth/dev/login -H 'content-type: application/json' -d '{"tenant":"acme","email":"alice@acme.test"}'`
 → `curl -b c.txt localhost:4000/me`. Gerçek OIDC için `OIDC_ISSUER/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET` ve
 `GET /auth/oidc/start?tenant=acme` ([ADR-0005](./docs/adr/0005-authentication.md), [docs/api/README.md](./docs/api/README.md)).
-Yeni tenant: `pnpm tenant:create --slug <slug> --name <ad> --admin-email <e-posta>`.
+Yeni tenant: `pnpm tenant:create --slug <slug> --name <ad> --admin-email <e-posta>` (authz varsayılanları — 3 yerleşik rol +
+`Default` permission scheme — aynı tx'te yazılır; eski tenant'lar için `pnpm tenant:provision --slug <slug>`). Yetki uçları:
+`curl -b c.txt localhost:4000/permissions`, `curl -b c.txt localhost:4000/me/browsable-projects` ([ADR-0004](./docs/adr/0004-authz-model.md)).
 
 DB rolleri (`orbit_app` = uygulama, RLS'e tabi; `orbit_migrator` = tablo sahibi) boş volume'de otomatik kurulur.
 Daha önce oluşturulmuş bir volume varsa: `docker compose -f infra/docker-compose.yml down -v` ile sıfırla

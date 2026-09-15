@@ -84,12 +84,12 @@ invalidation ≤ 1 s (API yolu); `can()` p99 < 2 ms (L1) ölçümü; fast-check 
 own); HTTP `app.inject` testleri.
 
 ## Kabul kriterleri
-- [ ] Yeni tablo eklendiğinde RLS policy yoksa CI fail (script: `pg_policies` kontrolü)
-- [ ] İzin matrisi testi yeşil (saf + tam yığın); `can()` p99 < 2ms (cache hit)
-- [ ] Yetkisiz kaynak 404/403 policy'si dokümante ([docs/api/README.md](../api/README.md)) ve matris `http` sütunuyla testli
-- [ ] Yetki değişikliği ≤ 1 s içinde etkili (integration testi)
-- [ ] security-reviewer subagent raporunda blocker yok
+- [x] Yeni tablo eklendiğinde RLS policy yoksa CI fail (`pnpm db:check-rls`; 0003 ile 16 tablo, ihlal yok)
+- [x] İzin matrisi testi yeşil (saf + application yolu + tam yığın: 167 × 3); `can()` L1 sıcak p99 0.017 ms / gerçek tx ile 4.6 ms, L2-only 1.8 ms — **eşik assert'i yok, ölçüm** (ADR-0004 uygulama notları)
+- [x] Yetkisiz kaynak 404/403 policy'si dokümante ([docs/api/README.md](../api/README.md)) ve matris `http` sütunuyla testli (+ `hideAsNotFound:false` testi)
+- [x] Yetki değişikliği ≤ 1 s içinde etkili (`apps/worker/test/integration/authz-invalidation.test.ts`: relay + runner + gerçek L1 → 514 ms)
+- [x] security-reviewer subagent raporunda blocker yok (2026-09-15; 3 Medium + 5 Low bulgu uygulandı — ADR-0004 uygulama notları "Review" satırı); perf-reviewer bulguları (9) uygulandı, kalanlar M10 öncesi ertelendi
 
 ## Durum
 - **identity:** uygulandı (M7-P2, 2026-09-15) → [M7-identity.plan.md](./M7-identity.plan.md) Durum, [ADR-0005](../adr/0005-authentication.md) uygulama notları; `packages/modules/identity`, `packages/contracts`, migration `0002_identity.sql`.
-- **authz:** plan onaylandı (2026-09-14) → [M7-authz.plan.md](./M7-authz.plan.md), [ADR-0004](../adr/0004-authz-model.md). Sıradaki adım: `/implement-module authz` (M7-P3).
+- **authz:** uygulandı (M7-P3, 2026-09-15) → [M7-authz.plan.md](./M7-authz.plan.md) Durum, [ADR-0004](../adr/0004-authz-model.md) uygulama notları; `packages/modules/authz`, `packages/contracts/src/authz.ts`, migration `0003_authz.sql`. Sıradaki: M7-P4 (güvenlik sertleştirme) ya da M1 projects (`initProject` çağıranı, gerçek `ProjectsReadPort`).

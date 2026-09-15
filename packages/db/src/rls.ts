@@ -64,11 +64,11 @@ export const DEFAULT_RLS_ALLOWLIST: RlsAllowlist = {
   tenants:
     'kiracı kaydı (ADR-0002 §1, ADR-0005): tenant_id sütunu yok — kiracının kendisidir; slug ile login ÖNCESİ ' +
     '(tenant bağlamı yokken) okunur. Telafi: orbit_app DELETE hakkı yok, yalnızca @orbit/identity infrastructure dokunur ' +
-    '(kaynak taraması testi identity-table-ownership + security-reviewer); silme akışı v2 (migrator).',
+    '(kaynak taraması testi module-table-ownership + security-reviewer); silme akışı v2 (migrator).',
   users:
     'global kullanıcı (ADR-0002 §1): bir kullanıcı birden çok tenantta üye olabilir; tenant verisine erişim ' +
     'tenant_members join ile ve yalnızca @orbit/identity public API üzerinden. Telafi: orbit_app DELETE hakkı yok, ' +
-    'e-posta dışında PII yok, kaynak taraması testi (identity-table-ownership).',
+    'e-posta dışında PII yok, kaynak taraması testi (module-table-ownership).',
   user_identities:
     'OIDC (issuer, subject) → kullanıcı bağlantısı (ADR-0005): "bir IdP öznesi = tam bir kullanıcı" yalnızca global ' +
     'tabloda garanti edilir; login öncesi (tenant bağlamı yokken) okunur. Telafi: orbit_app DELETE hakkı yok, yalnızca ' +

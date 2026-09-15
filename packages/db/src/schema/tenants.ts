@@ -3,7 +3,7 @@ import { check, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizz
 
 /**
  * Kiracı kaydı — GLOBAL tablo, RLS yok (migrations/0002_identity.sql, ADR-0002 §1, ADR-0005).
- * Yalnızca @orbit/identity infrastructure’ı dokunur (kaynak taraması testi: identity-table-ownership).
+ * Yalnızca @orbit/identity infrastructure’ı dokunur (kaynak taraması testi: module-table-ownership).
  */
 export const tenants = pgTable(
   'tenants',

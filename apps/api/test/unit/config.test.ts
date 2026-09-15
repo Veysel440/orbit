@@ -8,8 +8,14 @@ import { type ApiConfig, apiEnvObject, loadConfig } from '../../src/config.js';
 const APP_URL = 'postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev';
 const MIGRATOR_URL = 'postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev';
 const SECRET = 'a'.repeat(32);
-/** Zorunlu asgari: DB + AUTH_SECRET; OIDC yerine dev-login (yerel geliştirme senaryosu). */
-const MINIMAL = { DATABASE_URL: APP_URL, AUTH_SECRET: SECRET, AUTH_DEV_LOGIN: 'true' };
+const REDIS = 'redis://localhost:6379';
+/** Zorunlu asgari: DB + Redis + AUTH_SECRET; OIDC yerine dev-login (yerel geliştirme senaryosu). */
+const MINIMAL = {
+  DATABASE_URL: APP_URL,
+  REDIS_URL: REDIS,
+  AUTH_SECRET: SECRET,
+  AUTH_DEV_LOGIN: 'true',
+};
 
 describe('loadConfig', () => {
   it('applies defaults on top of the minimal required set', () => {
@@ -20,6 +26,8 @@ describe('loadConfig', () => {
       API_PORT: 4000,
       TRUST_PROXY: false,
       DATABASE_URL: APP_URL,
+      REDIS_URL: REDIS,
+      REDIS_COMMAND_TIMEOUT_MS: 50,
       AUTH_SECRET: SECRET,
       AUTH_COOKIE_SECURE: false,
       AUTH_DEV_LOGIN: true,
@@ -49,11 +57,16 @@ describe('loadConfig', () => {
     expect(config.OIDC_REDIRECT_URI).toBe('https://api.orbit.example/auth/oidc/callback');
   });
 
-  it('requires DATABASE_URL and a 32+ char AUTH_SECRET', () => {
+  it('requires DATABASE_URL, REDIS_URL and a 32+ char AUTH_SECRET', () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
     expect(() => loadConfig({ DATABASE_URL: APP_URL, AUTH_DEV_LOGIN: 'true' })).toThrow(
       /AUTH_SECRET/,
     );
+    // M7-P3: authz L2 cache için Redis zorunlu (fail-fast istemci; kesintide DB fallback)
+    expect(() =>
+      loadConfig({ DATABASE_URL: APP_URL, AUTH_SECRET: SECRET, AUTH_DEV_LOGIN: 'true' }),
+    ).toThrow(/REDIS_URL/);
+    expect(() => loadConfig({ ...MINIMAL, REDIS_URL: 'nope' })).toThrow(/REDIS_URL/);
     expect(() => loadConfig({ ...MINIMAL, AUTH_SECRET: 'short' })).toThrow(/AUTH_SECRET/);
   });
 
@@ -65,9 +78,12 @@ describe('loadConfig', () => {
   });
 
   it('OIDC is mandatory when dev login is off; dev login is impossible in production', () => {
-    expect(() => loadConfig({ DATABASE_URL: APP_URL, AUTH_SECRET: SECRET })).toThrow(/OIDC_ISSUER/);
+    expect(() =>
+      loadConfig({ DATABASE_URL: APP_URL, REDIS_URL: REDIS, AUTH_SECRET: SECRET }),
+    ).toThrow(/OIDC_ISSUER/);
     const oidc = loadConfig({
       DATABASE_URL: APP_URL,
+      REDIS_URL: REDIS,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',

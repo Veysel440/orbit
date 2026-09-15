@@ -26,8 +26,10 @@ export const apiEnvObject = z.object({
   /** Reverse proxy arkasında `X-Forwarded-*` güveni (Fastify trustProxy): `true` | `false` | ip/cidr listesi. */
   TRUST_PROXY: z.string().default('false'),
   DATABASE_URL: z.url().refine(isAppDatabaseUrl, { message: APP_DATABASE_URL_MESSAGE }),
-  /** M7-P3 (authz cache) ile zorunlu olur. */
-  REDIS_URL: z.url().optional(),
+  /** authz etkin izin cache'i (L2) — M7-P3 ile zorunlu; istemci fail-fast (server.ts), Redis düşerse DB fallback. */
+  REDIS_URL: z.url(),
+  /** authz cache istemcisi komut zaman aşımı (fail-fast); ağdaki Redis'te ~100 ms önerilir. */
+  REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().min(10).max(5000).default(50),
 
   // --- kimlik ---
   /** Flow çerezi JWE anahtarı (HKDF) — en az 32 karakter. */

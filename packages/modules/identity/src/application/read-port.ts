@@ -15,6 +15,8 @@ export interface IdentityReadPort {
   getGroupIdsOf(tx: TenantTx, userId: string): Promise<string[]>;
   listGroupMemberIds(tx: TenantTx, groupId: string): Promise<string[]>;
   listActiveMemberIds(tx: TenantTx): Promise<string[]>;
+  /** authz aktör/grantee doğrulaması: grup bu tenant'ta var mı (boş grup ≠ yok grup). */
+  groupExists(tx: TenantTx, groupId: string): Promise<boolean>;
 }
 
 export function createReadPort(repo: IdentityRepository): IdentityReadPort {
@@ -26,5 +28,6 @@ export function createReadPort(repo: IdentityRepository): IdentityReadPort {
     getGroupIdsOf: (tx, userId) => repo.groups.groupIdsOf(tx, userId),
     listGroupMemberIds: (tx, groupId) => repo.groups.memberIds(tx, groupId),
     listActiveMemberIds: (tx) => repo.members.listActiveUserIds(tx),
+    groupExists: async (tx, groupId) => (await repo.groups.findById(tx, groupId)) !== null,
   };
 }

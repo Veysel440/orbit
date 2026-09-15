@@ -13,6 +13,7 @@
     "test:int": "vitest run --config vitest.int.config.ts"
   },
   "dependencies": {
+    "@orbit/authz": "workspace:*",
     "@orbit/core": "workspace:*",
     "@orbit/db": "workspace:*",
     "@orbit/identity": "workspace:*",

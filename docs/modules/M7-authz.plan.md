@@ -8,7 +8,15 @@
 ## Durum
 - [x] Plan onaylandı (2026-09-14) — §13'teki 14 kararın tümü kabul; ek cevaplar: **Q3** global izinler v2 (MVP'de proje yaratma yalnızca tenant admin — `docs/api/README.md`'de not), **Q10** koşul alanlarında **id** (ad değil), **Q12** `fast-check` eklenir
 - [x] Dokümanlar yazıldı: bu dosya, `docs/adr/0004-authz-model.md`, `docs/adr/README.md`, `docs/events.md`, `docs/api/README.md`, `docs/modules/M7-authz.md` boş bölümleri, skill glob düzeltmesi (K13)
-- [ ] Uygulama (`/implement-module authz`, M7-P3) — identity planı (`/plan-module identity`, M7-P2) ve uygulaması sonrasında
+- [x] Uygulama (`/implement-module authz`, M7-P3, 2026-09-15) — `0003_authz.sql` + Drizzle şemaları, `@orbit/contracts` `authz.ts`,
+      `packages/modules/authz` (domain/application/infrastructure/events/http/testing), `apps/api` (`REDIS_URL` zorunlu, `wireAuthz`,
+      route kaydı, `wireIdentity({ provisioning })`), `apps/worker` (consumer kaydı), `pnpm tenant:provision -- --slug acme`.
+      Testler: unit 410 · integration 188 (+ apps/api 7 unit / 1 int HTTP, apps/worker 2 int). **Sapmalar:** (1) tablo sahipliği ESLint
+      yerine kaynak taraması testi (`module-table-ownership.test.ts`); (2) HTTP testleri `apps/api/test/`, "≤ 1 s" tam yol testi
+      `apps/worker/test/integration/` (paket app'ten import edemez); (3) `roles.delete` tek `authz.changed` (§7.3 "removed listesi" yerine §8.1 şeması);
+      (4) provisioning grant setini yalnızca Default'u kendisi yarattıysa yazar; yerleşik ad çakışması 409; (5) p99 **assert edilmez, ölçülür**
+      (kullanıcı kararı; ADR-0004 notları); (6) Redis erişilemez → **DB fallback + WARN** (deny değil; kullanıcı kararı); (7) `tenant_id → tenants(id)` FK'sı eklendi.
+- [ ] Sıradaki: M7-P4 (rate limit / helmet / CORS / çift-token CSRF / log redaction) ya da M1 projects (`initProject` çağıranı, gerçek `ProjectsReadPort`, `project.*` event'leri)
 
 ---
 

@@ -12,11 +12,11 @@
       `packages/modules/identity` (domain/application/infrastructure/http/jobs/testing), `apps/api` (config, plugin'ler, `identity.ts`, CLI),
       `apps/worker` purge job. Testler: unit 257 (identity 75, api 29, contracts 8, db 42, core 73, worker 30) · integration 73
       (identity 9 — mock IdP ile gerçek `openid-client`; api 2 tam yığın; db 42; worker 20). Sapmalar: **§3 madde 4/K3 "ESLint
-      no-restricted-syntax"** yerine kaynak taraması testi `packages/db/test/unit/identity-table-ownership.test.ts` (ESLint `files`
+      no-restricted-syntax"** yerine kaynak taraması testi `packages/db/test/unit/module-table-ownership.test.ts` (ESLint `files`
       glob'ları bu Windows/non-ASCII yolda güvenilir eşleşmedi); slug regex min 3 karakter olacak şekilde düzeltildi
       (`^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`); `POST /auth/dev/login` yanıtı `{ tenantId, userId, expiresAt }`; identity wiring
       `apps/api/src/identity.ts` (`wireIdentity(config)`); `/me/api-tokens` POST için `SESSION_REQUIRED` alt kodu.
-- [ ] Sıradaki: `/implement-module authz` (M7-P3) — `wireIdentity({ provisioning: authz.provisionTenantDefaults })`, `pnpm tenant:provision`
+- [x] `/implement-module authz` (M7-P3, 2026-09-15) — `wireIdentity` varsayılanı `createTenantProvisioningPort` (authz), `pnpm tenant:provision -- --slug acme` çalıştırıldı
 
 ---
 

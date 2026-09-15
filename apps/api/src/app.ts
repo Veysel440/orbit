@@ -1,4 +1,5 @@
 import cookie from '@fastify/cookie';
+import { registerAuthzRoutes, type AuthzModule } from '@orbit/authz';
 import { systemClock, uuidv7, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 import { registerIdentityRoutes, type CookieSettings, type IdentityModule } from '@orbit/identity';
@@ -12,6 +13,7 @@ import { healthRoutes } from './routes/health.js';
 export interface AppDeps {
   db: DbConnection;
   identity: IdentityModule;
+  authz: AuthzModule;
   cookies: CookieSettings;
   trustProxy?: boolean | string[];
 }
@@ -31,6 +33,8 @@ export const API_VERSION = process.env['npm_package_version'] ?? '0.0.0';
 /**
  * Composition root. Sıra (M7 request pipeline'ı, docs/modules/M7-identity.plan.md §9.1):
  *   1. error-mapper  2. cookie  3. authenticate (onRequest)  4. tenantContext (preHandler)  5. modül router'ları
+ *      (identity: /auth/*, /me*, /tenant, /members, /groups, /service-accounts · authz: /permissions,
+ *       /project-roles, /permission-schemes, /projects/:idOrKey/*, /me/browsable-projects)
  *
  * Test'te `buildApp({ logger: false })` + `app.inject()` ile HTTP'siz çağrılır.
  */
@@ -53,11 +57,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(healthRoutes, { clock, version: options.version ?? API_VERSION, startedAt });
 
   if (options.deps) {
-    const { db, identity, cookies } = options.deps;
+    const { db, identity, authz, cookies } = options.deps;
     await app.register(cookie);
     await app.register(authenticate, { db, identity, cookies, clock });
     await app.register(tenantContext, { identity });
     await registerIdentityRoutes(app, { db, identity, cookies });
+    await registerAuthzRoutes(app, { db, authz });
   }
 
   app.addHook('onSend', async (request, reply) => {

@@ -1,4 +1,5 @@
-import { silentLogger, uuidv7 } from '@orbit/core';
+import { createAuthzConsumers, createMemoryCacheStore, type AuthzModule } from '@orbit/authz';
+import { silentLogger, systemClock, uuidv7, type EventEnvelope } from '@orbit/core';
 import { createDb, type DbConnection } from '@orbit/db';
 import { resolveTestDbUrls } from '@orbit/db/testing';
 import { createFakeOidcPort } from '@orbit/identity/testing';
@@ -7,6 +8,7 @@ import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../src/app.js';
+import { wireAuthz } from '../../src/authz.js';
 import { loadConfig } from '../../src/config.js';
 import { wireIdentity } from '../../src/identity.js';
 import { API_TEST_DB } from './global-setup.js';
@@ -18,6 +20,8 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
   let db: DbConnection;
   let truth: Sql;
   let app: FastifyInstance;
+  let authz: AuthzModule;
+  let cache: ReturnType<typeof createMemoryCacheStore>;
   const slug = `api${uuidv7().slice(-8)}`;
   let tenantId: string;
   let adminId: string;
@@ -28,6 +32,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
     const config = loadConfig({
       NODE_ENV: 'test',
       DATABASE_URL: urls.app,
+      REDIS_URL: 'redis://localhost:6379',
       AUTH_SECRET: 'integration-test-secret-integration-test-secret',
       AUTH_DEV_LOGIN: 'true',
     });
@@ -36,7 +41,10 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       log: silentLogger,
       oidc: createFakeOidcPort(),
     });
-    app = await buildApp({ logger: false, deps: { db, identity, cookies } });
+    // authz: gerçek DB, cache in-memory (bu test Redis'e bağımlı değil)
+    cache = createMemoryCacheStore(systemClock);
+    authz = wireAuthz({ config, log: silentLogger, identity, cache });
+    app = await buildApp({ logger: false, deps: { db, identity, authz, cookies } });
     await app.ready();
     const created = await identity.tenants.create(db, {
       slug,
@@ -229,5 +237,206 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
     expect(stranger.statusCode).toBe(403);
     expect(stranger.json().error.details).toEqual({ reason: 'NOT_A_MEMBER' });
     expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  });
+
+  /** Worker'ı simüle eder: outbox'taki yeni authz/identity event'lerini invalidator consumer'ından geçirir. */
+  const runInvalidator = async (afterEventId: string | null) => {
+    const [invalidator] = createAuthzConsumers({ cache, clock: systemClock, log: silentLogger });
+    const rows = await truth<
+      Array<{
+        id: string;
+        tenant_id: string;
+        aggregate_type: string;
+        aggregate_id: string;
+        event_type: string;
+        schema_version: number;
+        payload: unknown;
+        occurred_at: Date;
+      }>
+    >`
+      SELECT id, tenant_id, aggregate_type, aggregate_id, event_type, schema_version, payload, occurred_at
+        FROM outbox_events WHERE tenant_id = ${tenantId} ${afterEventId ? truth`AND id > ${afterEventId}` : truth``} ORDER BY occurred_at, id`;
+    for (const row of rows) {
+      const envelope: EventEnvelope = {
+        eventId: row.id,
+        tenantId: row.tenant_id,
+        aggregateType: row.aggregate_type,
+        aggregateId: row.aggregate_id,
+        eventType: row.event_type,
+        schemaVersion: row.schema_version,
+        payload: row.payload,
+        actorId: null,
+        requestId: null,
+        occurredAt: row.occurred_at.toISOString(),
+      };
+      await db.tenant(tenantId, (tx) =>
+        invalidator!.handle(envelope, { tx, log: silentLogger, clock: systemClock, attempt: 1 }),
+      );
+    }
+    return rows[rows.length - 1]?.id ?? afterEventId;
+  };
+
+  it('#12 authz full stack: provisioning via createTenant → scheme → grant → assign → permissions/me; 404/403 bodies carry requestId', async () => {
+    const login = await app.inject({
+      method: 'POST',
+      url: '/auth/dev/login',
+      payload: { tenant: slug, email: `admin-${slug}@example.test` },
+    });
+    const admin = cookieOf(login.headers['set-cookie']);
+    // tenants.create (beforeAll) aynı tx'te provisioning yaptı: 3 yerleşik rol + Default (46 grant)
+    const [counts] = await truth<[{ roles: number; grants: number }]>`
+      SELECT (SELECT count(*)::int FROM project_roles WHERE tenant_id = ${tenantId}) AS roles,
+             (SELECT count(*)::int FROM permission_grants WHERE tenant_id = ${tenantId}) AS grants`;
+    expect(counts).toEqual({ roles: 3, grants: 46 });
+    const schemes = await app.inject({
+      method: 'GET',
+      url: '/permission-schemes',
+      cookies: { orbit_sid: admin },
+    });
+    expect(schemes.statusCode).toBe(200);
+    const defaultScheme = schemes.json().find((s: { isDefault: boolean }) => s.isDefault);
+    expect(defaultScheme).toMatchObject({ name: 'Default', projectCount: 0 });
+
+    // üye (bob) — davetli; dev login ile aktifleşir
+    const invited = await app.inject({
+      method: 'POST',
+      url: '/members/invite',
+      cookies: { orbit_sid: admin },
+      headers: CSRF,
+      payload: { email: `dev-${slug}@example.test`, name: 'Dev' },
+    });
+    const devId = invited.json().user.id as string;
+    const devLogin = await app.inject({
+      method: 'POST',
+      url: '/auth/dev/login',
+      payload: { tenant: slug, email: `dev-${slug}@example.test` },
+    });
+    const dev = cookieOf(devLogin.headers['set-cookie']);
+    const projectId = uuidv7();
+
+    // dev: proje görünmez (browse yok) → 404 + requestId
+    const hidden = await app.inject({
+      method: 'GET',
+      url: `/projects/${projectId}/roles`,
+      cookies: { orbit_sid: dev },
+    });
+    expect(hidden.statusCode).toBe(404);
+    expect(hidden.json().error).toMatchObject({ code: 'NOT_FOUND', requestId: expect.any(String) });
+
+    // admin: yeni scheme (Default kopyası) → 'issue.create' grant'i kaldır → projeye ata → dev'i DEV yap
+    const created = await app.inject({
+      method: 'POST',
+      url: '/permission-schemes',
+      cookies: { orbit_sid: admin },
+      headers: CSRF,
+      payload: { name: 'Locked', copyFromSchemeId: defaultScheme.id },
+    });
+    expect(created.statusCode).toBe(201);
+    const schemeId = created.json().id as string;
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/permission-schemes/${schemeId}`,
+      cookies: { orbit_sid: admin },
+    });
+    const grants = detail.json().grants as Array<{
+      id: string;
+      permission: string;
+      granteeType: string;
+    }>;
+    expect(grants).toHaveLength(46);
+    for (const grant of grants.filter((g) => g.permission === 'issue.create')) {
+      const removed = await app.inject({
+        method: 'DELETE',
+        url: `/permission-schemes/${schemeId}/grants/${grant.id}`,
+        cookies: { orbit_sid: admin },
+        headers: CSRF,
+      });
+      expect(removed.statusCode).toBe(204);
+    }
+    const assigned = await app.inject({
+      method: 'PUT',
+      url: `/projects/${projectId}/permission-scheme`,
+      cookies: { orbit_sid: admin },
+      headers: CSRF,
+      payload: { schemeId },
+    });
+    expect(assigned.json()).toEqual({ schemeId, inherited: false });
+    const roles = await app.inject({
+      method: 'GET',
+      url: '/project-roles',
+      cookies: { orbit_sid: admin },
+    });
+    const devRole = roles.json().find((r: { builtinKey: string }) => r.builtinKey === 'developer');
+    const actors = await app.inject({
+      method: 'PUT',
+      url: `/projects/${projectId}/roles/${devRole.id}/actors`,
+      cookies: { orbit_sid: admin },
+      headers: CSRF,
+      payload: { actors: [{ type: 'user', id: devId }] },
+    });
+    expect(actors.json()).toEqual({ added: [{ type: 'user', id: devId }], removed: [] });
+
+    // worker yolu: consumer gen token'larını yeniler; L1 (500 ms, gerçek saat) dolunca yeni kurallar görünür
+    await runInvalidator(null);
+    await new Promise((resolve) => setTimeout(resolve, 550));
+
+    // dev: browse var, issue.create yok (Locked'tan kaldırıldı), project.admin yok → 403 + details
+    const mine = await app.inject({
+      method: 'GET',
+      url: `/projects/${projectId}/permissions/me`,
+      cookies: { orbit_sid: dev },
+    });
+    expect(mine.statusCode).toBe(200);
+    const perms = mine.json().permissions.map((p: { permission: string }) => p.permission);
+    expect(perms).toContain('project.browse');
+    expect(perms).toContain('issue.edit');
+    expect(perms).not.toContain('issue.create');
+    expect(perms).not.toContain('project.admin');
+    const denied = await app.inject({
+      method: 'PUT',
+      url: `/projects/${projectId}/roles/${devRole.id}/actors`,
+      cookies: { orbit_sid: dev },
+      headers: CSRF,
+      payload: { actors: [] },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error).toMatchObject({
+      code: 'FORBIDDEN',
+      details: { permission: 'project.admin', projectId },
+      requestId: expect.any(String),
+    });
+    // scheme kullanımda → silinemez (409); atama kaldırılınca silinir
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/permission-schemes/${schemeId}`,
+          cookies: { orbit_sid: admin },
+          headers: CSRF,
+        })
+      ).statusCode,
+    ).toBe(409);
+    await app.inject({
+      method: 'PUT',
+      url: `/projects/${projectId}/permission-scheme`,
+      cookies: { orbit_sid: admin },
+      headers: CSRF,
+      payload: { schemeId: null },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/permission-schemes/${schemeId}`,
+          cookies: { orbit_sid: admin },
+          headers: CSRF,
+        })
+      ).statusCode,
+    ).toBe(204);
+
+    // outbox: authz.changed satırları (scheme.created, grant.removed ×2, project_scheme.assigned ×2, role_actors.replaced, scheme.deleted)
+    const [{ n }] = await truth<[{ n: number }]>`
+      SELECT count(*)::int AS n FROM outbox_events WHERE tenant_id = ${tenantId} AND event_type = 'authz.changed'`;
+    expect(n).toBeGreaterThanOrEqual(8); // + tenant.provisioned
   });
 });

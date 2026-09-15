@@ -1,0 +1,185 @@
+import type { DomainEventInput, EventEnvelope } from '@orbit/core';
+import type { BuiltinRoleKey, MembershipStatus, RoleActor } from '@orbit/contracts';
+import type { TenantTx } from '@orbit/db';
+
+import type { EffectiveRule } from '../domain/effective.js';
+import type { ProjectRole } from '../domain/role.js';
+import type { Grant, GrantSpec, PermissionScheme } from '../domain/scheme.js';
+import type { AuthzCtx } from './context.js';
+
+/**
+ * authz'nin dış dünyaya açılan kapıları (plan §7.4; K2: authz hiçbir modüle bağımlı değil — port'ları
+ * kendisi tanımlar, composition root gerçek modülleri geçirir). Gerçek adaptörler `infrastructure/`,
+ * fake'ler `src/testing/` altında.
+ */
+
+/** identity.readPort ile yapısal olarak aynı (M7-identity.plan.md §7.3). */
+export interface IdentityReadPort {
+  getMembership(
+    tx: TenantTx,
+    userId: string,
+  ): Promise<{ status: MembershipStatus; isTenantAdmin: boolean } | null>;
+  getGroupIdsOf(tx: TenantTx, userId: string): Promise<string[]>;
+  listGroupMemberIds(tx: TenantTx, groupId: string): Promise<string[]>;
+  listActiveMemberIds(tx: TenantTx): Promise<string[]>;
+  /** Aktör/grantee doğrulaması (setRoleActors, grants): grup bu tenant'ta var mı. */
+  groupExists(tx: TenantTx, groupId: string): Promise<boolean>;
+}
+
+export interface ProjectRef {
+  id: string;
+  key: string;
+  leadId: string | null;
+  archived: boolean;
+}
+
+/** M1 gelene kadar stub (§7.4): `findById` uuid'yi kabul eder, `findByKey` null, `listAll` boş. */
+export interface ProjectsReadPort {
+  findById(tx: TenantTx, projectId: string): Promise<ProjectRef | null>;
+  findByKey(tx: TenantTx, key: string): Promise<ProjectRef | null>;
+  /** Arşivsiz projeler (browsableProjects). */
+  listAll(tx: TenantTx): Promise<ProjectRef[]>;
+}
+
+/**
+ * L2 cache deposu (ioredis adaptörü + in-memory). Hatalar FIRLATILIR; effective-loader yakalar ve
+ * fail-safe davranır (DB'den hesapla + WARN; asla fail-open/deny değil).
+ */
+export interface AuthzCacheStore {
+  mget(keys: readonly string[]): Promise<(string | null)[]>;
+  set(key: string, value: string, ttlSec: number): Promise<void>;
+  /** Tek pipeline (invalidator: ≤ 500 gen bump = 1 RTT). */
+  setMany(entries: ReadonlyArray<{ key: string; value: string; ttlSec: number }>): Promise<void>;
+  /** SET NX GET: anahtar varsa mevcut değer, yoksa yazılan `value` döner (gen üretimi). */
+  setIfAbsent(key: string, value: string, ttlSec: number): Promise<string>;
+  /** Tek pipeline (1 RTT): gen anahtarları + veri anahtarı. */
+  readWithGens(
+    dataKey: string,
+    genKeys: readonly string[],
+  ): Promise<{ data: string | null; gens: (string | null)[] }>;
+}
+
+export interface OutboxPort {
+  publish<TPayload>(
+    tx: TenantTx,
+    input: DomainEventInput<TPayload>,
+  ): Promise<EventEnvelope<TPayload>>;
+}
+
+export interface RoleActorRow extends RoleActor {
+  roleId: string;
+}
+
+export interface EffectiveRulesQuery {
+  schemeId: string;
+  projectId: string;
+  userId: string;
+  groupIds: readonly string[];
+  isLead: boolean;
+}
+
+export interface AuthzRepository {
+  roles: {
+    list(ctx: AuthzCtx): Promise<ProjectRole[]>;
+    findById(ctx: AuthzCtx, roleId: string): Promise<ProjectRole | null>;
+    findBuiltin(ctx: AuthzCtx, key: BuiltinRoleKey): Promise<ProjectRole | null>;
+    /** Büyük/küçük harf duyarsız (`lower(name)`; `project_roles_name` index'i). */
+    findByName(ctx: AuthzCtx, name: string): Promise<ProjectRole | null>;
+    count(ctx: AuthzCtx): Promise<number>;
+    insert(ctx: AuthzCtx, role: ProjectRole): Promise<void>;
+    /** Idempotent (ON CONFLICT DO NOTHING); eklenen satır sayısı döner. */
+    insertIfAbsent(ctx: AuthzCtx, roles: readonly ProjectRole[]): Promise<number>;
+    update(
+      ctx: AuthzCtx,
+      roleId: string,
+      patch: { name?: string; description?: string | null; updatedAt: Date },
+    ): Promise<ProjectRole | null>;
+    delete(ctx: AuthzCtx, roleId: string): Promise<boolean>;
+  };
+  roleActors: {
+    listForProject(ctx: AuthzCtx, projectId: string): Promise<RoleActorRow[]>;
+    listForProjectRole(ctx: AuthzCtx, projectId: string, roleId: string): Promise<RoleActor[]>;
+    /** Rol silme event'i için: rolün tüm (proje, aktör) satırları. */
+    listForRole(ctx: AuthzCtx, roleId: string): Promise<Array<{ projectId: string } & RoleActor>>;
+    insertMany(
+      ctx: AuthzCtx,
+      projectId: string,
+      roleId: string,
+      actors: readonly RoleActor[],
+      createdBy: string | null,
+    ): Promise<void>;
+    deleteMany(
+      ctx: AuthzCtx,
+      projectId: string,
+      roleId: string,
+      actors: readonly RoleActor[],
+    ): Promise<void>;
+    deleteByActor(ctx: AuthzCtx, actor: RoleActor): Promise<number>;
+    deleteByProject(ctx: AuthzCtx, projectId: string): Promise<number>;
+  };
+  schemes: {
+    list(ctx: AuthzCtx): Promise<Array<PermissionScheme & { projectCount: number }>>;
+    findById(ctx: AuthzCtx, schemeId: string): Promise<PermissionScheme | null>;
+    findDefault(ctx: AuthzCtx): Promise<PermissionScheme | null>;
+    findByName(ctx: AuthzCtx, name: string): Promise<PermissionScheme | null>;
+    count(ctx: AuthzCtx): Promise<number>;
+    insert(ctx: AuthzCtx, scheme: PermissionScheme): Promise<void>;
+    /** Idempotent: `permission_schemes_default` partial unique'i hedef alır; eklendiyse true. */
+    insertDefaultIfAbsent(ctx: AuthzCtx, scheme: PermissionScheme): Promise<boolean>;
+    update(
+      ctx: AuthzCtx,
+      schemeId: string,
+      patch: { name?: string; description?: string | null; updatedAt: Date },
+    ): Promise<PermissionScheme | null>;
+    delete(ctx: AuthzCtx, schemeId: string): Promise<boolean>;
+    /** Tek tx: mevcut varsayılanı FOR UPDATE kilitle → eskiyi false → yeniyi true (yarışta 23505 → 409). */
+    setDefault(ctx: AuthzCtx, params: { fromId: string; toId: string; at: Date }): Promise<void>;
+  };
+  grants: {
+    listForScheme(ctx: AuthzCtx, schemeId: string): Promise<Grant[]>;
+    count(ctx: AuthzCtx, schemeId: string): Promise<number>;
+    insert(ctx: AuthzCtx, grant: Grant): Promise<void>;
+    /** Tek çok satırlı INSERT (replace / kopya); tekrar → 23505 → ConflictError. */
+    insertMany(ctx: AuthzCtx, grants: readonly Grant[]): Promise<void>;
+    /** Idempotent (`permission_grants_unique` ON CONFLICT); eklenen sayı. */
+    insertIfAbsent(ctx: AuthzCtx, grants: readonly Grant[]): Promise<number>;
+    findById(ctx: AuthzCtx, schemeId: string, grantId: string): Promise<Grant | null>;
+    deleteMany(ctx: AuthzCtx, grantIds: readonly string[]): Promise<number>;
+    /** Silinen grant'ler (event `removed` listesi için). */
+    deleteByGrantee(
+      ctx: AuthzCtx,
+      granteeType: 'user' | 'group' | 'project_role',
+      granteeId: string,
+    ): Promise<Grant[]>;
+  };
+  assignments: {
+    get(ctx: AuthzCtx, projectId: string): Promise<{ schemeId: string; assignedAt: Date } | null>;
+    /** projectId → schemeId (browsable). */
+    listAll(ctx: AuthzCtx): Promise<Map<string, string>>;
+    countForScheme(ctx: AuthzCtx, schemeId: string): Promise<number>;
+    upsert(
+      ctx: AuthzCtx,
+      params: { projectId: string; schemeId: string; assignedBy: string | null; at: Date },
+    ): Promise<void>;
+    delete(ctx: AuthzCtx, projectId: string): Promise<boolean>;
+  };
+  effective: {
+    /** Tek sorgu: anyone/assignee/reporter + user=u + group∈G + lead (isLead) + role via (u ∨ G) aktörleri. */
+    loadRules(ctx: AuthzCtx, query: EffectiveRulesQuery): Promise<EffectiveRule[]>;
+  };
+  browse: {
+    /** `project.browse` grant'i anyone / user=u / group∈G olan scheme id'leri. */
+    staticSchemeIds(ctx: AuthzCtx, userId: string, groupIds: readonly string[]): Promise<string[]>;
+    /** actors(u ∨ G) ⋈ grant(browse, project_role) ⋈ COALESCE(assignment, default) → proje id'leri. */
+    roleProjectIds(
+      ctx: AuthzCtx,
+      userId: string,
+      groupIds: readonly string[],
+      defaultSchemeId: string | null,
+    ): Promise<string[]>;
+    /** `project.browse` → `project_lead` grant'i olan scheme id'leri. */
+    leadSchemeIds(ctx: AuthzCtx): Promise<string[]>;
+    /** Verilen scheme'de `permission` için grant'ler (usersWithPermission; statik tipler). */
+    grantsFor(ctx: AuthzCtx, schemeId: string, permission: string): Promise<GrantSpec[]>;
+  };
+}

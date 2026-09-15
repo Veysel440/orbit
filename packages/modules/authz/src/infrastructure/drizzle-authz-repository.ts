@@ -1,0 +1,691 @@
+import type { GranteeType, Permission, RoleActor } from '@orbit/contracts';
+import { schema } from '@orbit/db';
+import { NotFoundError } from '@orbit/core';
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
+
+import type { AuthzRepository, RoleActorRow } from '../application/ports.js';
+import type { EffectiveRule } from '../domain/effective.js';
+import type { ProjectRole } from '../domain/role.js';
+import type { Grant, GrantSpec, PermissionScheme } from '../domain/scheme.js';
+import { translatePgErrors } from './pg-errors.js';
+
+/**
+ * AuthzRepository — Drizzle üzerinden (ADR-0001/0004: authz tablolarına YALNIZCA bu dosya dokunur;
+ * kaynak taraması testi packages/db/test/unit/module-table-ownership.test.ts). Tüm çağrılar çağıranın
+ * `db.tenant()` tx'i içinde (RLS); `tenant_id` yazımlarda ctx'ten (WITH CHECK = GUC).
+ * PG hata eşlemesi (plan §5.5): 23505 → ConflictError, 23503 → ValidationError/ConflictError (RESTRICT).
+ */
+
+const {
+  projectRoles,
+  projectRoleActors,
+  permissionSchemes,
+  permissionGrants,
+  projectPermissionSchemes,
+} = schema;
+
+type RoleRow = typeof projectRoles.$inferSelect;
+type SchemeRow = typeof permissionSchemes.$inferSelect;
+type GrantRow = typeof permissionGrants.$inferSelect;
+
+function toRole(row: RoleRow): ProjectRole {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    builtinKey: row.builtinKey,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toScheme(row: SchemeRow): PermissionScheme {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    isDefault: row.isDefault,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toGrant(row: GrantRow): Grant {
+  return {
+    id: row.id,
+    schemeId: row.schemeId,
+    permission: row.permission as Permission,
+    granteeType: row.granteeType as GranteeType,
+    granteeId: row.granteeId,
+    condition: row.condition.map((clause) => ({
+      field: clause.field as Grant['condition'][number]['field'],
+      in: [...clause.in],
+    })),
+    createdAt: row.createdAt,
+    createdBy: row.createdBy,
+  };
+}
+
+function toRule(
+  row: Pick<GrantRow, 'permission' | 'granteeType' | 'granteeId' | 'condition'>,
+): EffectiveRule {
+  return {
+    permission: row.permission as Permission,
+    granteeType: row.granteeType as GranteeType,
+    granteeId: row.granteeId,
+    condition: row.condition.map((clause) => ({
+      field: clause.field as EffectiveRule['condition'][number]['field'],
+      in: [...clause.in],
+    })),
+  };
+}
+
+/** Domain `readonly string[]` → jsonb sütun tipi (mutable dizi). */
+function toConditionColumn(grant: Pick<Grant, 'condition'>): schema.GrantConditionColumn[] {
+  return grant.condition.map((clause) => ({ field: clause.field, in: [...clause.in] }));
+}
+
+const ROLE_UNIQUE = 'Bu adla bir rol zaten var';
+const SCHEME_UNIQUE = 'Bu adla bir scheme zaten var (ya da varsayılan yarışı)';
+const GRANT_UNIQUE = 'Aynı grant zaten var';
+
+/** Aktör eşleşmesi: user=u ∨ group∈G (G boşsa yalnızca user). */
+function actorMatches(userId: string, groupIds: readonly string[]) {
+  const user = and(eq(projectRoleActors.actorType, 'user'), eq(projectRoleActors.actorId, userId));
+  if (groupIds.length === 0) return user;
+  return or(
+    user,
+    and(
+      eq(projectRoleActors.actorType, 'group'),
+      inArray(projectRoleActors.actorId, [...groupIds]),
+    ),
+  );
+}
+
+export function createDrizzleAuthzRepository(): AuthzRepository {
+  return {
+    roles: {
+      async list(ctx) {
+        const rows = await ctx.tx
+          .select()
+          .from(projectRoles)
+          .orderBy(asc(projectRoles.createdAt), asc(projectRoles.id));
+        return rows.map(toRole);
+      },
+      async findById(ctx, roleId) {
+        const [row] = await ctx.tx
+          .select()
+          .from(projectRoles)
+          .where(eq(projectRoles.id, roleId))
+          .limit(1);
+        return row ? toRole(row) : null;
+      },
+      async findBuiltin(ctx, key) {
+        const [row] = await ctx.tx
+          .select()
+          .from(projectRoles)
+          .where(eq(projectRoles.builtinKey, key))
+          .limit(1);
+        return row ? toRole(row) : null;
+      },
+      async findByName(ctx, name) {
+        const [row] = await ctx.tx
+          .select()
+          .from(projectRoles)
+          .where(sql`lower(${projectRoles.name}) = lower(${name})`)
+          .limit(1);
+        return row ? toRole(row) : null;
+      },
+      async count(ctx) {
+        const [row] = await ctx.tx.select({ count: sql<number>`count(*)::int` }).from(projectRoles);
+        return row?.count ?? 0;
+      },
+      insert(ctx, role) {
+        return translatePgErrors(
+          async () => {
+            await ctx.tx.insert(projectRoles).values({ ...role, tenantId: ctx.tenantId });
+          },
+          { unique: ROLE_UNIQUE },
+        );
+      },
+      async insertIfAbsent(ctx, roles) {
+        if (roles.length === 0) return 0;
+        // hedefsiz DO NOTHING: builtin partial unique VEYA ad çakışması → sessiz (provisioning idempotent)
+        const rows = await ctx.tx
+          .insert(projectRoles)
+          .values(roles.map((role) => ({ ...role, tenantId: ctx.tenantId })))
+          .onConflictDoNothing()
+          .returning({ id: projectRoles.id });
+        return rows.length;
+      },
+      update(ctx, roleId, patch) {
+        return translatePgErrors(
+          async () => {
+            const [row] = await ctx.tx
+              .update(projectRoles)
+              .set(patch)
+              .where(eq(projectRoles.id, roleId))
+              .returning();
+            return row ? toRole(row) : null;
+          },
+          { unique: ROLE_UNIQUE },
+        );
+      },
+      async delete(ctx, roleId) {
+        const rows = await ctx.tx
+          .delete(projectRoles)
+          .where(eq(projectRoles.id, roleId))
+          .returning({ id: projectRoles.id });
+        return rows.length > 0;
+      },
+    },
+
+    roleActors: {
+      async listForProject(ctx, projectId) {
+        const rows = await ctx.tx
+          .select({
+            roleId: projectRoleActors.roleId,
+            type: projectRoleActors.actorType,
+            id: projectRoleActors.actorId,
+          })
+          .from(projectRoleActors)
+          .where(eq(projectRoleActors.projectId, projectId))
+          .orderBy(
+            asc(projectRoleActors.roleId),
+            asc(projectRoleActors.actorType),
+            asc(projectRoleActors.actorId),
+          );
+        return rows satisfies RoleActorRow[];
+      },
+      async listForProjectRole(ctx, projectId, roleId) {
+        const rows = await ctx.tx
+          .select({ type: projectRoleActors.actorType, id: projectRoleActors.actorId })
+          .from(projectRoleActors)
+          .where(
+            and(eq(projectRoleActors.projectId, projectId), eq(projectRoleActors.roleId, roleId)),
+          )
+          .orderBy(asc(projectRoleActors.actorType), asc(projectRoleActors.actorId));
+        return rows satisfies RoleActor[];
+      },
+      async listForRole(ctx, roleId) {
+        const rows = await ctx.tx
+          .select({
+            projectId: projectRoleActors.projectId,
+            type: projectRoleActors.actorType,
+            id: projectRoleActors.actorId,
+          })
+          .from(projectRoleActors)
+          .where(eq(projectRoleActors.roleId, roleId));
+        return rows;
+      },
+      insertMany(ctx, projectId, roleId, actors, createdBy) {
+        if (actors.length === 0) return Promise.resolve();
+        return translatePgErrors(
+          async () => {
+            await ctx.tx
+              .insert(projectRoleActors)
+              .values(
+                actors.map((actor) => ({
+                  tenantId: ctx.tenantId,
+                  projectId,
+                  roleId,
+                  actorType: actor.type,
+                  actorId: actor.id,
+                  createdBy,
+                })),
+              )
+              .onConflictDoNothing();
+          },
+          { foreignKey: 'Rol bulunamadı' },
+        );
+      },
+      async deleteMany(ctx, projectId, roleId, actors) {
+        // tek ifade (≤ 5000 aktör): user ve group id listeleriyle iki inArray
+        const userIds = actors.filter((a) => a.type === 'user').map((a) => a.id);
+        const groupIds = actors.filter((a) => a.type === 'group').map((a) => a.id);
+        const byType = [
+          ...(userIds.length > 0
+            ? [
+                and(
+                  eq(projectRoleActors.actorType, 'user'),
+                  inArray(projectRoleActors.actorId, userIds),
+                ),
+              ]
+            : []),
+          ...(groupIds.length > 0
+            ? [
+                and(
+                  eq(projectRoleActors.actorType, 'group'),
+                  inArray(projectRoleActors.actorId, groupIds),
+                ),
+              ]
+            : []),
+        ];
+        if (byType.length === 0) return;
+        await ctx.tx
+          .delete(projectRoleActors)
+          .where(
+            and(
+              eq(projectRoleActors.projectId, projectId),
+              eq(projectRoleActors.roleId, roleId),
+              or(...byType),
+            ),
+          );
+      },
+      async deleteByActor(ctx, actor) {
+        const rows = await ctx.tx
+          .delete(projectRoleActors)
+          .where(
+            and(
+              eq(projectRoleActors.actorType, actor.type),
+              eq(projectRoleActors.actorId, actor.id),
+            ),
+          )
+          .returning({ roleId: projectRoleActors.roleId });
+        return rows.length;
+      },
+      async deleteByProject(ctx, projectId) {
+        const rows = await ctx.tx
+          .delete(projectRoleActors)
+          .where(eq(projectRoleActors.projectId, projectId))
+          .returning({ roleId: projectRoleActors.roleId });
+        return rows.length;
+      },
+    },
+
+    schemes: {
+      async list(ctx) {
+        const rows = await ctx.tx
+          .select({
+            scheme: permissionSchemes,
+            projectCount: sql<number>`(SELECT count(*)::int FROM ${projectPermissionSchemes} pps WHERE pps.tenant_id = ${permissionSchemes.tenantId} AND pps.scheme_id = ${permissionSchemes.id})`,
+          })
+          .from(permissionSchemes)
+          .orderBy(asc(permissionSchemes.createdAt), asc(permissionSchemes.id));
+        return rows.map((row) => ({ ...toScheme(row.scheme), projectCount: row.projectCount }));
+      },
+      async findById(ctx, schemeId) {
+        const [row] = await ctx.tx
+          .select()
+          .from(permissionSchemes)
+          .where(eq(permissionSchemes.id, schemeId))
+          .limit(1);
+        return row ? toScheme(row) : null;
+      },
+      async findDefault(ctx) {
+        const [row] = await ctx.tx
+          .select()
+          .from(permissionSchemes)
+          .where(eq(permissionSchemes.isDefault, true))
+          .limit(1);
+        return row ? toScheme(row) : null;
+      },
+      async findByName(ctx, name) {
+        const [row] = await ctx.tx
+          .select()
+          .from(permissionSchemes)
+          .where(sql`lower(${permissionSchemes.name}) = lower(${name})`)
+          .limit(1);
+        return row ? toScheme(row) : null;
+      },
+      async count(ctx) {
+        const [row] = await ctx.tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(permissionSchemes);
+        return row?.count ?? 0;
+      },
+      insert(ctx, scheme) {
+        return translatePgErrors(
+          async () => {
+            await ctx.tx.insert(permissionSchemes).values({ ...scheme, tenantId: ctx.tenantId });
+          },
+          { unique: SCHEME_UNIQUE },
+        );
+      },
+      async insertDefaultIfAbsent(ctx, scheme) {
+        const rows = await ctx.tx
+          .insert(permissionSchemes)
+          .values({ ...scheme, isDefault: true, tenantId: ctx.tenantId })
+          .onConflictDoNothing()
+          .returning({ id: permissionSchemes.id });
+        return rows.length > 0;
+      },
+      update(ctx, schemeId, patch) {
+        return translatePgErrors(
+          async () => {
+            const [row] = await ctx.tx
+              .update(permissionSchemes)
+              .set(patch)
+              .where(eq(permissionSchemes.id, schemeId))
+              .returning();
+            return row ? toScheme(row) : null;
+          },
+          { unique: SCHEME_UNIQUE },
+        );
+      },
+      delete(ctx, schemeId) {
+        return translatePgErrors(
+          async () => {
+            // is_default = false koşulu: eşzamanlı setDefault (satır kilidi bekler, WHERE yeni sürümle yeniden
+            // değerlendirilir) → 0 satır → uygulama 409; tenant asla varsayılansız kalmaz (security review M1)
+            const rows = await ctx.tx
+              .delete(permissionSchemes)
+              .where(
+                and(eq(permissionSchemes.id, schemeId), eq(permissionSchemes.isDefault, false)),
+              )
+              .returning({ id: permissionSchemes.id });
+            return rows.length > 0;
+          },
+          { foreignKey: 'Scheme projelere atanmış (RESTRICT)', foreignKeyAsConflict: true },
+        );
+      },
+      setDefault(ctx, { fromId, toId, at }) {
+        return translatePgErrors(
+          async () => {
+            // mevcut varsayılanı kilitle → önce eskiyi false (partial unique'e takılmamak için), sonra yeniyi true
+            await ctx.tx.execute(
+              sql`SELECT id FROM ${permissionSchemes} WHERE id = ${fromId} FOR UPDATE`,
+            );
+            await ctx.tx
+              .update(permissionSchemes)
+              .set({ isDefault: false, updatedAt: at })
+              .where(and(eq(permissionSchemes.id, fromId), eq(permissionSchemes.isDefault, true)));
+            const rows = await ctx.tx
+              .update(permissionSchemes)
+              .set({ isDefault: true, updatedAt: at })
+              .where(eq(permissionSchemes.id, toId))
+              .returning({ id: permissionSchemes.id });
+            if (rows.length === 0) throw new NotFoundError('Permission scheme not found');
+          },
+          { unique: 'Varsayılan scheme eşzamanlı değiştirildi; tekrar deneyin' },
+        );
+      },
+    },
+
+    grants: {
+      async listForScheme(ctx, schemeId) {
+        const rows = await ctx.tx
+          .select()
+          .from(permissionGrants)
+          .where(eq(permissionGrants.schemeId, schemeId))
+          .orderBy(asc(permissionGrants.createdAt), asc(permissionGrants.id));
+        return rows.map(toGrant);
+      },
+      async count(ctx, schemeId) {
+        const [row] = await ctx.tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(permissionGrants)
+          .where(eq(permissionGrants.schemeId, schemeId));
+        return row?.count ?? 0;
+      },
+      insert(ctx, grant) {
+        return translatePgErrors(
+          async () => {
+            await ctx.tx
+              .insert(permissionGrants)
+              .values({ ...grant, condition: toConditionColumn(grant), tenantId: ctx.tenantId });
+          },
+          { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
+        );
+      },
+      insertMany(ctx, grants) {
+        if (grants.length === 0) return Promise.resolve();
+        return translatePgErrors(
+          async () => {
+            await ctx.tx.insert(permissionGrants).values(
+              grants.map((grant) => ({
+                ...grant,
+                condition: toConditionColumn(grant),
+                tenantId: ctx.tenantId,
+              })),
+            );
+          },
+          { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
+        );
+      },
+      async insertIfAbsent(ctx, grants) {
+        if (grants.length === 0) return 0;
+        const rows = await ctx.tx
+          .insert(permissionGrants)
+          .values(
+            grants.map((grant) => ({
+              ...grant,
+              condition: toConditionColumn(grant),
+              tenantId: ctx.tenantId,
+            })),
+          )
+          .onConflictDoNothing({
+            target: [
+              permissionGrants.tenantId,
+              permissionGrants.schemeId,
+              permissionGrants.permission,
+              permissionGrants.granteeType,
+              permissionGrants.granteeId,
+              permissionGrants.condition,
+            ],
+          })
+          .returning({ id: permissionGrants.id });
+        return rows.length;
+      },
+      async findById(ctx, schemeId, grantId) {
+        const [row] = await ctx.tx
+          .select()
+          .from(permissionGrants)
+          .where(and(eq(permissionGrants.schemeId, schemeId), eq(permissionGrants.id, grantId)))
+          .limit(1);
+        return row ? toGrant(row) : null;
+      },
+      async deleteMany(ctx, grantIds) {
+        if (grantIds.length === 0) return 0;
+        const rows = await ctx.tx
+          .delete(permissionGrants)
+          .where(inArray(permissionGrants.id, [...grantIds]))
+          .returning({ id: permissionGrants.id });
+        return rows.length;
+      },
+      async deleteByGrantee(ctx, granteeType, granteeId) {
+        const rows = await ctx.tx
+          .delete(permissionGrants)
+          .where(
+            and(
+              eq(permissionGrants.granteeType, granteeType),
+              eq(permissionGrants.granteeId, granteeId),
+            ),
+          )
+          .returning();
+        return rows.map(toGrant);
+      },
+    },
+
+    assignments: {
+      async get(ctx, projectId) {
+        const [row] = await ctx.tx
+          .select({
+            schemeId: projectPermissionSchemes.schemeId,
+            assignedAt: projectPermissionSchemes.assignedAt,
+          })
+          .from(projectPermissionSchemes)
+          .where(eq(projectPermissionSchemes.projectId, projectId))
+          .limit(1);
+        return row ?? null;
+      },
+      async listAll(ctx) {
+        const rows = await ctx.tx
+          .select({
+            projectId: projectPermissionSchemes.projectId,
+            schemeId: projectPermissionSchemes.schemeId,
+          })
+          .from(projectPermissionSchemes);
+        return new Map(rows.map((row) => [row.projectId, row.schemeId]));
+      },
+      async countForScheme(ctx, schemeId) {
+        const [row] = await ctx.tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(projectPermissionSchemes)
+          .where(eq(projectPermissionSchemes.schemeId, schemeId));
+        return row?.count ?? 0;
+      },
+      upsert(ctx, { projectId, schemeId, assignedBy, at }) {
+        return translatePgErrors(
+          async () => {
+            await ctx.tx
+              .insert(projectPermissionSchemes)
+              .values({ tenantId: ctx.tenantId, projectId, schemeId, assignedBy, assignedAt: at })
+              .onConflictDoUpdate({
+                target: [projectPermissionSchemes.tenantId, projectPermissionSchemes.projectId],
+                set: { schemeId, assignedBy, assignedAt: at },
+              });
+          },
+          { foreignKey: 'Scheme bulunamadı' },
+        );
+      },
+      async delete(ctx, projectId) {
+        const rows = await ctx.tx
+          .delete(projectPermissionSchemes)
+          .where(eq(projectPermissionSchemes.projectId, projectId))
+          .returning({ projectId: projectPermissionSchemes.projectId });
+        return rows.length > 0;
+      },
+    },
+
+    effective: {
+      /**
+       * Tek sorgu (plan §7.5 "tek grants sorgusu"): scheme'in grant'lerinden aktöre uyanlar —
+       * anyone/assignee/reporter (koşulsuz eşleşme; dinamikler issue'da çözülür), user=u, group∈G,
+       * project_lead (isLead), project_role ∈ (u ∨ G)'nin bu projedeki rolleri. Index: permission_grants_unique
+       * ön eki (tenant_id, scheme_id) + project_role_actors_by_actor.
+       */
+      async loadRules(ctx, query) {
+        const roleSubquery = ctx.tx
+          .select({ roleId: projectRoleActors.roleId })
+          .from(projectRoleActors)
+          .where(
+            and(
+              eq(projectRoleActors.projectId, query.projectId),
+              actorMatches(query.userId, query.groupIds),
+            ),
+          );
+        const conditions = [
+          inArray(permissionGrants.granteeType, ['anyone_logged_in', 'assignee', 'reporter']),
+          and(
+            eq(permissionGrants.granteeType, 'user'),
+            eq(permissionGrants.granteeId, query.userId),
+          ),
+          and(
+            eq(permissionGrants.granteeType, 'project_role'),
+            inArray(permissionGrants.granteeId, roleSubquery),
+          ),
+        ];
+        if (query.groupIds.length > 0) {
+          conditions.push(
+            and(
+              eq(permissionGrants.granteeType, 'group'),
+              inArray(permissionGrants.granteeId, [...query.groupIds]),
+            ),
+          );
+        }
+        if (query.isLead) conditions.push(eq(permissionGrants.granteeType, 'project_lead'));
+        const rows = await ctx.tx
+          .select({
+            permission: permissionGrants.permission,
+            granteeType: permissionGrants.granteeType,
+            granteeId: permissionGrants.granteeId,
+            condition: permissionGrants.condition,
+          })
+          .from(permissionGrants)
+          .where(and(eq(permissionGrants.schemeId, query.schemeId), or(...conditions)))
+          .orderBy(asc(permissionGrants.createdAt), asc(permissionGrants.id));
+        return rows.map(toRule);
+      },
+    },
+
+    browse: {
+      async staticSchemeIds(ctx, userId, groupIds) {
+        const conditions = [
+          eq(permissionGrants.granteeType, 'anyone_logged_in'),
+          and(eq(permissionGrants.granteeType, 'user'), eq(permissionGrants.granteeId, userId)),
+        ];
+        if (groupIds.length > 0) {
+          conditions.push(
+            and(
+              eq(permissionGrants.granteeType, 'group'),
+              inArray(permissionGrants.granteeId, [...groupIds]),
+            ),
+          );
+        }
+        const rows = await ctx.tx
+          .selectDistinct({ schemeId: permissionGrants.schemeId })
+          .from(permissionGrants)
+          .where(and(eq(permissionGrants.permission, 'project.browse'), or(...conditions)));
+        return rows.map((row) => row.schemeId);
+      },
+      async roleProjectIds(ctx, userId, groupIds, defaultSchemeId) {
+        // Önce aktörün (proje, rol, projenin scheme'i) üçlüleri (DISTINCT alt sorgu; pull-up engellenir), sonra
+        // permission_grants_by_permission ile tam anahtar join. Doğrudan join: rolün TÜM grant'leri okunuyordu
+        // (perf review #1: 213 ms / 140k buffer → 6.9 ms / 4k buffer, 5000 aktör × 176k grant ölçeğinde).
+        const projectScheme = defaultSchemeId
+          ? sql<string>`COALESCE(${projectPermissionSchemes.schemeId}, ${defaultSchemeId}::uuid)`
+          : sql<string>`${projectPermissionSchemes.schemeId}`;
+        const mine = ctx.tx
+          .selectDistinct({
+            projectId: projectRoleActors.projectId,
+            roleId: projectRoleActors.roleId,
+            schemeId: projectScheme.as('scheme_id'),
+          })
+          .from(projectRoleActors)
+          .leftJoin(
+            projectPermissionSchemes,
+            and(
+              eq(projectPermissionSchemes.tenantId, projectRoleActors.tenantId),
+              eq(projectPermissionSchemes.projectId, projectRoleActors.projectId),
+            ),
+          )
+          .where(actorMatches(userId, groupIds))
+          .as('mine');
+        const rows = await ctx.tx
+          .selectDistinct({ projectId: mine.projectId })
+          .from(mine)
+          .innerJoin(
+            permissionGrants,
+            and(
+              // Drizzle sql-alias sütununu niteliksiz ("scheme_id") basar → belirsizlik; açık niteleme
+              eq(permissionGrants.schemeId, sql`"mine"."scheme_id"`),
+              eq(permissionGrants.permission, 'project.browse'),
+              eq(permissionGrants.granteeType, 'project_role'),
+              eq(permissionGrants.granteeId, mine.roleId),
+            ),
+          );
+        return rows.map((row) => row.projectId);
+      },
+      async leadSchemeIds(ctx) {
+        const rows = await ctx.tx
+          .selectDistinct({ schemeId: permissionGrants.schemeId })
+          .from(permissionGrants)
+          .where(
+            and(
+              eq(permissionGrants.permission, 'project.browse'),
+              eq(permissionGrants.granteeType, 'project_lead'),
+            ),
+          );
+        return rows.map((row) => row.schemeId);
+      },
+      async grantsFor(ctx, schemeId, permission) {
+        const rows = await ctx.tx
+          .select({
+            permission: permissionGrants.permission,
+            granteeType: permissionGrants.granteeType,
+            granteeId: permissionGrants.granteeId,
+            condition: permissionGrants.condition,
+          })
+          .from(permissionGrants)
+          .where(
+            and(
+              eq(permissionGrants.schemeId, schemeId),
+              eq(permissionGrants.permission, permission),
+            ),
+          );
+        return rows.map(toRule) satisfies GrantSpec[];
+      },
+    },
+  };
+}

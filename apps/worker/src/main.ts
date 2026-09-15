@@ -1,3 +1,4 @@
+import { createAuthzConsumers, createRedisCacheStore } from '@orbit/authz';
 import { systemClock } from '@orbit/core';
 import { createDb } from '@orbit/db';
 import { Queue, Worker } from 'bullmq';
@@ -43,7 +44,15 @@ const redisOptions = {
 } as const;
 const bullConnection = new Redis(config.REDIS_URL, redisOptions);
 const eventsConnection = new Redis(config.REDIS_URL, redisOptions);
-for (const conn of [bullConnection, eventsConnection]) {
+// authz cache invalidation: ayrı bağlantı (bloklayan XREADGROUP bağlantısı paylaşılmaz — plan §10). Fail-fast:
+// Redis kesintisinde SET kuyruklanıp asılı kalmasın, consumer hata alsın → retry → DLQ (staleness üst sınırı L2 TTL).
+const cacheConnection = new Redis(config.REDIS_URL, {
+  enableOfflineQueue: false,
+  commandTimeout: 1000,
+  maxRetriesPerRequest: 1,
+  lazyConnect: true,
+});
+for (const conn of [bullConnection, eventsConnection, cacheConnection]) {
   conn.on('error', (error) => log.error({ err: error }, 'redis connection error'));
 }
 
@@ -63,8 +72,18 @@ const relay = createRelay({
   leaderLock: config.RELAY_LEADER_LOCK,
 });
 
-/** Modül consumer'ları burada kaydedilir: `...auditConsumers, ...notificationConsumers` (Faz 1+). */
-const consumers: WorkerConsumer[] = [];
+/**
+ * Modül consumer'ları (ADR-0003). authz (M7-P3): `authz.cache-invalidator` (gen token bump; anahtar ön eki
+ * api ile aynı varsayılan) + `authz.referential-cleanup` (group/member/project silinince satır temizliği).
+ * Sonrakiler: `...auditConsumers, ...notificationConsumers` (Faz 1+).
+ */
+const consumers: WorkerConsumer[] = [
+  ...createAuthzConsumers({
+    cache: createRedisCacheStore(cacheConnection),
+    clock: systemClock,
+    log,
+  }),
+];
 
 const runner = createConsumerRunner({
   db,
@@ -111,7 +130,11 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     await worker.close();
     await systemQueue.close();
     await db.close();
-    await Promise.allSettled([bullConnection.quit(), eventsConnection.quit()]);
+    await Promise.allSettled([
+      bullConnection.quit(),
+      eventsConnection.quit(),
+      cacheConnection.quit(),
+    ]);
     process.exit(0);
   } catch (error) {
     log.error({ err: error }, 'shutdown failed');

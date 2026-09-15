@@ -4,7 +4,7 @@ BullMQ worker + **event bus runtime** (ADR-0003) — composition root.
 
 ```
 src/
-├── main.ts                 # giriş: config → db (orbit_app) → Redis → relay (leader) + consumer runner + BullMQ; SIGINT/SIGTERM
+├── main.ts                 # giriş: config → db (orbit_app) → Redis (bull / events / authz cache) → relay (leader) + consumer runner (authz consumer'ları) + BullMQ; SIGINT/SIGTERM
 ├── config.ts               # zod env: DATABASE_URL (zorunlu, migrator adı reddedilir), REDIS_URL, EVENTS_*, RELAY_*, CONSUMER_*
 ├── jobs.ts                 # BullMQ: QUEUES, createProcessor(), ping
 ├── identity-jobs.ts        # identity.purge-sessions (günlük 03:00 UTC, upsertJobScheduler): süresi geçmiş oturumlar tenant tenant silinir
@@ -36,6 +36,11 @@ export const issueHistoryConsumer = defineConsumer<TenantTx, IssueUpdatedPayload
 
 `apps/worker/src/main.ts` içindeki `consumers` listesine ekle. Handler idempotent olmak zorunda DEĞİL (defter var) ama
 "payload'a değil güncel duruma güven" (replay/duplicate). Hata → 5 deneme → `orbit:events:dlq`.
+
+Kayıtlı consumer'lar (M7-P3): `authz.cache-invalidator` (`authz.changed` + identity/projects event'leri → Redis gen token'ları; ayrı
+`cacheConnection`; Redis kesintisinde DLQ, staleness üst sınırı api L2 TTL 300 s) · `authz.referential-cleanup` (`group.deleted`,
+`tenant_member.removed`, `project.deleted` → authz satır temizliği + `authz.changed{cleanup}` aynı tx). Test:
+`test/integration/authz-invalidation.test.ts` (komut → relay → runner → etkili ≤ 1 s).
 
 ## Garantiler (testli — `test/integration`)
 

@@ -1,4 +1,5 @@
 import { loadDotEnv, systemClock, type Logger } from '@orbit/core';
+import { createTenantProvisioningPort } from '@orbit/authz';
 import { APP_DATABASE_URL_MESSAGE, createDb, isAppDatabaseUrl, type DbConnection } from '@orbit/db';
 import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
 import { z } from 'zod';
@@ -35,7 +36,7 @@ export interface CliContext {
   close(): Promise<void>;
 }
 
-/** OIDC/çerez CLI'da kullanılmaz: stub port'lar; provisioning P3'te authz'ye bağlanır. */
+/** OIDC/çerez CLI'da kullanılmaz: stub port'lar; provisioning = authz varsayılanları (tenant:create/provision, seed). */
 export function createCliContext(provisioning?: TenantProvisioningPort): CliContext {
   const env = loadCliEnv();
   const db = createDb({ url: env.DATABASE_URL, max: 2, applicationName: 'orbit-api-cli' });
@@ -58,7 +59,7 @@ export function createCliContext(provisioning?: TenantProvisioningPort): CliCont
     },
     oidcSettings: { redirectUri: 'http://localhost/unused', scopes: 'openid', trustEmail: false },
     webUrl: 'http://localhost:3000',
-    ...(provisioning ? { provisioning } : {}),
+    provisioning: provisioning ?? createTenantProvisioningPort({ clock: systemClock, log: cliLog }),
   });
   return { db, identity, close: () => db.close() };
 }

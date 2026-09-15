@@ -2,6 +2,7 @@ import { createDb } from '@orbit/db';
 import pino from 'pino';
 
 import { buildApp } from './app.js';
+import { createApiRedis, wireAuthz } from './authz.js';
 import { loadConfig } from './config.js';
 import { wireIdentity } from './identity.js';
 
@@ -22,9 +23,22 @@ const log = pino({
 const db = createDb({ url: config.DATABASE_URL, max: 10, applicationName: 'orbit-api' });
 const { identity, cookies } = wireIdentity({ config, log });
 
+// authz L2 cache: fail-fast istemci; bağlantı hatası boot'u durdurmaz (fail-safe: DB fallback + warn).
+// ioredis yeniden bağlanma denemelerinde sürekli 'error' yayar → 30 sn'de bir uyarı (fırtına yok).
+const redis = createApiRedis(config);
+let lastRedisWarnMs = 0;
+redis.on('error', (error) => {
+  const now = Date.now();
+  if (now - lastRedisWarnMs < 30_000) return;
+  lastRedisWarnMs = now;
+  log.warn({ err: error }, 'redis bağlantı hatası: authz cache fail-safe (DB fallback)');
+});
+redis.connect().catch(() => undefined);
+const authz = wireAuthz({ config, log, identity, redis });
+
 const app = await buildApp({
   loggerInstance: log,
-  deps: { db, identity, cookies, trustProxy: config.TRUST_PROXY },
+  deps: { db, identity, authz, cookies, trustProxy: config.TRUST_PROXY },
 });
 
 if (config.AUTH_DEV_LOGIN) {
@@ -36,6 +50,7 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
   try {
     await app.close();
     await db.close();
+    await redis.quit().catch(() => redis.disconnect());
     process.exit(0);
   } catch (error) {
     app.log.error({ err: error }, 'shutdown failed');

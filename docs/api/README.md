@@ -50,7 +50,26 @@ Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `auth
 
 Modül seçeneği `hideAsNotFound` (varsayılan `true`) `false` yapılırsa her red 403 döner (yalnızca
 kapalı/tek-tenant kurulumlar için). Bu politika izin matrisi testinin `http` sütunuyla doğrulanır
-(`packages/modules/authz/test/fixtures/permission-matrix.csv`).
+(`packages/modules/authz/test/fixtures/permission-matrix.csv`) ve `apps/api/test/unit/authz-routes.test.ts` ile.
+
+### authz uçları (M7-P3; hepsi `member` seviyesi, `Cache-Control: no-store`)
+
+| Metod & yol | Yetki | Girdi → Çıktı |
+|---|---|---|
+| `GET /permissions` | aktif üye | `{ permissions: [{ permission, group, scopeClass, own, tokenScope }] }` (24) |
+| `GET /project-roles` · `POST /project-roles` · `PATCH /project-roles/:roleId` · `DELETE /project-roles/:roleId` | GET üye; yazma tenant admin | `RoleInput` → `RoleDto`; yerleşik rolü silme/ad değiştirme **409** `BUILTIN_ROLE`; ad tekrarı 409 |
+| `GET /permission-schemes` · `POST` · `GET /:schemeId` (+`grants[]`, `projectCount`) · `PATCH /:schemeId` · `DELETE /:schemeId` | GET üye; yazma tenant admin | `SchemeInput` (`copyFromSchemeId?`) → `SchemeDto`; silme 409 (`DEFAULT_SCHEME` / `SCHEME_IN_USE`) |
+| `PUT /permission-schemes/default` | tenant admin | `{ schemeId }` → 204 (yalnızca atama satırı olmayan projeleri etkiler) |
+| `POST /permission-schemes/:schemeId/grants` · `PUT …/grants` (replace) · `DELETE …/grants/:grantId` | tenant admin | `GrantInput` / `{ grants: GrantInput[] }` → `GrantDto` / `{ added, removed }`; 422 (grantee id / koşul-issue sınıfı kuralları), 409 `GRANT_EXISTS` (koşul normalize edilerek karşılaştırılır) |
+| `GET /projects/:projectIdOrKey/permission-scheme` · `PUT …/permission-scheme` | GET `project.browse`; PUT tenant admin | `{ schemeId \| null }` → `{ schemeId, inherited }` |
+| `GET /projects/:projectIdOrKey/roles` | `project.browse` | `[{ roleId, name, builtinKey, actors: [{ type, id }] }]` |
+| `PUT /projects/:projectIdOrKey/roles/:roleId/actors` | `project.admin` ∨ tenant admin | `{ actors: [{ type: user\|group, id }] }` (replace) → `{ added, removed }` |
+| `GET /projects/:projectIdOrKey/permissions/me` | aktif üye (browse şart değil; boş liste dönebilir) | `{ permissions: [{ permission, kind: always\|conditional }] }` |
+| `GET /me/browsable-projects` | aktif üye | `{ all: true }` (tenant admin) \| `{ all: false, projectIds }` |
+
+`:projectIdOrKey`: uuid ise olduğu gibi kabul edilir (proje varlığı kontrol edilmez — çağıran modül 404 verir), değilse
+`ProjectsReadPort.findByKey` (M1'e kadar stub → 404). Yetki değişiklikleri worker `authz.cache-invalidator` ile ≤ ~1 s içinde
+etkili olur (L1 500 ms + relay); worker Redis kesintisinde üst sınır L2 TTL 300 s.
 
 ## MVP'de tenant-genel izinler
 

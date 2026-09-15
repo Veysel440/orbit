@@ -4,7 +4,7 @@ import { createCliContext, fail } from './shared.js';
 
 /**
  * pnpm tenant:create -- --slug acme --name "Acme" --admin-email a@acme.test [--admin-name "Ada"]
- * pnpm tenant:provision -- --slug acme        (P3 sonrası: authz varsayılanlarını tamamlar; idempotent)
+ * pnpm tenant:provision -- --slug acme        (authz varsayılanları: 3 yerleşik rol + Default scheme; idempotent — P2'de yaratılmış tenant'lar için)
  *
  * Tenant yaratma HTTP'de yoktur (MVP tek tenant; ADR-0005 karar 10). Admin `invited` olarak eklenir;
  * ilk OIDC/dev-login girişinde aktifleşir.

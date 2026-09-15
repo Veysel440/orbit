@@ -1,4 +1,5 @@
 import { systemClock, type Logger } from '@orbit/core';
+import { createTenantProvisioningPort } from '@orbit/authz';
 import {
   createIdentity,
   createJweFlowCookieCodec,
@@ -16,7 +17,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export interface IdentityWiringOptions {
   config: ApiConfig;
   log: Logger;
-  /** authz.provisionTenantDefaults (M7-P3); şimdilik no-op. */
+  /** Varsayılan: authz `createTenantProvisioningPort` (M7-P3, ADR-0004 karar 5) — createTenant ile AYNI tx'te. */
   provisioning?: TenantProvisioningPort;
   /** Test: OIDC port sahtesi. */
   oidc?: OidcPort;
@@ -56,7 +57,7 @@ export function wireIdentity(options: IdentityWiringOptions): {
       ttlMs: config.SESSION_TTL_DAYS * DAY_MS,
       idleMs: config.SESSION_IDLE_DAYS * DAY_MS,
     },
-    ...(options.provisioning ? { provisioning: options.provisioning } : {}),
+    provisioning: options.provisioning ?? createTenantProvisioningPort({ clock: systemClock, log }),
   });
 
   const cookies: CookieSettings = {

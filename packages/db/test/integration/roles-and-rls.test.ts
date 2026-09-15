@@ -113,7 +113,7 @@ describe('database roles and RLS contract', () => {
     expect(reports.find((r) => r.table === 'outbox_events')?.allowlisted?.reason).toMatch(
       /ADR-0003.*trigger/s,
     );
-    // identity tenant tabloları standart RLS'li (0002_identity.sql)
+    // identity (0002_identity.sql) ve authz (0003_authz.sql) tenant tabloları standart RLS'li
     for (const table of [
       'processed_events',
       'tenant_members',
@@ -121,6 +121,11 @@ describe('database roles and RLS contract', () => {
       'group_members',
       'sessions',
       'api_tokens',
+      'project_roles',
+      'project_role_actors',
+      'permission_schemes',
+      'permission_grants',
+      'project_permission_schemes',
     ]) {
       const report = reports.find((r) => r.table === table);
       expect(report?.allowlisted, table).toBeUndefined();

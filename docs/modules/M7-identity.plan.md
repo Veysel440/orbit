@@ -8,7 +8,15 @@
 ## Durum
 - [x] Plan onaylandı (2026-09-14) — §13'teki 20 maddenin tümü kabul; ek notlar: K8 dağıtım kısıtı `docs/api/README.md`'de ayrı uyarı bloğu; madde 12 (authz `tokenScopes` düzeltmesi) `M7-authz.plan.md`'ye işlendi
 - [x] Dokümanlar yazıldı: bu dosya, `docs/adr/0005-authentication.md`, `docs/adr/README.md`, `docs/events.md`, `docs/api/README.md`, `docs/modules/M7-authz.md`, `docs/modules/M7-authz.plan.md` (K11 + tokenScopes), ADR-0002 uygulama notu
-- [ ] Uygulama (`/implement-module identity`, M7-P2) → sonra `/implement-module authz` (M7-P3)
+- [x] Uygulama (`/implement-module identity`, M7-P2, 2026-09-15) — `packages/contracts`, `0002_identity.sql` + Drizzle şemaları + allowlist,
+      `packages/modules/identity` (domain/application/infrastructure/http/jobs/testing), `apps/api` (config, plugin'ler, `identity.ts`, CLI),
+      `apps/worker` purge job. Testler: unit 257 (identity 75, api 29, contracts 8, db 42, core 73, worker 30) · integration 73
+      (identity 9 — mock IdP ile gerçek `openid-client`; api 2 tam yığın; db 42; worker 20). Sapmalar: **§3 madde 4/K3 "ESLint
+      no-restricted-syntax"** yerine kaynak taraması testi `packages/db/test/unit/identity-table-ownership.test.ts` (ESLint `files`
+      glob'ları bu Windows/non-ASCII yolda güvenilir eşleşmedi); slug regex min 3 karakter olacak şekilde düzeltildi
+      (`^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`); `POST /auth/dev/login` yanıtı `{ tenantId, userId, expiresAt }`; identity wiring
+      `apps/api/src/identity.ts` (`wireIdentity(config)`); `/me/api-tokens` POST için `SESSION_REQUIRED` alt kodu.
+- [ ] Sıradaki: `/implement-module authz` (M7-P3) — `wireIdentity({ provisioning: authz.provisionTenantDefaults })`, `pnpm tenant:provision`
 
 ---
 
@@ -155,7 +163,7 @@ Kurallar `packages/db/CLAUDE.md`. Global tablolarda `tenant_id` yok → "index'i
 ```sql
 CREATE TABLE tenants (
   id          uuid PRIMARY KEY,
-  slug        text NOT NULL CHECK (slug ~ '^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$'),  -- 3..40, küçük harf; reserved liste uygulamada
+  slug        text NOT NULL CHECK (slug ~ '^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$'),  -- 3..40, küçük harf; reserved liste uygulamada
   name        text NOT NULL,
   plan        text NOT NULL DEFAULT 'free',
   settings    jsonb NOT NULL DEFAULT '{}',        -- zod: { locale?, timezone?, autoJoinDomains?: [] (v2) }

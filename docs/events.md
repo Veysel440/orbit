@@ -91,4 +91,4 @@ type FieldChange = {
 };
 ```
 
-_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` sözleşmesi M7 authz planında (§8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri M7 identity planında (§8, [M7-identity.plan.md](./modules/M7-identity.plan.md)) kesinleşti; `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` sözleşmesi M7 authz planında (§8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri **uygulandı** (M7-P2): adlar `@orbit/contracts` `IDENTITY_EVENTS`, payload tipleri `packages/contracts/src/identity.ts`, yayıncı `packages/modules/identity/src/application/*` (plan §8, [M7-identity.plan.md](./modules/M7-identity.plan.md)); `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._

@@ -1,6 +1,6 @@
 import { systemClock } from '@orbit/core';
 import { createDb } from '@orbit/db';
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
 
@@ -10,6 +10,7 @@ import type { WorkerConsumer } from './events/registry.js';
 import { createRelay } from './events/relay.js';
 import { createRetryPolicy } from './events/retry.js';
 import { EventStream } from './events/streams.js';
+import { IDENTITY_JOBS, PURGE_SESSIONS_CRON, createIdentityJobHandlers } from './identity-jobs.js';
 import { QUEUES, createProcessor, systemHandlers } from './jobs.js';
 
 /**
@@ -77,8 +78,19 @@ const runner = createConsumerRunner({
 
 const worker = new Worker(
   QUEUES.system,
-  createProcessor(systemHandlers, { log, clock: systemClock }),
+  createProcessor(
+    { ...systemHandlers, ...createIdentityJobHandlers({ db }) },
+    { log, clock: systemClock },
+  ),
   { connection: bullConnection, concurrency: config.WORKER_CONCURRENCY },
+);
+
+// Zamanlanmış işler (idempotent upsert; birden fazla instance aynı scheduler'ı paylaşır)
+const systemQueue = new Queue(QUEUES.system, { connection: bullConnection });
+await systemQueue.upsertJobScheduler(
+  IDENTITY_JOBS.purgeSessions,
+  { pattern: PURGE_SESSIONS_CRON },
+  { name: IDENTITY_JOBS.purgeSessions, data: {} },
 );
 
 worker.on('ready', () => log.info({ queue: QUEUES.system }, 'bullmq worker ready'));
@@ -97,6 +109,7 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     await runner.stop(); // mevcut mesaj bitsin, kalanlar PEL'de kalsın
     await relay.stop(); // leader lock bırakılır
     await worker.close();
+    await systemQueue.close();
     await db.close();
     await Promise.allSettled([bullConnection.quit(), eventsConnection.quit()]);
     process.exit(0);

@@ -98,7 +98,13 @@ describe('database roles and RLS contract', () => {
 
     // İzinli tablolar rapordan düşmez: gerekçesiyle görünür, ihlal sayılmaz ("sessizce geçme" yok)
     const allowlisted = reports.filter((r) => r.allowlisted);
-    expect(allowlisted.map((r) => r.table).sort()).toEqual(['outbox_events', 'schema_migrations']);
+    expect(allowlisted.map((r) => r.table).sort()).toEqual([
+      'outbox_events',
+      'schema_migrations',
+      'tenants',
+      'user_identities',
+      'users',
+    ]);
     for (const report of allowlisted) {
       expect(report.allowlisted?.reason.length).toBeGreaterThan(20);
       expect(report.problems).toEqual([]);
@@ -107,14 +113,34 @@ describe('database roles and RLS contract', () => {
     expect(reports.find((r) => r.table === 'outbox_events')?.allowlisted?.reason).toMatch(
       /ADR-0003.*trigger/s,
     );
-    const processed = reports.find((r) => r.table === 'processed_events');
-    expect(processed?.allowlisted).toBeUndefined();
-    expect(processed).toMatchObject({
-      rowSecurity: true,
-      forceRowSecurity: true,
-      hasTenantPolicy: true,
-      problems: [],
-    });
+    // identity tenant tabloları standart RLS'li (0002_identity.sql)
+    for (const table of [
+      'processed_events',
+      'tenant_members',
+      'groups',
+      'group_members',
+      'sessions',
+      'api_tokens',
+    ]) {
+      const report = reports.find((r) => r.table === table);
+      expect(report?.allowlisted, table).toBeUndefined();
+      expect(report, table).toMatchObject({
+        rowSecurity: true,
+        forceRowSecurity: true,
+        hasTenantPolicy: true,
+        problems: [],
+      });
+    }
+  });
+
+  it('global identity tables: orbit_app can read/write but never DELETE (ADR-0005 karar 9)', async () => {
+    for (const table of ['tenants', 'users', 'user_identities']) {
+      const [priv] = await app<{ can_select: boolean; can_insert: boolean; can_delete: boolean }[]>`
+        SELECT has_table_privilege(${APP_ROLE}, ${table}, 'SELECT') AS can_select,
+               has_table_privilege(${APP_ROLE}, ${table}, 'INSERT') AS can_insert,
+               has_table_privilege(${APP_ROLE}, ${table}, 'DELETE') AS can_delete`;
+      expect(priv, table).toEqual({ can_select: true, can_insert: true, can_delete: false });
+    }
   });
 
   it('checkRlsCoverage flags a table created without the template', async () => {

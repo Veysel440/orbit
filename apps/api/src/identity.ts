@@ -1,0 +1,79 @@
+import { systemClock, type Logger } from '@orbit/core';
+import {
+  createIdentity,
+  createJweFlowCookieCodec,
+  createOpenIdClientAdapter,
+  type CookieSettings,
+  type IdentityModule,
+  type OidcPort,
+  type TenantProvisioningPort,
+} from '@orbit/identity';
+
+import type { ApiConfig } from './config.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface IdentityWiringOptions {
+  config: ApiConfig;
+  log: Logger;
+  /** authz.provisionTenantDefaults (M7-P3); şimdilik no-op. */
+  provisioning?: TenantProvisioningPort;
+  /** Test: OIDC port sahtesi. */
+  oidc?: OidcPort;
+}
+
+/** Config → identity modülü (composition root yardımcısı; server.ts ve CLI'lar kullanır). */
+export function wireIdentity(options: IdentityWiringOptions): {
+  identity: IdentityModule;
+  cookies: CookieSettings;
+} {
+  const { config, log } = options;
+  const oidc =
+    options.oidc ??
+    (config.OIDC_ISSUER && config.OIDC_CLIENT_ID && config.OIDC_CLIENT_SECRET
+      ? createOpenIdClientAdapter({
+          issuer: config.OIDC_ISSUER,
+          clientId: config.OIDC_CLIENT_ID,
+          clientSecret: config.OIDC_CLIENT_SECRET,
+          allowInsecure: config.NODE_ENV !== 'production',
+          log,
+        })
+      : devOnlyOidc());
+
+  const identity = createIdentity({
+    clock: systemClock,
+    log,
+    oidc,
+    flowCookie: createJweFlowCookieCodec(config.AUTH_SECRET),
+    oidcSettings: {
+      redirectUri: config.OIDC_REDIRECT_URI,
+      scopes: config.OIDC_SCOPES,
+      trustEmail: config.OIDC_TRUST_EMAIL,
+    },
+    webUrl: config.WEB_URL,
+    devLoginEnabled: config.AUTH_DEV_LOGIN,
+    sessionPolicy: {
+      ttlMs: config.SESSION_TTL_DAYS * DAY_MS,
+      idleMs: config.SESSION_IDLE_DAYS * DAY_MS,
+    },
+    ...(options.provisioning ? { provisioning: options.provisioning } : {}),
+  });
+
+  const cookies: CookieSettings = {
+    secure: config.AUTH_COOKIE_SECURE,
+    domain: config.AUTH_COOKIE_DOMAIN,
+  };
+  return { identity, cookies };
+}
+
+/** OIDC yapılandırılmadıysa (yalnızca AUTH_DEV_LOGIN=true ile mümkün) OIDC uçları anlamlı hata verir. */
+function devOnlyOidc(): OidcPort {
+  return {
+    async buildAuthorizationUrl() {
+      throw new Error('OIDC yapılandırılmadı (OIDC_ISSUER / OIDC_CLIENT_ID / OIDC_CLIENT_SECRET)');
+    },
+    async exchangeCode() {
+      throw new Error('OIDC yapılandırılmadı');
+    },
+  };
+}

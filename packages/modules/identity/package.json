@@ -1,0 +1,41 @@
+{
+  "name": "@orbit/identity",
+  "version": "0.0.0",
+  "private": true,
+  "description": "M7 identity: tenants, users, üyelik, gruplar, OIDC login, oturumlar, API token'ları (ADR-0005)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/index.ts",
+      "default": "./src/testing/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:int": "vitest run --config vitest.int.config.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.2",
+    "@orbit/contracts": "workspace:*",
+    "@orbit/core": "workspace:*",
+    "@orbit/db": "workspace:*",
+    "drizzle-orm": "^0.45.2",
+    "fastify": "^5.12.4",
+    "jose": "^6.2.12",
+    "openid-client": "^6.8.8",
+    "zod": "^4.6.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.2",
+    "fast-check": "^4.10.0",
+    "postgres": "^3.4.9",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

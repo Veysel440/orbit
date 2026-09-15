@@ -93,6 +93,19 @@ Gereksinimler:
 - RLS izolasyonu (5 tablo) + allowlist raporu (3 global tablo, gerekçeli); `orbit_app` global tablolarda DELETE hakkı yok.
 - security-reviewer raporunda blocker yok.
 
-## Uygulama notları
+## Uygulama notları (M7-P2, 2026-09-15)
 
-_M7-P2 uygulaması sonrasında doldurulur (kütüphane sürümleri, çerez öznitelikleri, sapmalar)._
+| Konu | Uygulama |
+|---|---|
+| Kütüphaneler | `openid-client` ^6.8 (discovery lazy + retry, `ClientSecretPost`, `allowInsecureRequests` yalnızca prod dışı, `authorizationCodeGrant` + `fetchUserInfo`), `jose` ^6.2 (JWE `dir`/`A256GCM`, HKDF `info=orbit-auth-flow-v1`, `iss/aud/exp`), `@fastify/cookie` ^11 |
+| Tablolar | `packages/db/migrations/0002_identity.sql`: global `tenants`, `users`, `user_identities` (allowlist, `orbit_app` DELETE yok); RLS'li `tenant_members`, `groups`, `group_members`, `sessions`, `api_tokens`; bileşik FK'lar `ON DELETE CASCADE` (üye çıkarılınca oturum/token/grup üyeliği düşer); slug CHECK `^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$` (3..40) |
+| Sahiplik | identity tablolarına yalnızca `packages/modules/identity/src/infrastructure/drizzle-repository.ts` dokunur; **kaynak taraması testi** `packages/db/test/unit/identity-table-ownership.test.ts` (ESLint `files` glob'ları bu geliştirme ortamında güvenilir eşleşmediği için lint yerine test) |
+| Çerezler | `orbit_sid` / `__Host-orbit_sid` (`Secure` iken), `HttpOnly; SameSite=Lax; Path=/`, `Max-Age` = kalan absolute TTL; 401'de çerez temizlenir; flow çerezi `orbit_auth` `Path=/auth`, 10 dk; auth/me/token yanıtları `Cache-Control: no-store` |
+| Pipeline | `apps/api/src/plugins/authenticate.ts` (onRequest; `request.is404` → atla; `public` → atla; Bearer öncelikli; CSRF başlığı `X-Requested-With: orbit`; `last_seen_at` dokunması `request.raw 'close'` sonrası tx dışı) → `tenant-context.ts` (preHandler; yalnızca `member`) |
+| Son-admin | `pg_advisory_xact_lock(726510007, hashtext(app.tenant_id))` tx'in ilk ifadesi (int4 sınırı nedeniyle sabit 9 haneli); yarış testi integration #8 |
+| Login sonucu | `finalizeLogin` `Result` döner (fırlatmaz) → red de tx'i commit eder ve `auth.login_failed` outbox'ta kalır; HTTP callback `WEB_URL/login?error=<reason>`'a yönlendirir |
+| Dev login | `AUTH_DEV_LOGIN=true` iken route kaydedilir (config production'da reddeder); issuer `urn:orbit:dev-login`, subject = e-posta; yanıt `{ tenantId, userId, expiresAt }` + çerez |
+| CLI / seed | `apps/api/src/cli/{tenant,seed}.ts` uygulama rolüyle (dar env şeması: `DATABASE_URL`); `pnpm tenant:create`, `pnpm tenant:provision`, `pnpm db:seed` (idempotent; `--with-token` ile `ci-bot` token'ı); `packages/db` seed'i kaldırıldı |
+| Worker | `identity.purge-sessions` BullMQ job scheduler (`0 3 * * *`), tenant tenant `db.tenant()` içinde silme |
+| Test | in-process mock IdP (`@orbit/identity/testing` `startMockIdp`: discovery/JWKS RS256/authorize/token PKCE+tek kullanımlık code/userinfo) gerçek `openid-client` adaptörüne karşı; `issueTestSession` oturumu doğrudan yazar (e2e için HTTP yüzeyi gerekmez) |
+| Ertelenen | zod-openapi üretimi, rate limit / helmet / CORS / çift-token CSRF / log redaction (M7-P4), tenant silme akışı, `GET /me/tenants` (v2), tenant başına IdP (v2) |

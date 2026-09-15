@@ -3,60 +3,108 @@ import { join } from 'node:path';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { type ApiConfig, apiEnvSchema, loadConfig } from '../../src/config.js';
+import { type ApiConfig, apiEnvObject, loadConfig } from '../../src/config.js';
 
 const APP_URL = 'postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev';
 const MIGRATOR_URL = 'postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev';
+const SECRET = 'a'.repeat(32);
+/** Zorunlu asgari: DB + AUTH_SECRET; OIDC yerine dev-login (yerel geliştirme senaryosu). */
+const MINIMAL = { DATABASE_URL: APP_URL, AUTH_SECRET: SECRET, AUTH_DEV_LOGIN: 'true' };
 
 describe('loadConfig', () => {
-  it('applies defaults', () => {
-    expect(loadConfig({})).toEqual({
+  it('applies defaults on top of the minimal required set', () => {
+    expect(loadConfig(MINIMAL)).toEqual({
       NODE_ENV: 'development',
       LOG_LEVEL: 'info',
       API_HOST: '0.0.0.0',
       API_PORT: 4000,
+      TRUST_PROXY: false,
+      DATABASE_URL: APP_URL,
+      AUTH_SECRET: SECRET,
+      AUTH_COOKIE_SECURE: false,
+      AUTH_DEV_LOGIN: true,
+      API_PUBLIC_URL: 'http://localhost:4000',
+      WEB_URL: 'http://localhost:3000',
+      OIDC_REDIRECT_URI: 'http://localhost:4000/auth/oidc/callback',
+      OIDC_SCOPES: 'openid email profile',
+      OIDC_TRUST_EMAIL: false,
+      SESSION_TTL_DAYS: 30,
+      SESSION_IDLE_DAYS: 7,
     });
   });
 
   it('coerces and validates values', () => {
     const config = loadConfig({
+      ...MINIMAL,
       NODE_ENV: 'test',
       API_PORT: '4100',
       LOG_LEVEL: 'silent',
-      DATABASE_URL: APP_URL,
+      TRUST_PROXY: '10.0.0.0/8, 127.0.0.1',
+      OIDC_REDIRECT_URI: 'https://api.orbit.example/auth/oidc/callback',
     });
 
     expect(config.API_PORT).toBe(4100);
     expect(config.NODE_ENV).toBe('test');
-    expect(config.DATABASE_URL).toBe(APP_URL);
+    expect(config.TRUST_PROXY).toEqual(['10.0.0.0/8', '127.0.0.1']);
+    expect(config.OIDC_REDIRECT_URI).toBe('https://api.orbit.example/auth/oidc/callback');
+  });
+
+  it('requires DATABASE_URL and a 32+ char AUTH_SECRET', () => {
+    expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
+    expect(() => loadConfig({ DATABASE_URL: APP_URL, AUTH_DEV_LOGIN: 'true' })).toThrow(
+      /AUTH_SECRET/,
+    );
+    expect(() => loadConfig({ ...MINIMAL, AUTH_SECRET: 'short' })).toThrow(/AUTH_SECRET/);
   });
 
   it('fails loudly on invalid values, naming the variable', () => {
-    expect(() => loadConfig({ API_PORT: 'abc' })).toThrow(/API_PORT/);
-    expect(() => loadConfig({ NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);
-    expect(() => loadConfig({ DATABASE_URL: 'not-a-url' })).toThrow(/DATABASE_URL/);
+    expect(() => loadConfig({ ...MINIMAL, API_PORT: 'abc' })).toThrow(/API_PORT/);
+    expect(() => loadConfig({ ...MINIMAL, NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);
+    expect(() => loadConfig({ ...MINIMAL, DATABASE_URL: 'not-a-url' })).toThrow(/DATABASE_URL/);
+    expect(() => loadConfig({ ...MINIMAL, SESSION_IDLE_DAYS: '40' })).toThrow(/SESSION_IDLE_DAYS/);
+  });
+
+  it('OIDC is mandatory when dev login is off; dev login is impossible in production', () => {
+    expect(() => loadConfig({ DATABASE_URL: APP_URL, AUTH_SECRET: SECRET })).toThrow(/OIDC_ISSUER/);
+    const oidc = loadConfig({
+      DATABASE_URL: APP_URL,
+      AUTH_SECRET: SECRET,
+      OIDC_ISSUER: 'https://accounts.google.com',
+      OIDC_CLIENT_ID: 'cid',
+      OIDC_CLIENT_SECRET: 'csecret',
+      NODE_ENV: 'production',
+    });
+    expect(oidc.AUTH_DEV_LOGIN).toBe(false);
+    expect(oidc.AUTH_COOKIE_SECURE).toBe(true); // prod varsayılanı
+    expect(() => loadConfig({ ...MINIMAL, NODE_ENV: 'production' })).toThrow(/AUTH_DEV_LOGIN/);
+    expect(loadConfig({ ...MINIMAL, AUTH_COOKIE_SECURE: 'true' }).AUTH_COOKIE_SECURE).toBe(true);
   });
 });
 
 describe('the API can never connect with an RLS-bypassing role (ADR-0002)', () => {
   it('the env schema has no migrator DSN field at all', () => {
-    const keys = Object.keys(apiEnvSchema.shape);
+    const keys = Object.keys(apiEnvObject.shape);
     expect(keys).toContain('DATABASE_URL');
     expect(keys.filter((k) => /migrator/i.test(k))).toEqual([]);
     expectTypeOf<ApiConfig>().not.toHaveProperty('DATABASE_URL_MIGRATOR');
   });
 
   it('drops DATABASE_URL_MIGRATOR from the environment instead of exposing it', () => {
-    const config = loadConfig({ DATABASE_URL: APP_URL, DATABASE_URL_MIGRATOR: MIGRATOR_URL });
+    const config = loadConfig({ ...MINIMAL, DATABASE_URL_MIGRATOR: MIGRATOR_URL });
 
     expect(config).not.toHaveProperty('DATABASE_URL_MIGRATOR');
     expect(JSON.stringify(config)).not.toContain('orbit_migrator');
   });
 
   it('rejects a DATABASE_URL that uses the migrator or the postgres superuser', () => {
-    expect(() => loadConfig({ DATABASE_URL: MIGRATOR_URL })).toThrow(/DATABASE_URL.*orbit_app/);
+    expect(() => loadConfig({ ...MINIMAL, DATABASE_URL: MIGRATOR_URL })).toThrow(
+      /DATABASE_URL.*orbit_app/,
+    );
     expect(() =>
-      loadConfig({ DATABASE_URL: 'postgresql://postgres:postgres@localhost:5433/orbit_dev' }),
+      loadConfig({
+        ...MINIMAL,
+        DATABASE_URL: 'postgresql://postgres:postgres@localhost:5433/orbit_dev',
+      }),
     ).toThrow(/DATABASE_URL.*orbit_app/);
   });
 

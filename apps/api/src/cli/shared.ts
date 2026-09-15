@@ -1,0 +1,69 @@
+import { loadDotEnv, systemClock, type Logger } from '@orbit/core';
+import { APP_DATABASE_URL_MESSAGE, createDb, isAppDatabaseUrl, type DbConnection } from '@orbit/db';
+import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
+import { z } from 'zod';
+
+/**
+ * CLI'lar (tenant:create, tenant:provision, seed) UYGULAMA rolüyle çalışır (`db.tenant()` RLS içinde);
+ * `loadConfig()` kullanılmaz: AUTH/OIDC zorunlulukları CLI için anlamsızdır — dar şema (plan §9.3).
+ */
+const cliEnvSchema = z.object({
+  DATABASE_URL: z.url().refine(isAppDatabaseUrl, { message: APP_DATABASE_URL_MESSAGE }),
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+});
+
+export function loadCliEnv(env: NodeJS.ProcessEnv = process.env): z.infer<typeof cliEnvSchema> {
+  loadDotEnv();
+  const result = cliEnvSchema.safeParse(env);
+  if (!result.success) {
+    const issues = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    throw new Error(`Geçersiz CLI yapılandırması — ${issues}`);
+  }
+  return result.data;
+}
+
+export const cliLog: Logger = {
+  debug: () => undefined,
+  info: (obj, msg) => console.log(`[api] ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
+  warn: (obj, msg) => console.warn(`[api] UYARI ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
+  error: (obj, msg) => console.error(`[api] HATA ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
+};
+
+export interface CliContext {
+  db: DbConnection;
+  identity: IdentityModule;
+  close(): Promise<void>;
+}
+
+/** OIDC/çerez CLI'da kullanılmaz: stub port'lar; provisioning P3'te authz'ye bağlanır. */
+export function createCliContext(provisioning?: TenantProvisioningPort): CliContext {
+  const env = loadCliEnv();
+  const db = createDb({ url: env.DATABASE_URL, max: 2, applicationName: 'orbit-api-cli' });
+  const identity = createIdentity({
+    clock: systemClock,
+    log: cliLog,
+    oidc: {
+      buildAuthorizationUrl: async () => {
+        throw new Error('CLI: OIDC kullanılmaz');
+      },
+      exchangeCode: async () => {
+        throw new Error('CLI: OIDC kullanılmaz');
+      },
+    },
+    flowCookie: {
+      seal: async () => {
+        throw new Error('CLI: çerez kullanılmaz');
+      },
+      open: async () => null,
+    },
+    oidcSettings: { redirectUri: 'http://localhost/unused', scopes: 'openid', trustEmail: false },
+    webUrl: 'http://localhost:3000',
+    ...(provisioning ? { provisioning } : {}),
+  });
+  return { db, identity, close: () => db.close() };
+}
+
+export function fail(error: unknown): never {
+  console.error(`[api] HATA: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}

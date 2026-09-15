@@ -20,7 +20,6 @@
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/cli/migrate.ts",
-    "db:seed": "tsx src/cli/seed.ts",
     "db:reset": "tsx src/cli/reset.ts",
     "test:int": "vitest run --config vitest.int.config.ts",
     "db:check-rls": "tsx src/cli/check-rls.ts"

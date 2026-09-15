@@ -7,6 +7,7 @@ src/
 ├── main.ts                 # giriş: config → db (orbit_app) → Redis → relay (leader) + consumer runner + BullMQ; SIGINT/SIGTERM
 ├── config.ts               # zod env: DATABASE_URL (zorunlu, migrator adı reddedilir), REDIS_URL, EVENTS_*, RELAY_*, CONSUMER_*
 ├── jobs.ts                 # BullMQ: QUEUES, createProcessor(), ping
+├── identity-jobs.ts        # identity.purge-sessions (günlük 03:00 UTC, upsertJobScheduler): süresi geçmiş oturumlar tenant tenant silinir
 └── events/
     ├── streams.ts          # Redis Streams: XGROUP/XADD(MULTI)/XREADGROUP/XAUTOCLAIM/XACK, DLQ, zarf ↔ alanlar (zod)
     ├── relay.ts            # outbox → stream: tx { claim SKIP LOCKED (occurred_at,id) → XADD → markPublished }; pg advisory leader lock

@@ -91,5 +91,5 @@ own); HTTP `app.inject` testleri.
 - [ ] security-reviewer subagent raporunda blocker yok
 
 ## Durum
-- **identity:** plan onaylandı (2026-09-14) → [M7-identity.plan.md](./M7-identity.plan.md), [ADR-0005](../adr/0005-authentication.md). Sıradaki adım: `/implement-module identity` (M7-P2).
-- **authz:** plan onaylandı (2026-09-14) → [M7-authz.plan.md](./M7-authz.plan.md), [ADR-0004](../adr/0004-authz-model.md). Uygulama (M7-P3) identity sonrasında.
+- **identity:** uygulandı (M7-P2, 2026-09-15) → [M7-identity.plan.md](./M7-identity.plan.md) Durum, [ADR-0005](../adr/0005-authentication.md) uygulama notları; `packages/modules/identity`, `packages/contracts`, migration `0002_identity.sql`.
+- **authz:** plan onaylandı (2026-09-14) → [M7-authz.plan.md](./M7-authz.plan.md), [ADR-0004](../adr/0004-authz-model.md). Sıradaki adım: `/implement-module authz` (M7-P3).

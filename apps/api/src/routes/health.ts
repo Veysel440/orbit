@@ -24,7 +24,7 @@ export async function healthRoutes(
   app: FastifyInstance,
   options: HealthRouteOptions,
 ): Promise<void> {
-  app.get('/health', async (): Promise<HealthResponse> => {
+  app.get('/health', { config: { auth: 'public' } }, async (): Promise<HealthResponse> => {
     const now = options.clock.now();
     return {
       status: 'ok',

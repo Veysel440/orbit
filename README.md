@@ -18,8 +18,15 @@ pnpm install
 cp .env.example .env
 docker compose -f infra/docker-compose.yml up -d   # Postgres 16 (host :5433), Redis 7 (:6379), Mailpit (:8025)
 pnpm db:migrate                                    # orbit_migrator rolüyle (DATABASE_URL_MIGRATOR)
+pnpm db:seed                                       # dev tenant `acme` + kullanıcılar/gruplar (uygulama rolüyle; idempotent)
 pnpm dev                                           # api :4000, web :3000, worker
 ```
+
+Yerel giriş (IdP'siz): `.env` `AUTH_DEV_LOGIN=true` iken
+`curl -c c.txt -X POST localhost:4000/auth/dev/login -H 'content-type: application/json' -d '{"tenant":"acme","email":"alice@acme.test"}'`
+→ `curl -b c.txt localhost:4000/me`. Gerçek OIDC için `OIDC_ISSUER/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET` ve
+`GET /auth/oidc/start?tenant=acme` ([ADR-0005](./docs/adr/0005-authentication.md), [docs/api/README.md](./docs/api/README.md)).
+Yeni tenant: `pnpm tenant:create --slug <slug> --name <ad> --admin-email <e-posta>`.
 
 DB rolleri (`orbit_app` = uygulama, RLS'e tabi; `orbit_migrator` = tablo sahibi) boş volume'de otomatik kurulur.
 Daha önce oluşturulmuş bir volume varsa: `docker compose -f infra/docker-compose.yml down -v` ile sıfırla
@@ -27,7 +34,7 @@ ya da `docker exec -i orbit-postgres psql -U orbit -d orbit_dev < infra/postgres
 Bkz. [ADR-0002](./docs/adr/0002-multi-tenancy-rls.md).
 
 Kontroller: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` (unit),
-`pnpm test:int` (gerçek Postgres — `.env`'deki `DATABASE_URL*`, `orbit_test` DB'si), `pnpm db:check-rls`,
+`pnpm test:int` (gerçek Postgres — `.env`'deki `DATABASE_URL*`; paket başına `orbit_test*` DB'leri), `pnpm db:check-rls`,
 `pnpm test:e2e` (playwright). Tek paket: `pnpm --filter @orbit/<paket> test`.
 
 ## Yapı

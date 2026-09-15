@@ -11,7 +11,8 @@ spesifikasyonları: docs/modules/.
 - Tip kontrolü: `pnpm typecheck`
 - Lint/format: `pnpm lint` / `pnpm format`
 - Test: `pnpm test` (unit), `pnpm test:int` (gerçek Postgres/Redis — `.env`'deki `DATABASE_URL*`/`REDIS_URL`, docker compose; `orbit_test*` DB'leri drop/create edilir), `pnpm test:e2e` (playwright)
-- DB: `pnpm db:generate` (drizzle-kit), `pnpm db:migrate`, `pnpm db:seed`, `pnpm db:reset`
+- DB: `pnpm db:generate` (drizzle-kit), `pnpm db:migrate`, `pnpm db:seed` (apps/api, uygulama rolü; dev tenant `acme`), `pnpm db:reset`
+- Tenant: `pnpm tenant:create --slug <slug> --name <ad> --admin-email <e-posta>`, `pnpm tenant:provision --slug <slug>` (HTTP'de tenant yaratma yok)
 - Tek paket: `pnpm --filter @orbit/<paket> test`
 
 ## Mimari kurallar (ihlal etme)

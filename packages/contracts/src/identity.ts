@@ -1,0 +1,297 @@
+import { z } from 'zod';
+
+import {
+  type ACTOR_KINDS,
+  MEMBERSHIP_STATUSES,
+  TOKEN_SCOPES,
+  TokenScopeSchema,
+  type MembershipStatus,
+  type TokenScope,
+} from './request-context.js';
+
+/**
+ * identity modülü HTTP/komut sözleşmeleri (M7-P2). Şemalar `.strict()`: bilinmeyen alan reddedilir
+ * (mass assignment). Limitler burada; domain kuralları (son admin, geçişler) modülde.
+ */
+
+// ---------- temel değer şemaları ----------
+
+/** ASCII-only, küçük harfe normalize edilmiş e-posta (JS/PG locale farkı olmasın; plan K3). */
+export const EMAIL_RE =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export const EmailSchema = z
+  .string()
+  .trim()
+  .max(254)
+  .transform((value) => value.toLowerCase())
+  .refine((value) => EMAIL_RE.test(value) && !value.includes('..'), {
+    message: 'Geçerli bir e-posta adresi girin (yalnızca ASCII karakterler)',
+  });
+
+/** Tenant slug: 3..40, küçük harf/rakam/tire, tire ile başlayıp bitmez (DB CHECK ile aynı). */
+export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
+export const SlugSchema = z
+  .string()
+  .trim()
+  .transform((value) => value.toLowerCase())
+  .refine((value) => SLUG_RE.test(value), {
+    message: 'Slug 3-40 karakter, küçük harf/rakam/tire; tire ile başlayıp bitemez',
+  });
+
+export const NameSchema = z.string().trim().min(1).max(100);
+export const DescriptionSchema = z.string().trim().max(1000);
+export const TENANT_PLANS = ['free', 'team', 'enterprise'] as const;
+export type TenantPlan = (typeof TENANT_PLANS)[number];
+
+export const TenantSettingsSchema = z
+  .object({
+    locale: z.string().trim().min(2).max(16).optional(),
+    timezone: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+export type TenantSettings = z.infer<typeof TenantSettingsSchema>;
+
+// ---------- komut girdileri ----------
+
+export const CreateTenantInput = z
+  .object({
+    slug: SlugSchema,
+    name: NameSchema,
+    plan: z.enum(TENANT_PLANS).default('free'),
+    admin: z.object({ email: EmailSchema, name: NameSchema.optional() }).strict(),
+  })
+  .strict();
+export type CreateTenantInput = z.input<typeof CreateTenantInput>;
+
+export const UpdateTenantInput = z
+  .object({ name: NameSchema.optional(), settings: TenantSettingsSchema.optional() })
+  .strict();
+export type UpdateTenantInput = z.infer<typeof UpdateTenantInput>;
+
+export const StartLoginQuery = z
+  .object({
+    tenant: SlugSchema,
+    returnTo: z.string().max(512).optional(),
+  })
+  .strict();
+
+export const DevLoginInput = z
+  .object({ tenant: SlugSchema, email: EmailSchema, name: NameSchema.optional() })
+  .strict();
+export type DevLoginInput = z.infer<typeof DevLoginInput>;
+
+export const InviteMemberInput = z
+  .object({
+    email: EmailSchema,
+    name: NameSchema.optional(),
+    isTenantAdmin: z.boolean().default(false),
+  })
+  .strict();
+export type InviteMemberInput = z.input<typeof InviteMemberInput>;
+
+export const UpdateMemberInput = z
+  .object({
+    status: z.enum(['active', 'suspended']).optional(),
+    isTenantAdmin: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => value.status !== undefined || value.isTenantAdmin !== undefined, {
+    message: 'status ya da isTenantAdmin verilmeli',
+  });
+export type UpdateMemberInput = z.infer<typeof UpdateMemberInput>;
+
+export const MembersListQuery = z
+  .object({
+    status: z.enum(MEMBERSHIP_STATUSES).optional(),
+    q: z.string().trim().max(100).optional(),
+    cursor: z.string().max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+export type MembersListQuery = z.input<typeof MembersListQuery>;
+
+export const UpdateProfileInput = z
+  .object({
+    name: NameSchema.optional(),
+    avatarUrl: z.url().max(2048).nullable().optional(),
+    locale: z.string().trim().min(2).max(16).nullable().optional(),
+    timezone: z.string().trim().min(1).max(64).nullable().optional(),
+  })
+  .strict();
+export type UpdateProfileInput = z.infer<typeof UpdateProfileInput>;
+
+export const GroupInput = z
+  .object({ name: NameSchema, description: DescriptionSchema.nullable().optional() })
+  .strict();
+export type GroupInput = z.infer<typeof GroupInput>;
+
+export const UpdateGroupInput = z
+  .object({ name: NameSchema.optional(), description: DescriptionSchema.nullable().optional() })
+  .strict();
+export type UpdateGroupInput = z.infer<typeof UpdateGroupInput>;
+
+export const SetGroupMembersInput = z.object({ userIds: z.array(z.uuid()).max(10_000) }).strict();
+export type SetGroupMembersInput = z.infer<typeof SetGroupMembersInput>;
+
+export const GroupMemberInput = z.object({ userId: z.uuid() }).strict();
+
+/** API token ömrü: opsiyonel, gelecekte ve en çok 2 yıl (plan K9). */
+export const API_TOKEN_MAX_TTL_MS = 2 * 365 * 24 * 60 * 60 * 1000;
+
+export const CreateApiTokenInput = z
+  .object({
+    name: NameSchema,
+    scopes: z
+      .array(TokenScopeSchema)
+      .min(1)
+      .max(TOKEN_SCOPES.length)
+      .refine((scopes) => new Set(scopes).size === scopes.length, {
+        message: 'scopes tekrar edemez',
+      }),
+    expiresAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .strict();
+export type CreateApiTokenInput = z.infer<typeof CreateApiTokenInput>;
+
+export const CreateServiceAccountInput = z.object({ name: NameSchema }).strict();
+export type CreateServiceAccountInput = z.infer<typeof CreateServiceAccountInput>;
+
+// ---------- DTO'lar ----------
+
+export type UserKind = 'user' | 'service';
+
+export interface UserSummary {
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  kind: UserKind;
+}
+
+export interface UserDto extends UserSummary {
+  /** Yalnızca kendisine ve tenant admin'e gösterilir. */
+  email: string | null;
+  locale: string | null;
+  timezone: string | null;
+  createdAt: string;
+}
+
+export interface TenantDto {
+  id: string;
+  slug: string;
+  name: string;
+  plan: TenantPlan;
+  settings: TenantSettings;
+  createdAt: string;
+}
+
+export interface MemberDto {
+  user: UserSummary & { email?: string | null };
+  status: MembershipStatus;
+  isTenantAdmin: boolean;
+  invitedAt: string | null;
+  joinedAt: string | null;
+  suspendedAt: string | null;
+}
+
+export interface GroupDto {
+  id: string;
+  name: string;
+  description: string | null;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface ApiTokenDto {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: readonly TokenScope[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface SessionDto {
+  id: string;
+  method: 'oidc' | 'dev';
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export interface MeResponse {
+  user: UserDto;
+  tenant: Pick<TenantDto, 'id' | 'slug' | 'name'>;
+  membership: { status: MembershipStatus; isTenantAdmin: boolean };
+  groupIds: string[];
+  auth: { kind: (typeof ACTOR_KINDS)[number]; scopes?: readonly TokenScope[] };
+}
+
+// ---------- event payload'ları (docs/events.md, identity satırları) ----------
+
+export const IDENTITY_EVENTS = {
+  tenantCreated: 'tenant.created',
+  tenantUpdated: 'tenant.updated',
+  userCreated: 'user.created',
+  userUpdated: 'user.updated',
+  memberInvited: 'tenant_member.invited',
+  memberUpdated: 'tenant_member.updated',
+  memberRemoved: 'tenant_member.removed',
+  groupCreated: 'group.created',
+  groupUpdated: 'group.updated',
+  groupDeleted: 'group.deleted',
+  groupMembersChanged: 'group_members.changed',
+  sessionCreated: 'auth.session_created',
+  sessionRevoked: 'auth.session_revoked',
+  loginFailed: 'auth.login_failed',
+  apiTokenCreated: 'api_token.created',
+  apiTokenRevoked: 'api_token.revoked',
+} as const;
+
+/** `group_members.changed` / `group.deleted`: bu eşiğin üstünde listeler boşaltılır, `bulk: true` verilir. */
+export const EVENT_USER_LIST_CAP = 500;
+
+export interface FieldChange {
+  field: string;
+  from: unknown;
+  to: unknown;
+}
+
+export interface TenantMemberUpdatedPayload {
+  userId: string;
+  status: MembershipStatus;
+  isTenantAdmin: boolean;
+  previous: { status: MembershipStatus; isTenantAdmin: boolean };
+}
+
+export interface TenantMemberRemovedPayload {
+  userId: string;
+  removedBy: string | null;
+}
+
+export interface GroupMembersChangedPayload {
+  groupId: string;
+  added: string[];
+  removed: string[];
+  bulk: boolean;
+}
+
+export interface GroupDeletedPayload {
+  groupId: string;
+  name: string;
+  memberIds: string[];
+  bulk: boolean;
+}
+
+export type LoginFailureReason =
+  | 'NOT_A_MEMBER'
+  | 'MEMBERSHIP_SUSPENDED'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'FLOW_INVALID'
+  | 'TENANT_NOT_FOUND'
+  | 'IDP_ERROR';

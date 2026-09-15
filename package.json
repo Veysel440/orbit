@@ -22,9 +22,11 @@
     "test:e2e": "turbo run test:e2e",
     "db:generate": "pnpm --filter @orbit/db db:generate",
     "db:migrate": "pnpm --filter @orbit/db db:migrate",
-    "db:seed": "pnpm --filter @orbit/db db:seed",
+    "db:seed": "pnpm --filter @orbit/api seed",
     "db:reset": "pnpm --filter @orbit/db db:reset",
-    "db:check-rls": "pnpm --filter @orbit/db db:check-rls"
+    "db:check-rls": "pnpm --filter @orbit/db db:check-rls",
+    "tenant:create": "pnpm --filter @orbit/api tenant:create --",
+    "tenant:provision": "pnpm --filter @orbit/api tenant:provision --"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,0 +1,576 @@
+import type { TokenScope } from '@orbit/contracts';
+import { schema, type DbExecutor, type TenantTx } from '@orbit/db';
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+
+import type { Group } from '../domain/group.js';
+import type { Membership } from '../domain/membership.js';
+import type { Tenant } from '../domain/tenant.js';
+import type { User } from '../domain/user.js';
+import type {
+  ApiTokenRecord,
+  AuthLookup,
+  IdentityLink,
+  IdentityRepository,
+  SessionRecord,
+} from '../application/ports.js';
+import { translatePgErrors } from './pg-errors.js';
+
+/**
+ * IdentityRepository — Drizzle üzerinden (ADR-0001: identity tablolarına yalnızca bu dosya dokunur).
+ * Tenant tabloları çağıranın `db.tenant()` tx'i içinde (RLS); global tablolar (tenants/users/user_identities)
+ * herhangi bir executor ile okunur.
+ */
+
+/** Son-admin invariant'ı için advisory lock modül sabiti (iki-int biçim: modül, tenant hash). */
+export const ADMIN_GUARD_LOCK_KEY = 726_510_007;
+
+const { tenants, users, userIdentities, tenantMembers, groups, groupMembers, sessions, apiTokens } =
+  schema;
+
+type TenantRow = typeof tenants.$inferSelect;
+type UserRow = typeof users.$inferSelect;
+type MemberRow = typeof tenantMembers.$inferSelect;
+type GroupRow = typeof groups.$inferSelect;
+type SessionRow = typeof sessions.$inferSelect;
+type ApiTokenRow = typeof apiTokens.$inferSelect;
+
+function toTenant(row: TenantRow): Tenant {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    plan: row.plan as Tenant['plan'],
+    settings: (row.settings ?? {}) as Tenant['settings'],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    deletedAt: row.deletedAt,
+  };
+}
+
+function toUser(row: UserRow): User {
+  return {
+    id: row.id,
+    kind: row.kind,
+    email: row.email,
+    name: row.name,
+    avatarUrl: row.avatarUrl,
+    locale: row.locale,
+    timezone: row.timezone,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toMembership(row: MemberRow): Membership {
+  return {
+    tenantId: row.tenantId,
+    userId: row.userId,
+    status: row.status,
+    isTenantAdmin: row.isTenantAdmin,
+    invitedBy: row.invitedBy,
+    invitedAt: row.invitedAt,
+    joinedAt: row.joinedAt,
+    suspendedAt: row.suspendedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toGroup(row: GroupRow): Group {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    name: row.name,
+    description: row.description,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toSession(row: SessionRow): SessionRecord {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    userId: row.userId,
+    secretHash: row.secretHash,
+    method: row.method,
+    ip: row.ip,
+    userAgent: row.userAgent,
+    createdAt: row.createdAt,
+    lastSeenAt: row.lastSeenAt,
+    expiresAt: row.expiresAt,
+    revokedAt: row.revokedAt,
+    revokeReason: row.revokeReason,
+  };
+}
+
+function toApiToken(row: ApiTokenRow): ApiTokenRecord {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    userId: row.userId,
+    name: row.name,
+    secretHash: row.secretHash,
+    tokenPrefix: row.tokenPrefix,
+    scopes: row.scopes as TokenScope[],
+    createdBy: row.createdBy,
+    createdAt: row.createdAt,
+    lastUsedAt: row.lastUsedAt,
+    expiresAt: row.expiresAt,
+    revokedAt: row.revokedAt,
+  };
+}
+
+/** ILIKE deseninde `%`/`_` kaçışı. */
+function likePattern(q: string): string {
+  return `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+}
+
+const authLookupColumns = {
+  memberStatus: tenantMembers.status,
+  memberIsAdmin: tenantMembers.isTenantAdmin,
+  userKind: users.kind,
+  tenantSlug: tenants.slug,
+  tenantDeletedAt: tenants.deletedAt,
+};
+
+function toLookup(row: {
+  memberStatus: MemberRow['status'];
+  memberIsAdmin: boolean;
+  userKind: UserRow['kind'];
+  tenantSlug: string;
+  tenantDeletedAt: Date | null;
+}): AuthLookup {
+  return {
+    membership: { status: row.memberStatus, isTenantAdmin: row.memberIsAdmin },
+    user: { kind: row.userKind },
+    tenant: { slug: row.tenantSlug, deletedAt: row.tenantDeletedAt },
+  };
+}
+
+export function createDrizzleIdentityRepository(): IdentityRepository {
+  return {
+    tenants: {
+      async findBySlug(exec: DbExecutor, slug) {
+        const [row] = await exec.select().from(tenants).where(eq(tenants.slug, slug)).limit(1);
+        return row ? toTenant(row) : null;
+      },
+      async findById(exec: DbExecutor, id) {
+        const [row] = await exec.select().from(tenants).where(eq(tenants.id, id)).limit(1);
+        return row ? toTenant(row) : null;
+      },
+      async listActive(exec: DbExecutor) {
+        return exec
+          .select({ id: tenants.id, slug: tenants.slug })
+          .from(tenants)
+          .where(isNull(tenants.deletedAt))
+          .orderBy(asc(tenants.id));
+      },
+      insert: (tx, tenant) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(tenants).values({
+              id: tenant.id,
+              slug: tenant.slug,
+              name: tenant.name,
+              plan: tenant.plan,
+              settings: tenant.settings,
+              createdAt: tenant.createdAt,
+              updatedAt: tenant.updatedAt,
+              deletedAt: tenant.deletedAt,
+            });
+          },
+          { unique: 'Tenant slug zaten kullanımda' },
+        ),
+      async update(tx, id, patch) {
+        const [row] = await tx.update(tenants).set(patch).where(eq(tenants.id, id)).returning();
+        return row ? toTenant(row) : null;
+      },
+    },
+
+    users: {
+      async findById(exec: DbExecutor, id) {
+        const [row] = await exec.select().from(users).where(eq(users.id, id)).limit(1);
+        return row ? toUser(row) : null;
+      },
+      async findByEmail(exec: DbExecutor, email) {
+        const [row] = await exec
+          .select()
+          .from(users)
+          .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
+          .limit(1);
+        return row ? toUser(row) : null;
+      },
+      async findManyByIds(exec: DbExecutor, ids) {
+        if (ids.length === 0) return [];
+        const rows = await exec
+          .select()
+          .from(users)
+          .where(inArray(users.id, [...ids]));
+        return rows.map(toUser);
+      },
+      insert: (tx, user) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(users).values({
+              id: user.id,
+              kind: user.kind,
+              email: user.email,
+              name: user.name,
+              avatarUrl: user.avatarUrl,
+              locale: user.locale,
+              timezone: user.timezone,
+              createdAt: user.createdAt,
+              updatedAt: user.updatedAt,
+            });
+          },
+          { unique: 'Bu e-posta adresi zaten kayıtlı' },
+        ),
+      update: (tx, id, patch) =>
+        translatePgErrors(
+          async () => {
+            const [row] = await tx.update(users).set(patch).where(eq(users.id, id)).returning();
+            return row ? toUser(row) : null;
+          },
+          { unique: 'Bu e-posta adresi zaten kayıtlı' },
+        ),
+      async findLink(exec: DbExecutor, issuer, subject) {
+        const [row] = await exec
+          .select()
+          .from(userIdentities)
+          .where(and(eq(userIdentities.issuer, issuer), eq(userIdentities.subject, subject)))
+          .limit(1);
+        return row ? (row as IdentityLink) : null;
+      },
+      insertLink: (tx, link) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(userIdentities).values(link);
+          },
+          { unique: 'Bu kimlik zaten bağlı' },
+        ),
+      async touchLink(tx, id, patch) {
+        await tx.update(userIdentities).set(patch).where(eq(userIdentities.id, id));
+      },
+    },
+
+    members: {
+      async find(tx, userId) {
+        const [row] = await tx
+          .select({ member: tenantMembers, user: users })
+          .from(tenantMembers)
+          .innerJoin(users, eq(users.id, tenantMembers.userId))
+          .where(eq(tenantMembers.userId, userId))
+          .limit(1);
+        return row ? { ...toMembership(row.member), user: toUser(row.user) } : null;
+      },
+      insert: (tx, membership) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(tenantMembers).values(membership);
+          },
+          { unique: 'Kullanıcı zaten üye', foreignKey: 'Kullanıcı ya da tenant bulunamadı' },
+        ),
+      async update(tx, userId, patch) {
+        const [row] = await tx
+          .update(tenantMembers)
+          .set(patch)
+          .where(eq(tenantMembers.userId, userId))
+          .returning();
+        return row ? toMembership(row) : null;
+      },
+      async delete(tx, userId) {
+        const rows = await tx
+          .delete(tenantMembers)
+          .where(eq(tenantMembers.userId, userId))
+          .returning({ userId: tenantMembers.userId });
+        return rows.length === 1;
+      },
+      async list(tx, params) {
+        const conditions = [];
+        if (params.status) conditions.push(eq(tenantMembers.status, params.status));
+        if (params.q) {
+          const pattern = likePattern(params.q);
+          conditions.push(or(ilike(users.name, pattern), ilike(users.email, pattern)));
+        }
+        if (params.afterUserId) conditions.push(gt(tenantMembers.userId, params.afterUserId));
+        const rows = await tx
+          .select({ member: tenantMembers, user: users })
+          .from(tenantMembers)
+          .innerJoin(users, eq(users.id, tenantMembers.userId))
+          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .orderBy(asc(tenantMembers.userId))
+          .limit(params.limit);
+        return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
+      },
+      async countOtherActiveAdmins(tx, excludeUserId) {
+        const [row] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(tenantMembers)
+          .innerJoin(users, eq(users.id, tenantMembers.userId))
+          .where(
+            and(
+              eq(tenantMembers.status, 'active'),
+              eq(tenantMembers.isTenantAdmin, true),
+              eq(users.kind, 'user'),
+              ne(tenantMembers.userId, excludeUserId),
+            ),
+          );
+        return row?.count ?? 0;
+      },
+      async lockAdminGuard(tx) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(${ADMIN_GUARD_LOCK_KEY}, hashtext(current_setting('app.tenant_id', true)))`,
+        );
+      },
+      async listActiveUserIds(tx) {
+        const rows = await tx
+          .select({ userId: tenantMembers.userId })
+          .from(tenantMembers)
+          .where(eq(tenantMembers.status, 'active'))
+          .orderBy(asc(tenantMembers.userId));
+        return rows.map((r) => r.userId);
+      },
+    },
+
+    groups: {
+      async findById(tx, id) {
+        const [row] = await tx.select().from(groups).where(eq(groups.id, id)).limit(1);
+        return row ? toGroup(row) : null;
+      },
+      async list(tx) {
+        const rows = await tx
+          .select({
+            group: groups,
+            memberCount: sql<number>`(SELECT count(*)::int FROM ${groupMembers} gm WHERE gm.tenant_id = ${groups.tenantId} AND gm.group_id = ${groups.id})`,
+          })
+          .from(groups)
+          .orderBy(asc(groups.name));
+        return rows.map((row) => ({ ...toGroup(row.group), memberCount: row.memberCount }));
+      },
+      async count(tx) {
+        const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(groups);
+        return row?.count ?? 0;
+      },
+      insert: (tx, group) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(groups).values(group);
+          },
+          { unique: 'Bu adda bir grup zaten var' },
+        ),
+      update: (tx, id, patch) =>
+        translatePgErrors(
+          async () => {
+            const [row] = await tx.update(groups).set(patch).where(eq(groups.id, id)).returning();
+            return row ? toGroup(row) : null;
+          },
+          { unique: 'Bu adda bir grup zaten var' },
+        ),
+      async delete(tx, id) {
+        const rows = await tx.delete(groups).where(eq(groups.id, id)).returning({ id: groups.id });
+        return rows.length === 1;
+      },
+      async memberIds(tx, groupId) {
+        const rows = await tx
+          .select({ userId: groupMembers.userId })
+          .from(groupMembers)
+          .where(eq(groupMembers.groupId, groupId))
+          .orderBy(asc(groupMembers.userId));
+        return rows.map((r) => r.userId);
+      },
+      async groupIdsOf(tx, userId) {
+        const rows = await tx
+          .select({ groupId: groupMembers.groupId })
+          .from(groupMembers)
+          .where(eq(groupMembers.userId, userId))
+          .orderBy(asc(groupMembers.groupId));
+        return rows.map((r) => r.groupId);
+      },
+      addMembers: (tx, groupId, userIds, addedBy, at) =>
+        translatePgErrors(
+          async () => {
+            if (userIds.length === 0) return;
+            const [group] = await tx
+              .select({ tenantId: groups.tenantId })
+              .from(groups)
+              .where(eq(groups.id, groupId))
+              .limit(1);
+            if (!group) return;
+            await tx.insert(groupMembers).values(
+              userIds.map((userId) => ({
+                tenantId: group.tenantId,
+                groupId,
+                userId,
+                addedBy,
+                createdAt: at,
+              })),
+            );
+          },
+          { unique: 'Kullanıcı zaten grupta', foreignKey: 'Kullanıcı tenant üyesi değil' },
+        ),
+      async removeMembers(tx, groupId, userIds) {
+        if (userIds.length === 0) return;
+        await tx
+          .delete(groupMembers)
+          .where(
+            and(eq(groupMembers.groupId, groupId), inArray(groupMembers.userId, [...userIds])),
+          );
+      },
+    },
+
+    sessions: {
+      insert: (tx, session) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(sessions).values(session);
+          },
+          { foreignKey: 'Üyelik bulunamadı' },
+        ),
+      async findForAuth(tx, secretHash) {
+        const [row] = await tx
+          .select({ session: sessions, ...authLookupColumns })
+          .from(sessions)
+          .innerJoin(
+            tenantMembers,
+            and(
+              eq(tenantMembers.tenantId, sessions.tenantId),
+              eq(tenantMembers.userId, sessions.userId),
+            ),
+          )
+          .innerJoin(users, eq(users.id, sessions.userId))
+          .innerJoin(tenants, eq(tenants.id, sessions.tenantId))
+          .where(eq(sessions.secretHash, secretHash))
+          .limit(1);
+        return row ? { session: toSession(row.session), lookup: toLookup(row) } : null;
+      },
+      async findById(tx, id) {
+        const [row] = await tx.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        return row ? toSession(row) : null;
+      },
+      async touch(tx, id, lastSeenAt, ifOlderThan) {
+        await tx
+          .update(sessions)
+          .set({ lastSeenAt })
+          .where(and(eq(sessions.id, id), lt(sessions.lastSeenAt, ifOlderThan)));
+      },
+      async revoke(tx, id, reason, at) {
+        const rows = await tx
+          .update(sessions)
+          .set({ revokedAt: at, revokeReason: reason })
+          .where(and(eq(sessions.id, id), isNull(sessions.revokedAt)))
+          .returning({ id: sessions.id });
+        return rows.length === 1;
+      },
+      async revokeAllForUser(tx, userId, reason, at, exceptId) {
+        const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
+        if (exceptId) conditions.push(ne(sessions.id, exceptId));
+        const rows = await tx
+          .update(sessions)
+          .set({ revokedAt: at, revokeReason: reason })
+          .where(and(...conditions))
+          .returning({ id: sessions.id });
+        return rows.map((r) => r.id);
+      },
+      async listUnrevokedForUser(tx, userId, now) {
+        const rows = await tx
+          .select()
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.userId, userId),
+              isNull(sessions.revokedAt),
+              gt(sessions.expiresAt, now),
+            ),
+          )
+          .orderBy(desc(sessions.lastSeenAt));
+        return rows.map(toSession);
+      },
+      async purge(tx, before) {
+        const rows = await tx
+          .delete(sessions)
+          .where(
+            or(
+              lt(sessions.expiresAt, before),
+              and(sql`${sessions.revokedAt} IS NOT NULL`, lt(sessions.revokedAt, before)),
+            ),
+          )
+          .returning({ id: sessions.id });
+        return rows.length;
+      },
+    },
+
+    apiTokens: {
+      insert: (tx, token) =>
+        translatePgErrors(
+          async () => {
+            await tx.insert(apiTokens).values(token);
+          },
+          { foreignKey: 'Üyelik bulunamadı' },
+        ),
+      async findForAuth(tx, secretHash) {
+        const [row] = await tx
+          .select({ token: apiTokens, ...authLookupColumns })
+          .from(apiTokens)
+          .innerJoin(
+            tenantMembers,
+            and(
+              eq(tenantMembers.tenantId, apiTokens.tenantId),
+              eq(tenantMembers.userId, apiTokens.userId),
+            ),
+          )
+          .innerJoin(users, eq(users.id, apiTokens.userId))
+          .innerJoin(tenants, eq(tenants.id, apiTokens.tenantId))
+          .where(eq(apiTokens.secretHash, secretHash))
+          .limit(1);
+        return row ? { token: toApiToken(row.token), lookup: toLookup(row) } : null;
+      },
+      async findById(tx, id) {
+        const [row] = await tx.select().from(apiTokens).where(eq(apiTokens.id, id)).limit(1);
+        return row ? toApiToken(row) : null;
+      },
+      async touch(tx, id, lastUsedAt, ifOlderThan) {
+        await tx
+          .update(apiTokens)
+          .set({ lastUsedAt })
+          .where(
+            and(
+              eq(apiTokens.id, id),
+              or(isNull(apiTokens.lastUsedAt), lt(apiTokens.lastUsedAt, ifOlderThan)),
+            ),
+          );
+      },
+      async revoke(tx, id, at) {
+        const [row] = await tx
+          .update(apiTokens)
+          .set({ revokedAt: at })
+          .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)))
+          .returning();
+        return row ? toApiToken(row) : null;
+      },
+      async listForUser(tx, userId) {
+        const rows = await tx
+          .select()
+          .from(apiTokens)
+          .where(eq(apiTokens.userId, userId))
+          .orderBy(desc(apiTokens.createdAt));
+        return rows.map(toApiToken);
+      },
+      async countActiveForUser(tx, userId, now) {
+        const [row] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(apiTokens)
+          .where(
+            and(
+              eq(apiTokens.userId, userId),
+              isNull(apiTokens.revokedAt),
+              or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
+            ),
+          );
+        return row?.count ?? 0;
+      },
+    },
+  };
+}
+
+export type { TenantTx };

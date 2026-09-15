@@ -1,0 +1,372 @@
+import { IDENTITY_EVENTS } from '@orbit/contracts';
+import { describe, expect, it } from 'vitest';
+
+import { encodeApiToken, generateSecret, hashSecret } from '../../src/domain/credentials.js';
+import { createWorld } from './helpers.js';
+
+describe('members', () => {
+  it('invite creates a placeholder user + invited membership and publishes user.created + tenant_member.invited', async () => {
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const dto = await world.identity.members.invite(world.ctxFor(admin), {
+      email: 'Erin@Acme.test',
+      isTenantAdmin: false,
+    });
+    expect(dto).toMatchObject({
+      status: 'invited',
+      user: { email: 'erin@acme.test', name: 'erin' },
+    });
+    expect(world.outbox.events.map((e) => e.eventType)).toEqual([
+      IDENTITY_EVENTS.userCreated,
+      IDENTITY_EVENTS.memberInvited,
+    ]);
+    await expect(
+      world.identity.members.invite(world.ctxFor(admin), { email: 'erin@acme.test' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('only tenant admins can invite; api tokens need the admin scope', async () => {
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    await expect(
+      world.identity.members.invite(world.ctxFor(bob), { email: 'x@acme.test' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const tokenCtx = world.ctxFor(admin, {
+      actor: { userId: admin, kind: 'api_token', tokenScopes: ['write'] },
+    });
+    await expect(
+      world.identity.members.invite(tokenCtx, { email: 'x@acme.test' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('suspend keeps sessions (403 later) but blocks the last active admin; demote/reinstate work', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    world.store.sessions.set('s1', {
+      id: 's1',
+      tenantId: world.tenantId,
+      userId: bob,
+      secretHash: hashSecret(generateSecret()),
+      method: 'oidc',
+      ip: null,
+      userAgent: null,
+      createdAt: world.clock.now(),
+      lastSeenAt: world.clock.now(),
+      expiresAt: new Date(world.clock.now().getTime() + 1000),
+      revokedAt: null,
+      revokeReason: null,
+    });
+
+    await expect(
+      world.identity.members.update(world.ctxFor(alice), alice, { status: 'suspended' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', details: { reason: 'LAST_TENANT_ADMIN' } });
+    await expect(
+      world.identity.members.update(world.ctxFor(alice), alice, { isTenantAdmin: false }),
+    ).rejects.toMatchObject({ details: { reason: 'LAST_TENANT_ADMIN' } });
+
+    const suspended = await world.identity.members.update(world.ctxFor(alice), bob, {
+      status: 'suspended',
+    });
+    expect(suspended.status).toBe('suspended');
+    expect(world.store.sessions.get('s1')?.revokedAt).toBeNull();
+    expect(world.outbox.ofType(IDENTITY_EVENTS.memberUpdated)[0]?.payload).toMatchObject({
+      status: 'suspended',
+      previous: { status: 'active' },
+    });
+    expect(world.store.adminGuardLocks).toEqual([world.tenantId, world.tenantId, world.tenantId]);
+
+    const promoted = await world.identity.members.update(world.ctxFor(alice), bob, {
+      status: 'active',
+      isTenantAdmin: true,
+    });
+    expect(promoted).toMatchObject({ status: 'active', isTenantAdmin: true });
+    // artık iki admin: alice düşürülebilir
+    expect(
+      (await world.identity.members.update(world.ctxFor(alice), alice, { isTenantAdmin: false }))
+        .isTenantAdmin,
+    ).toBe(false);
+  });
+
+  it('service accounts cannot become admin and do not count as admins', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const svc = await world.identity.serviceAccounts.create(world.ctxFor(alice), {
+      name: 'ci-bot',
+    });
+    await expect(
+      world.identity.members.update(world.ctxFor(alice), svc.user.id, { isTenantAdmin: true }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      world.identity.members.update(world.ctxFor(alice), alice, { isTenantAdmin: false }),
+    ).rejects.toMatchObject({ details: { reason: 'LAST_TENANT_ADMIN' } });
+  });
+
+  it('remove publishes group_members.changed per group first, then tenant_member.removed; cascades', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const group = await world.identity.groups.create(world.ctxFor(alice), { name: 'qa' });
+    await world.identity.groups.setMembers(world.ctxFor(alice), group.id, { userIds: [bob] });
+    world.outbox.clear();
+    await world.identity.members.remove(world.ctxFor(alice), bob);
+    expect(world.outbox.events.map((e) => e.eventType)).toEqual([
+      IDENTITY_EVENTS.groupMembersChanged,
+      IDENTITY_EVENTS.memberRemoved,
+    ]);
+    expect(world.outbox.events[0]?.payload).toMatchObject({
+      groupId: group.id,
+      removed: [bob],
+      bulk: false,
+    });
+    expect(world.store.members.has(`${world.tenantId}:${bob}`)).toBe(false);
+    expect([...world.store.groupMembers.values()]).toHaveLength(0);
+    await expect(world.identity.members.remove(world.ctxFor(alice), bob)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('list hides emails from non-admins and pages by cursor', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    for (let i = 0; i < 5; i++) world.addUser({ email: `u${i}@acme.test`, name: `user${i}` });
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const page = await world.identity.members.list(world.ctxFor(alice), { limit: 3 });
+    expect(page.items).toHaveLength(3);
+    expect(page.nextCursor).not.toBeNull();
+    expect(page.items[0]?.user.email).toBeDefined();
+    const next = await world.identity.members.list(world.ctxFor(alice), {
+      limit: 3,
+      cursor: page.nextCursor!,
+    });
+    expect(next.items.map((m) => m.user.id)).not.toContain(page.items[0]?.user.id);
+    const asBob = await world.identity.members.list(world.ctxFor(bob), { q: 'user1' });
+    expect(asBob.items).toHaveLength(1);
+    expect(asBob.items[0]?.user).not.toHaveProperty('email');
+  });
+});
+
+describe('groups', () => {
+  it('replace emits one group_members.changed with the diff; bulk flag past the cap', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const ids = Array.from({ length: 3 }, (_, i) => world.addUser({ email: `g${i}@acme.test` }));
+    const group = await world.identity.groups.create(world.ctxFor(alice), { name: 'dev' });
+    world.outbox.clear();
+    const first = await world.identity.groups.setMembers(world.ctxFor(alice), group.id, {
+      userIds: [ids[0]!, ids[1]!],
+    });
+    expect(first).toEqual({ added: [ids[0], ids[1]], removed: [] });
+    const second = await world.identity.groups.setMembers(world.ctxFor(alice), group.id, {
+      userIds: [ids[1]!, ids[2]!],
+    });
+    expect(second).toEqual({ added: [ids[2]], removed: [ids[0]] });
+    expect(world.outbox.events).toHaveLength(2);
+    expect(
+      await world.identity.groups.setMembers(world.ctxFor(alice), group.id, {
+        userIds: [ids[1]!, ids[2]!],
+      }),
+    ).toEqual({ added: [], removed: [] });
+    expect(world.outbox.events).toHaveLength(2); // değişiklik yoksa event yok
+
+    const many = Array.from({ length: 501 }, (_, i) => world.addUser({ email: `m${i}@acme.test` }));
+    world.outbox.clear();
+    await world.identity.groups.setMembers(world.ctxFor(alice), group.id, { userIds: many });
+    expect(world.outbox.events[0]?.payload).toMatchObject({ added: [], removed: [], bulk: true });
+  });
+
+  it('rejects non-members and suspended users as group members; delete publishes memberIds', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const frank = world.addUser({ email: 'frank@acme.test', status: 'suspended' });
+    const group = await world.identity.groups.create(world.ctxFor(alice), { name: 'ops' });
+    await expect(
+      world.identity.groups.addMember(world.ctxFor(alice), group.id, frank),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      world.identity.groups.addMember(
+        world.ctxFor(alice),
+        group.id,
+        '0192b2f0-0000-7000-8000-000000000000',
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await world.identity.groups.addMember(world.ctxFor(alice), group.id, alice);
+    await expect(
+      world.identity.groups.create(world.ctxFor(alice), { name: 'OPS' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    world.outbox.clear();
+    await world.identity.groups.delete(world.ctxFor(alice), group.id);
+    expect(world.outbox.events[0]).toMatchObject({
+      eventType: IDENTITY_EVENTS.groupDeleted,
+      payload: { groupId: group.id, memberIds: [alice], bulk: false },
+    });
+  });
+});
+
+describe('api tokens', () => {
+  it('returns the plaintext once, stores only the hash, and enforces scope/expiry/limit rules', async () => {
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'ci',
+      scopes: ['read'],
+    });
+    expect(created.token.startsWith('orbt_')).toBe(true);
+    expect(created.dto.prefix).toBe(created.token.slice(0, 12));
+    const stored = [...world.store.apiTokens.values()][0]!;
+    expect(stored.secretHash).not.toContain(created.token.split('_')[2]);
+    expect(world.outbox.ofType(IDENTITY_EVENTS.apiTokenCreated)).toHaveLength(1);
+
+    const auth = await world.identity.auth.authenticate(
+      world.db,
+      { bearer: created.token },
+      world.clock.now(),
+    );
+    expect(auth.state).toMatchObject({ kind: 'api_token', scopes: ['read'] });
+
+    await expect(
+      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+        name: 'x',
+        scopes: ['read'],
+        expiresAt: '2020-01-01T00:00:00Z',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+        name: 'x',
+        scopes: ['read'],
+        expiresAt: '2030-01-01T00:00:00Z',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+        name: 'x',
+        scopes: ['read', 'read'],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    const tokenCtx = world.ctxFor(bob, {
+      actor: { userId: bob, kind: 'api_token', tokenScopes: ['admin'] },
+    });
+    await expect(
+      world.identity.apiTokens.create(tokenCtx, bob, { name: 'x', scopes: ['read'] }),
+    ).rejects.toMatchObject({ details: { reason: 'SESSION_REQUIRED' } });
+  });
+
+  it('only the owner (or a tenant admin) can revoke; a revoked token no longer authenticates', async () => {
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const carol = world.addUser({ email: 'carol@acme.test' });
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'ci',
+      scopes: ['write'],
+    });
+    await expect(
+      world.identity.apiTokens.revoke(world.ctxFor(carol), created.dto.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await world.identity.apiTokens.revoke(world.ctxFor(alice), created.dto.id);
+    expect(
+      (
+        await world.identity.auth.authenticate(
+          world.db,
+          { bearer: created.token },
+          world.clock.now(),
+        )
+      ).state,
+    ).toBeNull();
+    await expect(
+      world.identity.apiTokens.create(world.ctxFor(bob), alice, { name: 'x', scopes: ['read'] }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const secretless = encodeApiToken({ tenantId: world.tenantId, secret: generateSecret() });
+    expect(
+      (await world.identity.auth.authenticate(world.db, { bearer: secretless }, world.clock.now()))
+        .state,
+    ).toBeNull();
+  });
+
+  it('tenant admins mint tokens for service accounts', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const svc = await world.identity.serviceAccounts.create(world.ctxFor(alice), {
+      name: 'ci-bot',
+    });
+    const created = await world.identity.apiTokens.create(world.ctxFor(alice), svc.user.id, {
+      name: 'ci',
+      scopes: ['write'],
+    });
+    const auth = await world.identity.auth.authenticate(
+      world.db,
+      { bearer: created.token },
+      world.clock.now(),
+    );
+    expect(auth.state).toMatchObject({ kind: 'api_token', userKind: 'service' });
+    expect(
+      (await world.identity.serviceAccounts.list(world.ctxFor(alice))).map((m) => m.user.id),
+    ).toEqual([svc.user.id]);
+  });
+});
+
+describe('tenants', () => {
+  it('createTenant provisions inside the same tenant tx and invites the admin', async () => {
+    const world = createWorld();
+    const calls: string[] = [];
+    world.deps.provisioning = { provision: async (_tx, p) => void calls.push(p.tenantId) };
+    const result = await world.identity.tenants.create(world.db, {
+      slug: 'Globex',
+      name: 'Globex',
+      admin: { email: 'Admin@Globex.test' },
+    });
+    expect(result.tenant.slug).toBe('globex');
+    expect(calls).toEqual([result.tenant.id]);
+    expect(world.store.members.get(`${result.tenant.id}:${result.adminUserId}`)).toMatchObject({
+      status: 'invited',
+      isTenantAdmin: true,
+    });
+    expect(world.outbox.events.map((e) => e.eventType)).toEqual([
+      IDENTITY_EVENTS.tenantCreated,
+      IDENTITY_EVENTS.userCreated,
+      IDENTITY_EVENTS.memberInvited,
+    ]);
+    await expect(
+      world.identity.tenants.create(world.db, {
+        slug: 'globex',
+        name: 'Dup',
+        admin: { email: 'x@globex.test' },
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(
+      world.identity.tenants.create(world.db, {
+        slug: 'admin',
+        name: 'Reserved',
+        admin: { email: 'x@globex.test' },
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('me reports membership status even when suspended and includes group ids', async () => {
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const frank = world.addUser({ email: 'frank@acme.test' });
+    const group = await world.identity.groups.create(world.ctxFor(alice), { name: 'g' });
+    await world.identity.groups.addMember(world.ctxFor(alice), group.id, frank);
+    await world.identity.members.update(world.ctxFor(alice), frank, { status: 'suspended' });
+    const ctx = world.ctxFor(frank);
+    const me = await world.identity.users.me({
+      ...ctx,
+      auth: {
+        kind: 'session',
+        tenantId: world.tenantId,
+        tenantSlug: 'acme',
+        tenantDeletedAt: null,
+        sessionId: 's',
+        userId: frank,
+        userKind: 'user',
+        membership: ctx.membership,
+      },
+    });
+    expect(me.membership.status).toBe('suspended');
+    expect(me.groupIds).toEqual([group.id]);
+    expect(me.user.email).toBe('frank@acme.test');
+  });
+});

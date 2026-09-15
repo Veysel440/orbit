@@ -51,7 +51,7 @@ export interface RlsCoverageOptions {
 
 /**
  * RLS'siz kalmasına izin verilen tablolar — her biri ADR'de gerekçelendirilir. Yeni bir istisna eklemek
- * = buraya gerekçe yazmak + ADR-0002'ye not düşmek. Global tablolar (users, tenants) M7'de eklenecek.
+ * = buraya gerekçe yazmak + ADR-0002'ye not düşmek.
  */
 export const DEFAULT_RLS_ALLOWLIST: RlsAllowlist = {
   schema_migrations:
@@ -61,6 +61,18 @@ export const DEFAULT_RLS_ALLOWLIST: RlsAllowlist = {
     've orbit_app rolünün BYPASSRLS yetkisi yok. Telafi: tenant_id DEFAULT = app.tenant_id GUC (bağlam yoksa NOT NULL hatası), ' +
     'outbox_events_tenant_guard trigger (INSERT: tenant eşleşmeli; UPDATE: yalnızca published_at), ' +
     'sütun bazlı GRANT (orbit_app: SELECT, INSERT, UPDATE(published_at); DELETE yok). Yalnızca packages/db/src/outbox.ts dokunur.',
+  tenants:
+    'kiracı kaydı (ADR-0002 §1, ADR-0005): tenant_id sütunu yok — kiracının kendisidir; slug ile login ÖNCESİ ' +
+    '(tenant bağlamı yokken) okunur. Telafi: orbit_app DELETE hakkı yok, yalnızca @orbit/identity infrastructure dokunur ' +
+    '(kaynak taraması testi identity-table-ownership + security-reviewer); silme akışı v2 (migrator).',
+  users:
+    'global kullanıcı (ADR-0002 §1): bir kullanıcı birden çok tenantta üye olabilir; tenant verisine erişim ' +
+    'tenant_members join ile ve yalnızca @orbit/identity public API üzerinden. Telafi: orbit_app DELETE hakkı yok, ' +
+    'e-posta dışında PII yok, kaynak taraması testi (identity-table-ownership).',
+  user_identities:
+    'OIDC (issuer, subject) → kullanıcı bağlantısı (ADR-0005): "bir IdP öznesi = tam bir kullanıcı" yalnızca global ' +
+    'tabloda garanti edilir; login öncesi (tenant bağlamı yokken) okunur. Telafi: orbit_app DELETE hakkı yok, yalnızca ' +
+    '@orbit/identity dokunur.',
 };
 
 export function normalizeAllowlist(

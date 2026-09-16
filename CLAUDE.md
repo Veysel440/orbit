@@ -17,15 +17,18 @@ spesifikasyonları: docs/modules/.
 
 ## Mimari kurallar (ihlal etme)
 - Her tablo `tenant_id uuid not null` taşır; RLS açık; sorgular `db.tenant(ctx)` client'ı ile yapılır.
-- Modüller sadece `packages/modules/<x>/src/index.ts` üzerinden birbirini çağırır.
+- Modüller birbirinin iç dosyasını import etmez; modüller arası yüzey `@orbit/contracts` (tip/DTO/event
+  şeması) + port arayüzleri + event'lerdir; bir modülün `src/index.ts`'i yalnızca composition root'tan
+  (`apps/*`) import edilir.
   Başka modülün tablosuna doğrudan sorgu YAZMA.
 - Yazma: command handler → domain → repository → aynı transaction'da `outbox.publish(event)`.
 - Yan etkiler (bildirim, audit, realtime, webhook, arama) SADECE event consumer'larında.
 - `issues.version` ile optimistic locking; çakışma → `ConflictError` (409).
 - Dış girdi: Zod. İç hata: `AppError` alt sınıfları (`NotFoundError`, `ForbiddenError`,
   `ValidationError`, `ConflictError`). HTTP eşlemesi `apps/api/src/plugins/error-mapper.ts`.
-- ID: UUIDv7 (`packages/core/ids.ts`). Zaman: UTC timestamptz. Clock inject edilir (test için).
-- Migration: `packages/db/migrations/NNNN_<ad>.sql` elle yazılır; mevcut migration DÜZENLENMEZ.
+- ID: UUIDv7 (`packages/core/src/ids.ts`). Zaman: UTC timestamptz. Clock inject edilir (test için).
+- Migration: `packages/db/migrations/NNNN_<ad>.sql` elle yazılır; commit'lenmiş migration DÜZENLENMEZ
+  (düzeltme = yeni migration).
 
 ## Kod stili
 - TypeScript strict, `any` yasak, named export, `import type` kullan.
@@ -45,5 +48,6 @@ spesifikasyonları: docs/modules/.
 - İş kuralını route/controller'a koyma.
 - ORM relation magic'ine güvenme; açık join yaz.
 - `SELECT *` ile büyük tabloları çekme; keyset pagination kullan.
-- Test'te gerçek Redis yerine mock kullanma (testcontainers var).
+- Test'te gerçek Redis/Postgres yerine mock kullanma (integration testleri compose'daki gerçek
+  Postgres+Redis'e, modül harness'ıyla bağlanır; testcontainers yok).
 - `pnpm db:reset` ve `rm -rf` komutlarını onaysız çalıştırma.

@@ -136,17 +136,22 @@ orbit/                                   # proje adı örnek
 ├── CLAUDE.md                            # Claude Code'un anayasası (Bölüm 5.1)
 ├── .claude/
 │   ├── settings.json                    # hook'lar, izinler
+│   ├── hooks/                           # commit-guard (PreToolUse), format-file, stop-gate + node --test
 │   ├── skills/                          # /slash komutları (Bölüm 5.2)
 │   │   ├── plan-module/SKILL.md
 │   │   ├── implement-module/SKILL.md
+│   │   ├── new-migration/SKILL.md
 │   │   ├── write-tests/SKILL.md
-│   │   ├── review-pr/SKILL.md
-│   │   └── new-migration/SKILL.md
+│   │   ├── test-audit/SKILL.md
+│   │   ├── review/SKILL.md              # eski adı review-pr (bkz. docs/adr/README.md yönlendirme)
+│   │   ├── commit/SKILL.md
+│   │   └── scenario/SKILL.md
 │   └── agents/                          # subagent'lar (Bölüm 5.3)
-│       ├── db-architect.md
-│       ├── security-reviewer.md
-│       ├── test-writer.md
-│       └── perf-reviewer.md
+│       ├── architect-reviewer.md
+│       ├── security-auditor.md          # eski adı security-reviewer
+│       ├── db-specialist.md             # eski db-architect + perf-reviewer
+│       ├── test-architect.md            # eski adı test-writer
+│       └── commit-crafter.md
 ├── .mcp.json                            # Postgres, Playwright, GitHub MCP
 ├── docs/
 │   ├── adr/                             # Architecture Decision Records (ADR-0001-...)

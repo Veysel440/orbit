@@ -14,7 +14,7 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 
 ## Migration
 - Dosya: `migrations/NNNN_<snake_case>.sql`; `-- up` ve `-- down` bölümleri ZORUNLU. Down boş bırakılmaz.
-- Numara ardışık (son + 1). Uygulanmış migration DÜZENLENMEZ; düzeltme = yeni migration.
+- Numara ardışık (son + 1). Commit'lenmiş migration DÜZENLENMEZ; düzeltme = yeni migration.
 - Bir migration tek transaction'da çalışır. `CREATE INDEX CONCURRENTLY` gerekiyorsa dosyanın başına
   `-- transaction: false` yaz ve o dosyada TEK ifade bulundur (çoklu ifade implicit transaction'a girer).
 - Yalnızca ileri uyumlu değişiklik (expand → migrate → contract). Sütun silme en az 2 release sonra.

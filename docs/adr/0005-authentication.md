@@ -109,3 +109,66 @@ Gereksinimler:
 | Worker | `identity.purge-sessions` BullMQ job scheduler (`0 3 * * *`), tenant tenant `db.tenant()` içinde silme |
 | Test | in-process mock IdP (`@orbit/identity/testing` `startMockIdp`: discovery/JWKS RS256/authorize/token PKCE+tek kullanımlık code/userinfo) gerçek `openid-client` adaptörüne karşı; `issueTestSession` oturumu doğrudan yazar (e2e için HTTP yüzeyi gerekmez) |
 | Ertelenen | zod-openapi üretimi, rate limit / helmet / CORS / çift-token CSRF / log redaction (M7-P4), tenant silme akışı, `GET /me/tenants` (v2), tenant başına IdP (v2) |
+
+## Ek karar (M7-P4, 2026-09-16) — HTTP sertleştirme
+
+> **Durum:** Taslak (M7-P4 Adım 0; onay bekliyor). Karar 7'yi ("CSRF tabanı") **değiştirir**; rate limit için
+> [ADR-0006](./0006-rate-limiting-gcra.md), cursor için [ADR-0007](./0007-cursor-pagination.md). Uygulama planı:
+> [M7-P4](../modules/M7-P4.plan.md). Uygulandığında yukarıdaki "Ertelenen" satırı güncellenir ve
+> security-auditor'daki "ERTELENDİ (P4)" maddeleri normal denetime girer.
+
+### E1 · CSRF: oturuma bağlı HMAC token (`X-CSRF-Token`); `X-Requested-With` kaldırılır
+
+- **Token** = `base64url(HMAC-SHA256(csrfKey, sessionId))`, `csrfKey = HKDF(sha256, AUTH_SECRET, info='orbit-csrf-v1', 32)`.
+  Sunucu durumu yok; oturum başına sabit, oturum değişince (login/rotasyon) değişir; DB'de saklanmaz.
+- **Teslim:** `GET /me` yanıtında `csrfToken` (yalnızca `auth.kind === 'session'`; API token'da `null`) ve
+  `POST /auth/dev/login` yanıtında. Ek çerez **yok**.
+- **Zorunluluk:** çerezle kimliklenmiş **mutasyon** isteklerinde (`POST/PUT/PATCH/DELETE`, `/auth/logout` dahil)
+  `X-CSRF-Token` başlığı `timingSafeEqual` ile doğrulanır. **Muafiyet açık:** Bearer API token (çerez dikkate
+  alınmaz, ADR-0005 karar 5), `GET/HEAD/OPTIONS`. Başlık yok → **403** `details.reason = CSRF_TOKEN_MISSING`;
+  uyuşmuyor → **403** `CSRF_TOKEN_INVALID`. `X-Requested-With: orbit` zorunluluğu **kalkar** (tek başlık hem
+  custom-header ön kontrolünü tetikler hem sır taşır; iki başlık istemenin güvenlik katkısı yok).
+- **Neden çift-token *çerez* değil:** önerilen prod topolojisinde (`app.orbit.example` ↔ `api.orbit.example`) API'nin
+  koyduğu çerez web JS'inden **okunamaz** (host-only); klasik double-submit çalışmaz. Oturuma bağlı token
+  `HttpOnly` oturum çerezini korur, subdomain çerez ekleme (cookie tossing) sorununu ortadan kaldırır ve
+  `SameSite=None` dağıtımlarında da tek başına yeterlidir (OWASP "HMAC-based token"). Yerleşim: identity
+  `domain/csrf.ts` (saf), `createIdentity({ csrfKey })`, `apps/api/plugins/authenticate.ts` denetim.
+
+### E2 · CORS allowlist (`@fastify/cors`)
+
+`CORS_ORIGINS` (virgüllü; varsayılan `WEB_URL`) **tam eşleşme** — yansıtma (`origin: true`) yasak;
+`credentials: true`; `methods: GET,HEAD,POST,PUT,PATCH,DELETE`; `allowedHeaders: Content-Type, Authorization,
+X-CSRF-Token`; `exposedHeaders: x-request-id, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset,
+RateLimit-Policy, Retry-After`; `maxAge: 600`; `Vary: Origin`. Preflight kimliksiz ve limitsiz (cors plugin'i
+authenticate'ten **önce** kayıtlı, erken yanıt). Listede olmayan origin → CORS başlıkları yok (istek yine işlenir;
+tarayıcı yanıtı okuyamaz — API tarayıcı dışı istemciler için origin'siz de çalışır).
+
+### E3 · Güvenlik header'ları (`@fastify/helmet`, JSON-API profili)
+
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` · `X-Content-Type-Options: nosniff` ·
+`Referrer-Policy: no-referrer` · `X-Frame-Options: DENY` · `Cross-Origin-Resource-Policy: same-site` ·
+`Strict-Transport-Security` (max-age 1 yıl, includeSubDomains) **yalnızca** `AUTH_COOKIE_SECURE=true` ·
+`X-DNS-Prefetch-Control: off`. HTML üretilmediği için CSP nonce/`script-src` yok; `apps/web` kendi header'larını
+Next.js'te tanımlar (Faz 5).
+
+### E4 · Log redaction (`apps/api` + `apps/worker`, ortak `createLogger`)
+
+pino `redact.paths`: `req.headers.authorization`, `req.headers.cookie`, `res.headers["set-cookie"]`,
+`*.authorization`, `*.cookie`, `*.token`, `*.secret`, `*.password`, `*.accessToken`, `*.refreshToken`,
+`*.idToken`, `*.client_secret`, `*.clientSecret`, `*.csrfToken` (`censor: '[Redacted]'`). `req` serializer'ı
+`/auth/oidc/callback` (ve genel olarak `/auth/*`) için `url`'in query string'ini kırpar (OIDC `code`/`state`);
+`*.code` **redact edilmez** (hata kodu alanı). Kaynak taraması testi: `log.*({...})` çağrılarında yasak anahtar yok
+(security-auditor E maddesi normal denetime girer).
+
+### E5 · Redis AUTH / TLS
+
+`NODE_ENV=production` iken `REDIS_URL` `rediss://` **ya da** parola içermeli; aksi hâlde boot hatası. Bilinçli
+istisna `REDIS_ALLOW_INSECURE=true` (güvenilir özel ağ; `.env.example`'da uyarı). api ve worker config'leri
+aynı refine'ı paylaşır (ADR-0004 N3: L2 girdisi `isTenantAdmin` taşır — Redis'e yazabilen tenant admin olur).
+
+### E6 · Bağlantı zaman aşımları ve `db.db` kuralı
+
+`createDb({ statementTimeoutMs, idleInTransactionTimeoutMs })` → postgres.js `connection` GUC'ları:
+api `statement_timeout` 5 s, worker 30 s, `idle_in_transaction_session_timeout` 10 s (migrator/CLI hariç).
+P0.2'nin vaat ettiği "uygulama kodu `db.db` ile sorgu yazmaz" kuralı kaynak taraması testiyle
+(`packages/db/test/unit/no-raw-db.test.ts`; allowlist: identity global `tenants` okumaları, worker relay, seed).

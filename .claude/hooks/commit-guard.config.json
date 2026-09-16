@@ -1,0 +1,9 @@
+{
+  "allowedEmails": ["veysel.tulu20@gmail.com"],
+  "blockedDomains": ["ethis.tr"],
+  "subjectMax": 60,
+  "bodyMax": 72,
+  "types": ["feat", "fix", "refactor", "perf", "test", "docs", "chore", "build", "ci"],
+  "subjectLanguage": "tr",
+  "requireBranchConfirmOnMain": false
+}

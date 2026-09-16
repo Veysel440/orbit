@@ -3,29 +3,74 @@
   "permissions": {
     "allow": [
       "Bash(pnpm *)",
-      "Bash(git status)", "Bash(git diff *)", "Bash(git log *)", "Bash(git add *)", "Bash(git commit *)",
-      "Bash(docker compose *)"
+      "Bash(node .claude/hooks/*)",
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git blame *)",
+      "Bash(git branch --show-current)",
+      "Bash(git rev-parse *)",
+      "Bash(git config --get *)",
+      "Bash(git config user.*)",
+      "Bash(git check-ignore *)",
+      "Bash(git stash list)",
+      "Bash(git add *)",
+      "Bash(git reset HEAD *)",
+      "Bash(git commit *)",
+      "Bash(git mv *)",
+      "Bash(docker compose *)",
+      "Bash(docker info *)",
+      "Bash(docker exec *)",
+      "Bash(docker ps *)",
+      "Bash(netstat -ano *)",
+      "Bash(node -e *)",
+      "Bash(node --input-type=module -e *)"
     ],
     "deny": [
       "Bash(rm -rf *)",
-      "Bash(git push --force *)",
-      "Bash(pnpm db:reset)"
+      "Bash(git push *)",
+      "Bash(git commit --amend *)",
+      "Bash(git rebase *)",
+      "Bash(git reset --hard *)",
+      "Bash(git reset --soft *)",
+      "Bash(git checkout -- *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git filter-branch *)",
+      "Bash(git branch -D *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear)",
+      "Bash(git config --global *)",
+      "Bash(git config --system *)",
+      "Bash(pnpm db:reset *)",
+      "Bash(docker compose down -v *)",
+      "Bash(docker volume rm *)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/*.pem)",
+      "Read(./**/*.key)",
+      "Read(./.claude/settings.local.json)"
     ]
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/commit-guard.mjs" }]
+      }
+    ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
-        "hooks": [
-          { "type": "command", "command": "pnpm exec prettier --write \"$CLAUDE_FILE_PATH\" 2>/dev/null || true" }
-        ]
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/format-file.mjs" }]
       }
     ],
     "Stop": [
       {
-        "hooks": [
-          { "type": "command", "command": "pnpm typecheck 2>&1 | tail -20" }
-        ]
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/stop-gate.mjs" }]
       }
     ]
   }

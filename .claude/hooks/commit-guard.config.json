@@ -179,7 +179,7 @@
       "label": "git -c user.* ile kimlik override"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b[^\\n;&|]*\\buser\\.(name|email)\\s+\\S",
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b[^\\n;&|]*\\buser\\.(name|email)[ \\t]+[^\\s;&|]",
       "flags": "i",
       "label": "git config user.* yazma — kullanıcı onayı gerekir"
     },

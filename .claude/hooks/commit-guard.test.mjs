@@ -187,6 +187,10 @@ test("kimlik override biçimleri engellenir", () => {
   assertBlocked(run("git config --global user.name x"), /--global/);
   assertClean(run("git config user.email"));
   assertClean(run("git config --get user.email"));
+  assertClean(run("git config user.name && git config user.email")); // okuma zinciri: yazma değil
+  assertClean(run("git config user.name\ngit config user.email"));
+  assertBlocked(run("git config user.name 'X Y'"), /git config user/);
+  assertBlocked(run("git config user.email x@y.test && git status"), /git config user/);
 });
 
 test("tırnak içi komut ikamesinde git commit engellenir", () => {

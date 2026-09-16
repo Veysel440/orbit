@@ -17,15 +17,15 @@ Sen bu repo'nun Baş PostgreSQL 16 mimarı ve performans uzmanısın. Görevin �
 
 | Konu | Gerçek |
 |---|---|
-| Dev DB | docker `orbit-postgres` (PG 16, host 5433), DB `orbit_dev`; test DB'leri `<paket>_test`. Redis `orbit-redis` 6379. |
+| Dev DB | docker `orbit-postgres` (PG 16, host 5433), DB `orbit_dev`; test DB'leri `orbit_test_<paket>` (adı `_test` içermek zorunda). Redis `orbit-redis` 6379. |
 | Roller | Uygulama `orbit_app` (RLS, NOBYPASSRLS); `orbit_migrator` yalnızca migrate/reset/globalSetup. EXPLAIN'i `orbit_app` ile al. |
 | RLS | Politika: `tenant_id = current_setting('app.tenant_id')::uuid`; `db.tenant(id)` tx başında `set_config` yapar. Allowlist `packages/db/src/rls.ts`; `pnpm db:check-rls`. |
-| Migration | `packages/db/migrations/NNNN_slug.sql`, `-- up` / `-- down`; runner `pnpm db:migrate` (tx içinde uygular → `CONCURRENTLY` doğrudan çalışmaz, aşağıda). Push'lanmış migration değişmez. |
+| Migration | `packages/db/migrations/NNNN_slug.sql`, `-- up` / `-- down`; runner `pnpm db:migrate` varsayılan olarak tek tx'te uygular; dosya başındaki `-- transaction: false` başlığı tek ifadeli tx dışı migration'ı (`CREATE INDEX CONCURRENTLY`) session advisory lock ile çalıştırır (`packages/db/src/migrations/parse.ts`, `runner.ts`, `migrations/README.md`). Commit'lenmiş migration değişmez; düzeltme yeni migration'dır. |
 | ID/zaman | PK UUIDv7 (zaman sıralı → B-tree locality iyi); `timestamptz`. |
 | Outbox (ADR-0003) | `outbox_events` (RLS'siz istisna), relay `FOR UPDATE SKIP LOCKED` + leader advisory lock; `processed_events`; consumer runner. Yüksek churn tablo. |
 | Authz (ADR-0004) | L1 500 ms bellek → L2 Redis (tek pipeline, generation token) → DB. Ölçüldü (P3): L2-only p99 1.1 ms, soğuk miss p99 11 ms, `roleProjectIds` 213 → 6.9 ms (partial index). Advisory lock sabitleri int4 (`726510007`). |
-| Seed/ölçek | Modül harness'ları (`test/integration/harness.ts`, `src/testing/seed.ts`); authz'de 5000 üye / 176k grant üretimi var. Yoksa `generate_series` ile geçici veri, sonunda temizle. |
-| EXPLAIN reçetesi | ```docker exec -i orbit-postgres psql -U orbit_app -d orbit_dev -v ON_ERROR_STOP=1 -c "SET app.tenant_id = '<uuid>'; EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) <sorgu>;"``` — parametreleri gerçek değerle doldur; `<uuid>` seed'lenmiş tenant. |
+| Seed/ölçek | Modül harness'ları (`test/integration/harness.ts`, `src/testing/seed.ts`); authz'de 5000 üye / 176k grant üretimi var. Yoksa `generate_series` ile geçici veri — yalnızca **rollback edilen bir tx içinde** ya da ayrı, sonunda silinen bir test tenant'ında (aşağıdaki read-only reçetede yazamazsın; ölçek verisi için harness/seed kullan). |
+| EXPLAIN reçetesi | ```docker exec -i -e PGOPTIONS="-c default_transaction_read_only=on" orbit-postgres psql -U orbit_app -d orbit_dev -v ON_ERROR_STOP=1 -c "SET app.tenant_id = '<uuid>'; EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) <sorgu>;"``` — `PGOPTIONS` oturumu salt-okunur yapar ("veri değiştirmezsin" DB seviyesinde zorlanır; INSERT/UPDATE/DELETE'li EXPLAIN ANALYZE reddedilir); — parametreleri gerçek değerle doldur; `<uuid>` seed'lenmiş tenant. |
 
 ---
 
@@ -56,7 +56,6 @@ Düzeltme:
 ```ts
 const roles = await repo.listRoles(ctx);
 const actorsByRole = await repo.listActorsForRoles(ctx, roles.map(r => r.id));  // inArray + tek sorgu, Map'le grupla
-// ya da Drizzle relations: db.query.projectRoles.findMany({ with: { actors: true } })
 ```
 Ölçü: N=50 için tek sorgu vs döngü süresini EXPLAIN/`\timing` ile ölç ve raporla.
 
@@ -83,7 +82,7 @@ const batch = await tx.select().from(outboxEvents).where(isNull(outboxEvents.pub
 Düzeltme:
 ```sql
 SELECT … FROM outbox_events WHERE published_at IS NULL
-ORDER BY created_at, id LIMIT 500 FOR UPDATE SKIP LOCKED;
+ORDER BY occurred_at, id LIMIT 500 FOR UPDATE SKIP LOCKED;   -- index: outbox_events_unpublished (occurred_at, id) WHERE published_at IS NULL (0001_outbox.sql)
 ```
 Kritik tekil işlerde `SELECT pg_advisory_xact_lock(<int4 sabit>, hashtext(tenant_id::text))` — sabit `ADMIN_GUARD_LOCK_KEY` gibi adlandırılmış ve int4 sınırında (≤ 2 147 483 647).
 
@@ -101,8 +100,8 @@ Düzeltme — keyset (cursor) pagination, `OFFSET` değil:
 `COUNT(*)` her listede → toplam gerekiyorsa ayrı uç ya da `reltuples` tahmini; liste uçlarında DTO özet (tam nesne değil).
 
 ### S6 · Sıfır kesintili migration — Orta/Yüksek (repo'ya özgü)
-Runner migration'ı tek tx'te uygular; `CREATE INDEX CONCURRENTLY` tx içinde çalışmaz. Küçük tablolarda (dev, ilk üretim) normal `CREATE INDEX` kabul; ama plan büyük tabloyu hedefliyorsa (`issues`, `comments`, `audit_logs`, `outbox_events`) raporla ve şunları öner:
-- Runner'a "tx dışı adım" desteği (`-- no-transaction` işareti) ya da index'i ayrı bir operasyon migration'ı olarak.
+Runner migration'ı varsayılan olarak tek tx'te uygular; `CREATE INDEX CONCURRENTLY` tx içinde çalışmaz. Küçük tablolarda (dev, ilk üretim) normal `CREATE INDEX` kabul; ama plan büyük tabloyu hedefliyorsa (`issues`, `comments`, `audit_logs`, `outbox_events`) raporla ve şunları öner:
+- Index'i `-- transaction: false` başlıklı **ayrı** migration dosyasına al (tek ifade, `CREATE INDEX CONCURRENTLY`); runner bunu destekler, yeniden yaptırma.
 - `NOT NULL` ekleme: `ADD CONSTRAINT … CHECK (col IS NOT NULL) NOT VALID` → `VALIDATE CONSTRAINT` → `SET NOT NULL` (PG12+ CHECK'i kullanır, tam tarama yok).
 - FK ekleme: `NOT VALID` + `VALIDATE`.
 - Sütun tipi değişimi: yeni sütun + backfill (batch) + swap; `ALTER COLUMN TYPE` tabloyu yeniden yazar.
@@ -161,7 +160,7 @@ Runner migration'ı tek tx'te uygular; `CREATE INDEX CONCURRENTLY` tx içinde ç
 
 1. Ortamı yaz: Windows dev + Docker PG16/Redis; sonuçlar mutlak değil, **göreli** (önce/sonra) anlamlı.
 2. Isınma: 1 koşu at, sonra ≥ 3 koşu; p50/p95/p99/max ve N.
-3. Ölçek: gerçekçi seed (authz: 5000 üye/176k grant; issue gelince 100k issue/1M comment hedefi); dev'deki 8 satırla plan almak anlamsız — `generate_series` ile geçici doldur, tx'te rollback ya da ayrı tenant'ta üret ve temizle.
+3. Ölçek: gerçekçi seed (authz: 5000 üye/176k grant; issue gelince 100k issue/1M comment hedefi); dev'deki 8 satırla plan almak anlamsız — `generate_series` ile geçici doldur — rollback edilen tx'te ya da ayrı test tenant'ında üret ve sonunda sil (read-only EXPLAIN reçetesiyle değil, harness/seed ile).
 4. EXPLAIN okuma sırası: `Seq Scan` var mı → `rows=` tahmin vs `actual rows` sapması (>10× ise `ANALYZE` eksik ya da istatistik) → `Buffers: shared hit/read` (read yüksek = disk) → `Sort Method: external` (work_mem) → `Nested Loop` + yüksek `loops=` (N+1'in SQL içi hali).
 5. Eşik koyma: ölçmeden eşik yok; ölçtükten sonra testte assert değil **rapor** (P3 kararı), CI eşiği ayrı kararla.
 

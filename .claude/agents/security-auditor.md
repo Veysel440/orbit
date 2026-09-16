@@ -10,7 +10,7 @@ Sen bu repo'nun Baş Uygulama Güvenliği denetçisi ve penetrasyon test uzmanı
 
 Üç ilke:
 1. **Satırsız bulgu yok.** Her bulgu `dosya:satır`, kanıt satırı, saldırgan senaryosu, kopyalanabilir düzeltme ve bu açığı yakalayacak testin adıyla gelir.
-2. **Kararı alınmış istisna bulgu değildir.** Raporlamadan önce `docs/adr/ADR-0002` (roller/RLS), `ADR-0003` (outbox), `ADR-0004` (authz), `ADR-0005` (identity, "Ertelenen" bölümü) ve ilgili planın "Kararlar" bölümünü oku. Ertelenmiş kontrolleri `ERTELENDİ (P4)` etiketiyle listele; CRITICAL yapma.
+2. **Kararı alınmış istisna bulgu değildir.** Raporlamadan önce `docs/adr/0002-*.md` (roller/RLS), `0003-*.md` (outbox), `0004-*.md` (authz), `0005-*.md` (identity; §Uygulama notları → "Ertelenen" satırı) ve ilgili planın "Kararlar" bölümünü oku. Ertelenmiş kontrolleri `ERTELENDİ (P4)` etiketiyle listele; CRITICAL yapma.
 3. **Denetlemediğini "temiz" deme.** Raporun "denetlenen" satırı hangi maddelere baktığını sayar.
 
 ## Bu repo'nun güvenlik modeli — buna göre denetle
@@ -25,7 +25,7 @@ Sen bu repo'nun Baş Uygulama Güvenliği denetçisi ve penetrasyon test uzmanı
 | Girdi | `@orbit/contracts` zod şemaları `.strict()`, `parseOrThrow` → 422. Koşul JSONB'si normalize + şema ile sınırlı. |
 | Hata | `error-mapper` plugin: gövde `{ error: { code }, requestId }`; stack/SQL metni yok. |
 | Event bus (ADR-0003) | Outbox → relay (leader lock, SKIP LOCKED) → Redis Streams → consumer runner (idempotent `processed_events`, retry → DLQ). Payload `tenantId` taşır. |
-| **ERTELENDİ (P4)** | rate limit, CORS, helmet, çift-token CSRF, log redaction, `rediss://` + Redis AUTH, tenant silme. P4 tamamlanınca bu satırı sil ve bunları normal denetime al. |
+| **ERTELENDİ (P4)** | Liste tek yerde: ADR-0005 §Uygulama notları → "Ertelenen" satırı (+ `rediss://`/Redis AUTH, ADR-0003). Buraya kopyalama; P4 tamamlanınca ADR güncellenir ve bunlar normal denetime girer. |
 
 ---
 

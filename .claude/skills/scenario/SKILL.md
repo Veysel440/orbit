@@ -28,7 +28,7 @@ Orbit çok kiracılı (multi-tenant), RLS'li, event-driven bir iş takip platfor
 - `packages/contracts/src/<modül>.ts` — DTO'lar, katalog sabitleri, event şemaları
 - `packages/db/migrations/00NN_<modül>.sql` — tablolar, FK'lar, RLS politikaları, unique kısıtlar
 - `docs/events.md` — event adları ve payload'ları
-- Mevcut test matrisleri ve integration testleri (`test/int/`, `*.csv`) — format ve kapsam
+- Mevcut test matrisleri ve integration testleri (`test/integration/`, `test/fixtures/*.csv`) — format ve kapsam
 - Hedef modül henüz yazılmamışsa (ör. `issue`, M1 gelmemiş): sadece plan + ADR; her şey `PLANLANAN` etiketiyle yazılır, kod referansı verilmez
 
 Kaynakları okumadan senaryo yazmak bu skill'in tek gerçek hatası. Yanlış izin adı içeren bir senaryo, senaryo olmayandan daha zararlıdır çünkü güven verir.
@@ -55,7 +55,7 @@ Sadece ilgili referans dosyasını oku; hepsini birden yükleme.
 Her senaryonun kimliği vardır: `SCN-<hedef>-<mod kısaltması>-<NNN>` (ör. `SCN-authz-T-014`, `SCN-issue-P-003`, `SCN-demo-S-001`). Her senaryo şu alanları taşır:
 
 - **Kaynak**: plan bölümü / ADR / contracts sembolü (ör. `M7-authz.plan.md §6.4`, `ADR-0005`, `PERMISSIONS.issue.transition`)
-- **Durum**: `KAPSANIYOR (test/int/authz/matrix.test.ts:42)` | `EKSİK TEST` | `PLANLANAN` | `GAP`
+- **Durum**: `KAPSANIYOR (test/integration/authz.test.ts:42)` | `EKSİK TEST` | `PLANLANAN` | `GAP`
 - **Katman**: hangi katmanda doğrulanır — domain (saf `evaluate()`), application, HTTP, worker/consumer, RLS
 
 `GAP` = plan bu durumu tanımlamıyor ama gerçek kullanımda kaçınılmaz. GAP'ler dosyanın sonunda ayrı listelenir; kullanıcı bunları plana taşıyıp taşımayacağına karar verir. GAP icat etmek için değil, gerçekten fark ettiğinde kullan.
@@ -78,5 +78,5 @@ Her senaryonun kimliği vardır: `SCN-<hedef>-<mod kısaltması>-<NNN>` (ör. `S
 - Plan'da olmayan bir uç noktayı, izni, event'i varmış gibi yazmak → `GAP` veya `PLANLANAN` olmalı
 - Tek tenant'lı senaryo seti
 - Mevcut testin zaten kapsadığı senaryoyu `EKSİK TEST` diye işaretlemek (önce testleri oku)
-- P4'e ertelenmiş şeyleri (rate limit, CORS, çift-token CSRF, log redaction) "test edilmeli" diye listelemek — bunlar bilinçli erteleme; ancak `product` modunda "kullanıcı bunu bekler" notu düşülebilir
+- P4'e ertelenmiş şeyleri (liste: ADR-0005 §Uygulama notları → "Ertelenen") "test edilmeli" diye listelemek — bunlar bilinçli erteleme; ancak `product` modunda "kullanıcı bunu bekler" notu düşülebilir
 - Seed modunda gerçek kişi adı, gerçek şirket adı, gerçek e-posta alan adı kullanmak — evren tamamen kurgusal (`*.example`, `*.test`)

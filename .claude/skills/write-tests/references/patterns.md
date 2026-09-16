@@ -3,7 +3,7 @@
 Bu dosya kopyala-uyarla içindir. Yardımcı adları (`harness`, `createTenant`, `world`) her modülün `test/integration/harness.ts` ve `src/testing/` dosyasındaki gerçek imzaya göre uyarlanır; önce onları oku. Kalıp sabit, isimler değişken.
 
 Ortak kabuller:
-- Zaman sabit: `const clock = fixedClock("2026-09-15T10:00:00Z")` (`@orbit/core` Clock; `testing/` altında yardımcı varsa onu kullan).
+- Zaman sabit: `const clock = new FixedClock("2026-09-15T10:00:00Z")` (`@orbit/core` `FixedClock implements Clock`, `packages/core/src/clock.ts`; modülün `testing/` dünyası saat alıyorsa onu kullan).
 - ID'ler deterministik UUIDv7.
 - Integration testte her `it` kendi tenant'ında; harness `cleanup` ile biter.
 - Hata assert'leri tip + `code` ile; mesaj metniyle değil.
@@ -104,7 +104,7 @@ it("bileşik FK: Tenant B'nin grant'i Tenant A'nın rolüne bağlanamaz", async 
   // Arrange … Act
   const attempt = h.withTenant(b.id, (db) => repo(db).grants.add({ roleId: roleOfA.id, permission: "issue.edit" }));
   // Assert
-  await expect(attempt).rejects.toBeInstanceOf(ForeignKeyViolation);   // pg-errors eşlemesi ne dönüyorsa
+  await expect(attempt).rejects.toBeInstanceOf(ValidationError);   // pg-errors.ts: 23503 → ValidationError (foreignKeyAsConflict ise ConflictError)
 });
 ```
 HTTP tarafı ayrıca `apps/api`'de: B'nin çerezi ile `GET /project-roles/<A'nın id'si>` → 404 (403 değil; enumeration sızdırmaz).
@@ -159,7 +159,7 @@ it("aynı event id iki kez teslim edilirse consumer bir kez işler, processed_ev
 
 ```ts
 // test/integration/roles.concurrency.test.ts
-it("aynı role 5 eşzamanlı setRoleActors: tam 1 kazanır, 4'ü ConcurrencyConflict, aktör listesi tutarlı", async () => {
+it("aynı role 5 eşzamanlı setRoleActors: tam 1 kazanır, 4'ü ConflictError (409), aktör listesi tutarlı", async () => {
   // Arrange
   const t = await h.createTenant();
   const role = await h.seedRole(t.id, { version: 1 });
@@ -173,7 +173,7 @@ it("aynı role 5 eşzamanlı setRoleActors: tam 1 kazanır, 4'ü ConcurrencyConf
 
   // Assert
   const ok = results.filter((r) => r.status === "fulfilled");
-  const conflicts = results.filter((r) => r.status === "rejected" && r.reason instanceof ConcurrencyConflict);
+  const conflicts = results.filter((r) => r.status === "rejected" && r.reason instanceof ConflictError); // @orbit/core errors.ts — optimistic version çakışması
   expect(ok).toHaveLength(1);
   expect(conflicts).toHaveLength(4);
   const final = await h.withTenant(t.id, (db) => repo(db).roles.findById(role.id));
@@ -227,11 +227,11 @@ describe("transition", () => {
     expect(transition({ state: from }, to).ok).toBe(true);
   });
   it.each(TERMINAL.flatMap((t) => ALL_STATES.filter((s) => s !== t).map((s) => [t, s])))(
-    "terminal %s → %s reddedilir (IllegalTransition)",
+    "terminal %s → %s reddedilir (ValidationError, code: illegal_transition)",
     (from, to) => {
       const r = transition({ state: from }, to);
       expect(r.ok).toBe(false);
-      expect(r.error).toBeInstanceOf(IllegalTransition);
+      expect(r.error).toBeInstanceOf(ValidationError); // M2 workflow gelene kadar örnek: @orbit/core hata tipleri + `code` ile assert, yeni sınıf uydurma
     },
   );
 });
@@ -247,7 +247,7 @@ it.each([
   ["TTL'nin tam saniyesinde geçersiz", 0, false],
   ["TTL'den 1 ms sonra geçersiz", +1, false],
 ])("%s", (_, offsetMs, expected) => {
-  const clock = fixedClock(session.expiresAt.getTime() + offsetMs);
+  const clock = new FixedClock(session.expiresAt.getTime() + offsetMs);
   expect(isSessionValid(session, clock)).toBe(expected);
 });
 

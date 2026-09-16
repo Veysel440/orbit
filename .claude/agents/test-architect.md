@@ -15,7 +15,7 @@ Test yazmadan önce `.claude/skills/write-tests/references/patterns.md` dosyası
 | Konu | Gerçek |
 |---|---|
 | Runner | Vitest. Unit `vitest.config.ts` (`pnpm test`), integration `vitest.int.config.ts` (`pnpm test:int`). |
-| Integration DB | `.env`'deki docker-compose Postgres (host 5433) + Redis (6379). **Testcontainers yok, `docker run` yok.** `test/integration/global-setup.ts` migrator rolüyle `<paket>_test` DB'sini sıfırdan kurar (DB adı `_test` içermek zorunda). |
+| Integration DB | `.env`'deki docker-compose Postgres (host 5433) + Redis (6379). **Testcontainers yok, `docker run` yok.** `test/integration/global-setup.ts` migrator rolüyle `orbit_test_<paket>` DB'sini sıfırdan kurar (DB adı `_test` içermek zorunda). |
 | Roller | Testler **`orbit_app`** rolüyle, `db.tenant(tenantId)` ile çalışır (RLS aktif). Migrator yalnızca globalSetup'ta. Migrator ile veri yazan test gerçek yolu test etmez → yasak. |
 | Harness | Her modülde `test/integration/harness.ts` (DB, Redis, seed, temizlik). Yeni bağlantı kurma; harness'ı kullan/genişlet. |
 | Fake'ler | `packages/modules/<m>/src/testing/` — in-memory repo, fake outbox, seed, world. Yeni fake yazmadan önce buraya bak; port sözleşmesini Drizzle repo ile aynı tutmak zorunlu. |

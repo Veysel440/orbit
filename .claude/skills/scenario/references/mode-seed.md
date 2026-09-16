@@ -8,7 +8,7 @@ Amaç: evreni (`universe.md`) veritabanına yazan, tekrar çalıştırılabilir,
 
 - Seed **uygulama rolüyle** (`orbit_app`) çalışır, migrator rolüyle değil (ADR-0002, P2 kararı). RLS'e tabidir; her tenant kendi `db.tenant()` bağlamında yazılır.
 - Provisioning aynı tx'te authz varsayılanlarını yazar (`createTenantProvisioningPort`). Seed bunu çağırır, elle rol/grant insert etmez.
-- İdempotent: ikinci çalıştırma `created: false` döner, hiçbir şeyi ikiye katlamaz. `ON CONFLICT` ile değil, "var mı bak, yoksa yaz" ile — mevcut kalıp hangisiyse ona uy.
+- İdempotent: ikinci çalıştırma `created: false` döner, hiçbir şeyi ikiye katlamaz. Mevcut kalıp `ON CONFLICT` (`provisioning.ts`); "var mı bak, yoksa yaz" yarışta ikiler, kullanma.
 - Event üretir: seed'in yazdığı her üyelik/grant `authz.changed` veya identity event'i yayınlar. Demo seed'i sonrası stream'de 40–60 event olması normal; consumer'lar ayakta değilse DLQ'ya düşmez, stream'de bekler.
 
 ## Çıktı 1: `docs/scenarios/<hedef>/seed.md` — veri spesifikasyonu

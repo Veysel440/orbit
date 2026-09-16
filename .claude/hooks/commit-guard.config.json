@@ -1,9 +1,278 @@
 {
-  "allowedEmails": ["veysel.tulu20@gmail.com"],
-  "blockedDomains": ["ethis.tr"],
+  "_doc": {
+    "hook (commit-guard.mjs) okur": [
+      "allowedEmails",
+      "blockedDomains",
+      "botAddressPattern",
+      "subjectMax",
+      "bodyMax",
+      "types",
+      "forbiddenPaths",
+      "exemptPaths",
+      "placeholderValues",
+      "secretPatterns",
+      "dangerousCommands"
+    ],
+    "commit-crafter ajanı okur": [
+      "allowedEmails",
+      "subjectLanguage",
+      "requireBranchConfirmOnMain",
+      "types"
+    ],
+    "regex alanları": "JavaScript RegExp kaynağı; flags alanı yoksa bayraksız. forbiddenPaths/exemptPaths dosya ADINA (basename) uygulanır, her zaman büyük/küçük harf duyarsız."
+  },
+  "allowedEmails": [
+    "veysel.tulu20@gmail.com"
+  ],
+  "blockedDomains": [
+    "ethis.tr"
+  ],
+  "botAddressPattern": "noreply|no-reply|\\bbot\\b|\\bci\\b|github-actions|claude|anthropic",
   "subjectMax": 60,
   "bodyMax": 72,
-  "types": ["feat", "fix", "refactor", "perf", "test", "docs", "chore", "build", "ci"],
+  "types": [
+    "feat",
+    "fix",
+    "refactor",
+    "perf",
+    "test",
+    "docs",
+    "chore",
+    "build",
+    "ci"
+  ],
   "subjectLanguage": "tr",
-  "requireBranchConfirmOnMain": false
+  "requireBranchConfirmOnMain": false,
+  "forbiddenPaths": [
+    "^\\.env(\\..*)?$",
+    "\\.(pem|key|p12|pfx|jks|p8|ppk|keystore|gpg|asc|tfstate|tfvars|sqlite|sqlite3)$",
+    "^id_(rsa|dsa|ecdsa|ed25519)(\\..*)?$",
+    "\\.secret$",
+    "^settings\\.local\\.json$",
+    "^\\.(npmrc|pypirc|netrc|pgpass|git-credentials|htpasswd)$",
+    "^_netrc$",
+    "^credentials\\.json$",
+    "^service-account.*\\.json$"
+  ],
+  "exemptPaths": [
+    "^\\.env\\.(example|sample|template)$"
+  ],
+  "placeholderValues": [
+    "change-me",
+    "changeme",
+    "xxx",
+    "<",
+    "${"
+  ],
+  "secretPatterns": [
+    {
+      "pattern": "-----BEGIN (RSA |EC |OPENSSH |PGP |DSA |ENCRYPTED )?PRIVATE KEY-----",
+      "label": "özel anahtar"
+    },
+    {
+      "pattern": "\\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}",
+      "label": "GitHub token"
+    },
+    {
+      "pattern": "\\bgithub_pat_[A-Za-z0-9_]{40,}",
+      "label": "GitHub fine-grained token"
+    },
+    {
+      "pattern": "\\bsk_(live|test)_[A-Za-z0-9]{16,}",
+      "label": "Stripe anahtarı"
+    },
+    {
+      "pattern": "\\bAKIA[0-9A-Z]{16}\\b",
+      "label": "AWS access key"
+    },
+    {
+      "pattern": "\\bxox[baprs]-[A-Za-z0-9-]{10,}",
+      "label": "Slack token"
+    },
+    {
+      "pattern": "\\bnpm_[A-Za-z0-9]{36}\\b",
+      "label": "npm token"
+    },
+    {
+      "pattern": "\\bAIza[0-9A-Za-z_-]{35}\\b",
+      "label": "Google API key"
+    },
+    {
+      "pattern": "\\bglpat-[A-Za-z0-9_-]{20,}",
+      "label": "GitLab token"
+    },
+    {
+      "pattern": "\\bsk-(ant|proj)-[A-Za-z0-9_-]{20,}",
+      "label": "Anthropic/OpenAI API key"
+    },
+    {
+      "pattern": "\\bAGE-SECRET-KEY-1[A-Z0-9]{58}",
+      "label": "age secret key"
+    },
+    {
+      "pattern": "\\beyJ[A-Za-z0-9_-]{20,}\\.eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}",
+      "label": "JWT"
+    },
+    {
+      "pattern": "\\b[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*[\"']?\\s*[:=]\\s*[\"']?(?=[^\\s\"',;]*\\d)(?=[^\\s\"',;]*[A-Za-z])([A-Za-z0-9+/_=.\\-]{16,})(?=$|[\\s\"',;])",
+      "label": "gerçek görünen secret değeri",
+      "valueGroup": 1
+    },
+    {
+      "pattern": "\\bpostgres(ql)?:\\/\\/[^:\\s\\/]+:([^@\\s]{6,})@(?!(localhost|127\\.0\\.0\\.1|postgres|orbit-postgres|db)(:|\\/|$|\\s))",
+      "label": "uzak Postgres DSN (şifreli)",
+      "valueGroup": 2
+    },
+    {
+      "pattern": "\\bredis(s)?:\\/\\/[^@\\s]*:([^@\\s]{6,})@(?!(localhost|127\\.0\\.0\\.1|redis|orbit-redis)(:|\\/|$|\\s))",
+      "label": "uzak Redis DSN (şifreli)",
+      "valueGroup": 2
+    }
+  ],
+  "dangerousCommands": [
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bpush\\b",
+      "flags": "i",
+      "label": "git push — push kullanıcıya ait"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\breset\\b[^\\n;&|]*\\s--(hard|merge|keep)\\b",
+      "flags": "i",
+      "label": "git reset --hard/--merge/--keep"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\b(rebase|filter-branch|filter-repo)\\b",
+      "flags": "i",
+      "label": "git rebase / filter-branch"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\brestore\\b(?![^\\n;&|]*--staged)",
+      "flags": "i",
+      "label": "git restore (çalışma ağacını ezer; --staged serbest)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bcheckout\\s+(--\\s|\\.(\\s|$)|-[a-zA-Z]*f[a-zA-Z]*\\b)",
+      "flags": "i",
+      "label": "git checkout -- / . / -f (çalışma ağacını ezer)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bstash\\s+(drop|clear)\\b",
+      "flags": "i",
+      "label": "git stash drop/clear"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bbranch\\s+-[a-zA-Z]*D[a-zA-Z]*\\b",
+      "label": "git branch -D"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bclean\\s+-[a-zA-Z]*[fdx][a-zA-Z]*\\b",
+      "flags": "i",
+      "label": "git clean"
+    },
+    {
+      "pattern": "\\bGIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)\\s*=",
+      "label": "GIT_AUTHOR/COMMITTER_* ile kimlik override"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\s-c\\s*user\\.(name|email)\\s*=",
+      "flags": "i",
+      "label": "git -c user.* ile kimlik override"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b[^\\n;&|]*\\buser\\.(name|email)\\s+\\S",
+      "flags": "i",
+      "label": "git config user.* yazma — kullanıcı onayı gerekir"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b[^\\n;&|]*--(global|system)\\b",
+      "flags": "i",
+      "label": "git config --global/--system"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bcommit\\b[^\\n;&|]*\\s--author\\b",
+      "flags": "i",
+      "label": "git commit --author"
+    },
+    {
+      "pattern": "\\b(pnpm|npm|yarn|turbo|npx)\\b[^\\n;&|]*\\bdb:reset\\b",
+      "flags": "i",
+      "label": "db:reset (onaysız yasak)"
+    },
+    {
+      "pattern": "\\bORBIT_CONFIRM_RESET\\s*=",
+      "label": "ORBIT_CONFIRM_RESET (db:reset onayı)"
+    },
+    {
+      "pattern": "\\b(node|tsx|ts-node)\\b[^\\n;&|]*cli[\\\\/]reset\\.[cm]?[tj]s\\b",
+      "flags": "i",
+      "label": "db reset CLI doğrudan"
+    },
+    {
+      "pattern": "\\bdocker(-compose)?\\b[^\\n;&|]*\\bdown\\b[^\\n;&|]*(\\s-[a-zA-Z]*v[a-zA-Z]*\\b|\\s--volumes\\b)",
+      "flags": "i",
+      "label": "docker compose down -v/--volumes (volume siler)"
+    },
+    {
+      "pattern": "\\bdocker\\b[^\\n;&|]*\\bvolume\\s+(rm|prune)\\b",
+      "flags": "i",
+      "label": "docker volume rm/prune"
+    },
+    {
+      "pattern": "\\bdocker\\b[^\\n;&|]*\\bsystem\\s+prune\\b",
+      "flags": "i",
+      "label": "docker system prune"
+    },
+    {
+      "pattern": "\\bdocker\\b[^\\n;&|]*\\bcompose\\b[^\\n;&|]*\\brm\\b",
+      "flags": "i",
+      "label": "docker compose rm"
+    },
+    {
+      "pattern": "(^|[\\s;&|(])rm\\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b",
+      "label": "rm -r (recursive silme)"
+    },
+    {
+      "pattern": "\\bRemove-Item\\b[^\\n]*-Recurse",
+      "flags": "i",
+      "label": "Remove-Item -Recurse"
+    },
+    {
+      "pattern": "\\b(rd|rmdir)\\s+/s\\b",
+      "flags": "i",
+      "label": "rd /s"
+    },
+    {
+      "pattern": "\\bpnpm\\b[^\\n;&|]*\\b(exec|dlx)\\b(?!\\s+(vitest|tsc|eslint|prettier|drizzle-kit|playwright|turbo)\\b)",
+      "flags": "i",
+      "label": "pnpm exec/dlx — komutu doğrudan yaz"
+    },
+    {
+      "pattern": "(^|[\\s;&|(])npx\\s",
+      "label": "npx — komutu doğrudan yaz"
+    },
+    {
+      "pattern": "\\bnode(\\.exe)?\\s+(-e|--eval|-p|--print|--input-type)\\b",
+      "flags": "i",
+      "label": "node -e/-p (satır içi kod)"
+    },
+    {
+      "pattern": "\\b(sh|bash|zsh|dash)\\s+-c\\b",
+      "label": "sh -c (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\b(powershell|pwsh)(\\.exe)?\\b[^\\n;&|]*\\s-(c|command|encodedcommand|enc)\\b",
+      "flags": "i",
+      "label": "powershell -Command (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\bcmd(\\.exe)?\\s+/[ck]\\b",
+      "flags": "i",
+      "label": "cmd /c (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "(\\$\\(|`)[^)`]*\\bgit\\s+(add|commit)\\b",
+      "flags": "i",
+      "label": "git add/commit tırnak içi komut ikamesinde — düz yaz"
+    }
+  ]
 }

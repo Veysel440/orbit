@@ -1,0 +1,589 @@
+// node --test .claude/hooks/commit-guard.test.mjs — commit-guard saf fonksiyon testleri.
+// Gerçek config dosyası kullanılır (regex'ler de test edilir); git/dosya I/O sahte.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  CONFIG_URL,
+  checkDangerous,
+  compileConfig,
+  evaluate,
+  gitCommand,
+  isForbiddenPath,
+  lintMessage,
+  parseCommitArgs,
+  scanAddedLines,
+  splitSegments,
+  stripHeredocs,
+  tokenize,
+} from "./commit-guard.mjs";
+
+const cfg = compileConfig(JSON.parse(readFileSync(CONFIG_URL, "utf8")));
+const ROOT = process.platform === "win32" ? "C:\\repo" : "/repo";
+const OK_IDENT = "Veysel Tülü <veysel.tulu20@gmail.com> 1700000000 +0300";
+const OK_DIFF = "+const a = 1;\n+export const b = 'x';\n";
+// Sentetik secret fixture'ları — parçalı, ki bu dosyanın kendisi kapının secret taramasından geçsin.
+const AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"; // AWS dokümantasyon örneği
+const HEX32 = "a1b2c3d4" + "e5f6g7h8i9j0k1l2m3n4o5p6";
+const GH_TOKEN = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";
+const JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ" + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"; // jwt.io örneği
+
+function fakeIo(over = {}) {
+  const canned = {
+    "var GIT_AUTHOR_IDENT": OK_IDENT,
+    "var GIT_COMMITTER_IDENT": OK_IDENT,
+    "diff --cached --name-only -z": "apps/api/src/x.ts\0",
+    "diff --cached -U0 --no-color --no-ext-diff --no-textconv": OK_DIFF,
+    ...(over.git ?? {}),
+  };
+  return {
+    git(args) {
+      const key = args.join(" ");
+      if (key in canned) return canned[key];
+      if (args[0] === "add" && args[1] === "--dry-run") {
+        if (over.dryRun !== undefined) return over.dryRun;
+        return args
+          .slice(2)
+          .filter((a) => !a.startsWith("-"))
+          .map((a) => `add '${a}'`)
+          .join("\n");
+      }
+      return null;
+    },
+    readFile(abs) {
+      return over.files?.[abs] ?? null;
+    },
+  };
+}
+
+const run = (command, over) =>
+  evaluate({ tool_input: { command } }, cfg, fakeIo(over), ROOT);
+const has = (problems, re) => problems.some((p) => re.test(p));
+const assertBlocked = (problems, re, msg) =>
+  assert.ok(
+    has(problems, re),
+    `${msg ?? re} — bulunan: ${JSON.stringify(problems)}`,
+  );
+const assertClean = (problems) => assert.deepEqual(problems, []);
+
+// ---------------------------------------------------------------------------
+// Ayrıştırma
+// ---------------------------------------------------------------------------
+test("splitSegments: ayırıcılar ve tırnak bilinci", () => {
+  const segs = splitSegments('a && b; c | d\ne "x; y" (f) $(g) `h`');
+  assert.deepEqual(
+    segs.map((s) => s.raw.trim()),
+    ["a", "b", "c", "d", 'e "x; y"', "f", "g", "h"],
+  );
+  assert.equal(segs[4].code.trim(), 'e ""'); // tırnak içi boşaltıldı
+});
+
+test("splitSegments: tırnak içi komut ikamesi code'da kalır, 2>&1 bölünmez", () => {
+  const segs = splitSegments('git commit -m "$(git push)" 2>&1');
+  assert.equal(segs.length, 1);
+  assert.match(segs[0].code, /\$\(git push\)/);
+  assert.match(segs[0].raw, /2>&1/);
+});
+
+test("tokenize: tırnaklar çözülür, kaçışlar korunur", () => {
+  assert.deepEqual(
+    tokenize(`git commit -m "feat(x): a \\"b\\"" -m 'c d' e\\ f`),
+    ["git", "commit", "-m", 'feat(x): a "b"', "-m", "c d", "e f"],
+  );
+});
+
+test("stripHeredocs: gövde çıkar, işaretçi kalır", () => {
+  const { text, bodies } = stripHeredocs(
+    "git commit -F - <<'EOF'\nfeat(x): y\n\nbody\nEOF\n",
+  );
+  assert.deepEqual(bodies, ["feat(x): y\n\nbody"]);
+  assert.match(text, /<<'EOF' ␟HD0␟/);
+  assert.doesNotMatch(text, /body/);
+});
+
+test("gitCommand: env ön eki, sarmalayıcı, global seçenek, git.exe, GIT", () => {
+  for (const c of [
+    "GIT_TRACE=1 git commit -m x",
+    "command git commit -m x",
+    "env git commit -m x",
+    "timeout 30 git commit -m x",
+    "git -C . commit -m x",
+    "git -c core.quotepath=off --no-pager commit -m x",
+    "GIT commit -m x",
+    "git.exe commit -m x",
+    "/usr/bin/git commit -m x",
+    "git commit -m x > /dev/null 2>&1",
+  ]) {
+    const g = gitCommand(tokenize(splitSegments(c)[0].raw));
+    assert.equal(g?.sub, "commit", c);
+    assert.deepEqual(g.args, ["-m", "x"], c);
+  }
+  assert.equal(gitCommand(tokenize("pnpm test")), null);
+});
+
+// ---------------------------------------------------------------------------
+// Genel
+// ---------------------------------------------------------------------------
+test("ilgisiz komut geçer", () => {
+  assertClean(run("pnpm test"));
+  assertClean(run("git status --short && git diff --stat"));
+  assertClean(run("git log --oneline | grep push"));
+  assertClean(run("bash .claude/.claude-check.sh"));
+  assertClean(run("node --test .claude/hooks/commit-guard.test.mjs"));
+});
+
+test("mutlu yol: düzgün commit geçer", () => {
+  assertClean(run('git commit -m "feat(authz): permission scheme ekle"'));
+  assertClean(
+    run(
+      'git commit -m "fix(identity): oturumu purge job\'da kapat" -m "Refs: ADR-0005"',
+    ),
+  );
+});
+
+test("git add + git commit aynı çağrıda engellenir", () => {
+  assertBlocked(
+    run('git add a.ts && git commit -m "feat(x): y"'),
+    /iki ayrı çağrı/,
+  );
+  assertBlocked(
+    run('git add a.ts\ngit commit -m "feat(x): y"'),
+    /iki ayrı çağrı/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Tetikleyici atlatma biçimleri
+// ---------------------------------------------------------------------------
+test("çok satırlı / alt kabuk / ön ek biçimleri yakalanır", () => {
+  const bad = /Conventional Commits/;
+  assertBlocked(
+    run('pnpm typecheck\ngit commit -m "Added stuff."'),
+    bad,
+    "newline",
+  );
+  assertBlocked(run('(git commit -m "wip")'), bad, "parantez");
+  assertBlocked(run('echo $(git commit -m "wip")'), bad, "$( )");
+  assertBlocked(run('command git commit -m "wip"'), bad, "command");
+  assertBlocked(run('git -C . commit -m "wip"'), bad, "-C");
+  assertBlocked(run('GIT commit -m "wip"'), bad, "büyük harf");
+  assertBlocked(run('git.exe commit -m "wip"'), bad, ".exe");
+});
+
+test("kimlik override biçimleri engellenir", () => {
+  assertBlocked(
+    run('GIT_AUTHOR_EMAIL=x@ethis.tr git commit -m "feat(x): y"'),
+    /GIT_AUTHOR/,
+  );
+  assertBlocked(
+    run('git -c user.email=x@ethis.tr commit -m "feat(x): y"'),
+    /-c user/,
+  );
+  assertBlocked(
+    run('git commit --author="A <a@ethis.tr>" -m "feat(x): y"'),
+    /--author/,
+  );
+  assertBlocked(run("git config user.email x@ethis.tr"), /git config user/);
+  assertBlocked(run("git config --global user.name x"), /--global/);
+  assertClean(run("git config user.email"));
+  assertClean(run("git config --get user.email"));
+});
+
+test("tırnak içi komut ikamesinde git commit engellenir", () => {
+  assertBlocked(run('echo "$(git commit -m wip)"'), /komut ikamesi/);
+});
+
+// ---------------------------------------------------------------------------
+// commit bayrakları
+// ---------------------------------------------------------------------------
+test("-a / -am / -i / -o / pathspec yasak", () => {
+  assertBlocked(run('git commit -am "feat(x): y"'), /-a\/--all/);
+  assertBlocked(run('git commit -a -m "feat(x): y"'), /-a\/--all/);
+  assertBlocked(run('git commit --all -m "feat(x): y"'), /-a\/--all/);
+  assertBlocked(run('git commit -i a.ts -m "feat(x): y"'), /--include/);
+  assertBlocked(run('git commit -o a.ts -m "feat(x): y"'), /--only/);
+  assertBlocked(run('git commit -m "feat(x): y" -- a.ts'), /Pathspec/);
+  assertBlocked(run('git commit -m "feat(x): y" a.ts'), /Pathspec/);
+  assertBlocked(
+    run('git commit --pathspec-from-file=x -m "feat(x): y"'),
+    /pathspec-from-file/,
+  );
+});
+
+test("-am ile mesaj lint'i de çalışır", () => {
+  const p = run('git commit -am "Added stuff."');
+  assertBlocked(p, /-a\/--all/);
+  assertBlocked(p, /Conventional Commits/);
+});
+
+test("amend / no-verify / -n / -C / --fixup / --squash / -t / --trailer / -p / -e yasak", () => {
+  assertBlocked(run('git commit --amend -m "feat(x): y"'), /--amend/);
+  assertBlocked(run('git commit --no-verify -m "feat(x): y"'), /--no-verify/);
+  assertBlocked(run('git commit -n -m "feat(x): y"'), /--no-verify/);
+  assertBlocked(run('git commit -nm "feat(x): y"'), /--no-verify/);
+  assertBlocked(run("git commit -C HEAD"), /reuse-message/);
+  assertBlocked(run("git commit --reuse-message=HEAD"), /reuse-message/);
+  assertBlocked(run("git commit --fixup HEAD~1"), /--fixup/);
+  assertBlocked(run("git commit --squash HEAD~1"), /--squash/);
+  assertBlocked(run("git commit -t msg.txt"), /--template/);
+  assertBlocked(
+    run('git commit -m "feat(x): y" --trailer "Co-authored-by: C <c@x>"'),
+    /--trailer/,
+  );
+  assertBlocked(run("git commit -p"), /--patch/);
+  assertBlocked(run("git commit -e"), /--edit/);
+});
+
+test("mesaj yoksa engellenir (editör açılır)", () => {
+  assertBlocked(run("git commit"), /Commit mesajı yok/);
+  assertBlocked(run("git commit -s"), /Commit mesajı yok/);
+});
+
+// ---------------------------------------------------------------------------
+// Mesaj biçimleri
+// ---------------------------------------------------------------------------
+test("-m varyantları: bitişik, --message=, çoklu -m", () => {
+  assertClean(run('git commit -m"feat(x): y"'));
+  assertClean(run('git commit --message="feat(x): y"'));
+  assertClean(run('git commit --message "feat(x): y" --message "govde"'));
+  assertBlocked(run('git commit -m"Added."'), /Conventional Commits/);
+});
+
+test("heredoc: -F - ile, herhangi bir delimiter", () => {
+  assertClean(run("git commit -F - <<'EOF'\nfeat(x): y\n\nbody satırı\nEOF"));
+  assertClean(run('git commit -F - <<"MSG"\nfeat(x): y\nMSG\n'));
+  assertBlocked(
+    run("git commit -F - <<'MSG'\nAdded stuff.\nMSG"),
+    /Conventional Commits/,
+  );
+  assertBlocked(run("git commit -F -"), /heredoc yok/);
+});
+
+test("heredoc: -m \"$(cat <<'EOF' … EOF)\" biçimi gövdeyi kullanır", () => {
+  assertClean(
+    run("git commit -m \"$(cat <<'EOF'\nfeat(x): y\n\nbody\nEOF\n)\""),
+  );
+  assertBlocked(
+    run("git commit -m \"$(cat <<'EOF'\nAdded stuff\nEOF\n)\""),
+    /Conventional Commits/,
+  );
+});
+
+test("-F dosya: repo içi okunur, hassas/dış dosya reddedilir, içerik yansıtılmaz", () => {
+  const msgPath = `${ROOT}${process.platform === "win32" ? "\\" : "/"}msg.txt`;
+  assertClean(
+    run("git commit -F msg.txt", { files: { [msgPath]: "feat(x): y\n" } }),
+  );
+  const bad = run("git commit -F msg.txt", {
+    files: { [msgPath]: "DATABASE_URL=postgres://x:y@z/db\n" },
+  });
+  assertBlocked(bad, /Conventional Commits/);
+  assert.ok(
+    !bad.some((p) => p.includes("DATABASE_URL")),
+    "dosya içeriği yansıtılmamalı",
+  );
+  assertBlocked(run("git commit -F .env"), /hassas olmayan/);
+  assertBlocked(run("git commit -F ../outside.txt"), /repo içi/);
+  assertBlocked(run("git commit -F yok.txt"), /okunamadı/);
+});
+
+test("lintMessage kuralları", () => {
+  assertClean(
+    lintMessage("feat(authz): x ekle\n\n- neden\n\nRefs: ADR-0004", cfg),
+  );
+  assertBlocked(lintMessage("feat(authz): " + "x".repeat(60), cfg), /karakter/);
+  assertBlocked(lintMessage("feat(authz): x ekle.", cfg), /noktalama/);
+  assertBlocked(lintMessage("feat(authz): x ekle\ngövde", cfg), /boş satır/);
+  assertBlocked(
+    lintMessage("feat(authz): x ekle\n\n" + "y".repeat(80), cfg),
+    /aşıyor \(satır 3, 80 kr\)/,
+  );
+  assertClean(
+    lintMessage(
+      "feat(authz): x ekle\n\nhttps://example.com/" + "y".repeat(80),
+      cfg,
+    ),
+  );
+  assertBlocked(lintMessage("feat(api)!: x kaldır", cfg), /BREAKING CHANGE/);
+  assertClean(lintMessage("feat(api)!: x kaldır\n\nBREAKING CHANGE: y", cfg));
+  assertBlocked(
+    lintMessage(
+      "feat(x): y\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+      cfg,
+    ),
+    /trailer/,
+  );
+  assertBlocked(lintMessage("sec(x): y", cfg), /Conventional Commits/);
+  assertBlocked(lintMessage("feat(X): y", cfg), /Conventional Commits/);
+});
+
+// ---------------------------------------------------------------------------
+// Kimlik ve stage
+// ---------------------------------------------------------------------------
+test("kimlik: çözümlenemeyen, kurum, bot, izinsiz adres", () => {
+  const cmd = 'git commit -m "feat(x): y"';
+  assertBlocked(
+    run(cmd, { git: { "var GIT_AUTHOR_IDENT": null } }),
+    /çözümlenemedi/,
+  );
+  assertBlocked(
+    run(cmd, { git: { "var GIT_AUTHOR_IDENT": "X <x@ethis.tr> 1 +0000" } }),
+    /Kurum e-postası/,
+  );
+  assertBlocked(
+    run(cmd, { git: { "var GIT_COMMITTER_IDENT": "X <bot@x.test> 1 +0000" } }),
+    /Bot/,
+  );
+  assertBlocked(
+    run(cmd, {
+      git: { "var GIT_AUTHOR_IDENT": "X <someone@gmail.com> 1 +0000" },
+    }),
+    /Beklenmeyen e-posta/,
+  );
+});
+
+test("kimlik: allowedEmails boşsa fail-closed", () => {
+  const empty = compileConfig({
+    ...JSON.parse(readFileSync(CONFIG_URL, "utf8")),
+    allowedEmails: [],
+  });
+  const p = evaluate(
+    { tool_input: { command: 'git commit -m "feat(x): y"' } },
+    empty,
+    fakeIo(),
+    ROOT,
+  );
+  assertBlocked(p, /allowedEmails boş/);
+});
+
+test("stage: boş, hassas dosya, okunamayan liste/diff fail-closed", () => {
+  const cmd = 'git commit -m "feat(x): y"';
+  assertBlocked(
+    run(cmd, { git: { "diff --cached --name-only -z": "" } }),
+    /Stage'de değişiklik yok/,
+  );
+  assertBlocked(
+    run(cmd, { git: { "diff --cached --name-only -z": "apps/api/.env\0" } }),
+    /Hassas dosya stage'de: apps\/api\/\.env/,
+  );
+  assertBlocked(
+    run(cmd, { git: { "diff --cached --name-only -z": null } }),
+    /Stage listesi okunamadı/,
+  );
+  assertBlocked(
+    run(cmd, {
+      git: { "diff --cached -U0 --no-color --no-ext-diff --no-textconv": null },
+    }),
+    /diff'i okunamadı/,
+  );
+});
+
+test("secret taraması: gerçek değerler yakalanır, placeholder ve dev sabitleri geçer, değer maskelenir", () => {
+  const cmd = 'git commit -m "feat(x): y"';
+  const diffKey = "diff --cached -U0 --no-color --no-ext-diff --no-textconv";
+  const bad = (line, re) => {
+    const p = run(cmd, { git: { [diffKey]: `+${line}\n` } });
+    assertBlocked(p, re, line);
+    return p;
+  };
+  const good = (line) =>
+    assertClean(run(cmd, { git: { [diffKey]: `+${line}\n` } }));
+
+  // Fixture'lar parçalı yazılır: bu dosyanın kendisi de kapıdan geçmek zorunda (aşağıdaki "kendi kapısı" testi).
+  const p = bad(AWS_KEY, /AWS access key/);
+  assert.ok(!p.some((x) => x.includes(AWS_KEY)), "değer maskelenmeli");
+  bad("AUTH_SECRET=" + HEX32, /secret değeri/);
+  bad('AUTH_SECRET: "' + HEX32 + '"', /secret değeri/);
+  bad('"OIDC_CLIENT_SECRET": "' + HEX32.slice(0, 24) + '"', /secret değeri/);
+  bad(GH_TOKEN, /GitHub token/);
+  bad("DATABASE_URL=postgres://orbit:p4ss" + "w0rd@postgres.prod.example.com:5432/orbit", /Postgres DSN/);
+  bad("REDIS_URL=redis://:s3cret" + "pass@cache.example.com:6379", /Redis DSN/);
+  bad("const t = '" + JWT + "'", /JWT/);
+  bad("-----BEGIN OPENSSH " + "PRIVATE KEY-----", /özel anahtar/);
+  const multi = bad(AWS_KEY + " " + GH_TOKEN, /AWS access key/);
+  assertBlocked(multi, /GitHub token/, "aynı satırdaki ikinci secret de etiketlenmeli");
+  assert.ok(!multi.some((x) => x.includes(AWS_KEY) || x.includes(GH_TOKEN)), "aynı satırdaki her secret maskelenmeli");
+
+  good("AUTH_SECRET=change-me-change-me-change-me-change-me");
+  good("AUTH_SECRET=change-me-1234567890abcdef");
+  good("OIDC_CLIENT_SECRET=<client-secret-from-idp>");
+  good("AUTH_SECRET=${AUTH_SECRET}");
+  good("AUTH_SECRET=xxxxxxxxxxxxxxxx1234");
+  good("AUTH_SECRET: z.string().min(32),");
+  good("DATABASE_URL=postgres://orbit_app:orbit_app@localhost:5433/orbit_dev");
+  good(
+    "DATABASE_URL=postgres://orbit_app:orbit_app@orbit-postgres:5432/orbit_dev",
+  );
+  good("REDIS_URL=redis://localhost:6379");
+  good("const token = 'orbit_tok_a1b2c3d4e5f6g7h8i9j0';");
+  good("SESSION_TOKEN_BYTES=32");
+});
+
+// ---------------------------------------------------------------------------
+// git add
+// ---------------------------------------------------------------------------
+test("git add: hassas dosya (Windows ters bölü dahil), -f, tırnak", () => {
+  assertBlocked(run("git add .\\.env"), /Hassas dosya.*\.env/);
+  assertBlocked(run("git add apps\\api\\.env"), /Hassas dosya/);
+  assertBlocked(run('git add -f "apps/api/.env"'), /Hassas dosya/);
+  assertBlocked(run("git add id_rsa"), /Hassas dosya/);
+  assertBlocked(run("git add .claude/settings.local.json"), /Hassas dosya/);
+  assertClean(run("git add .env.example"));
+  assertClean(
+    run("git add apps/api/src/x.ts packages/db/migrations/0006_x.sql"),
+  );
+});
+
+test("git add: dizin argümanı dry-run ile çözülür; dry-run hatası fail-closed", () => {
+  assertBlocked(
+    run("git add apps", {
+      dryRun: "add 'apps/api/src/x.ts'\nadd 'apps/api/x.pem'\n",
+    }),
+    /x\.pem/,
+  );
+  assertClean(run("git add apps", { dryRun: "add 'apps/api/src/x.ts'\n" }));
+  assertBlocked(run("git add yok.ts", { dryRun: null }), /dry-run/);
+});
+
+test("git add: etkileşimli bayraklar engellenir", () => {
+  assertBlocked(run("git add -p a.ts"), /etkileşimli/);
+  assertBlocked(run("git add --interactive"), /etkileşimli/);
+  assertClean(run("git add -A", { dryRun: "add 'a.ts'\n" }));
+});
+
+test("isForbiddenPath liste kapsamı", () => {
+  for (const p of [
+    ".env",
+    ".env.local",
+    "apps/api/.env.production",
+    "x.pem",
+    "k.key",
+    "a.p12",
+    "id_ed25519",
+    "id_ed25519.pub",
+    "foo.secret",
+    ".npmrc",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    "credentials.json",
+    "service-account-prod.json",
+    "a.tfstate",
+    "db.sqlite",
+  ])
+    assert.ok(isForbiddenPath(p, cfg), p);
+  for (const p of [
+    ".env.example",
+    ".env.sample",
+    "env.ts",
+    "keys.ts",
+    "package.json",
+    "README.md",
+  ])
+    assert.ok(!isForbiddenPath(p, cfg), p);
+});
+
+// ---------------------------------------------------------------------------
+// DANGEROUS katı
+// ---------------------------------------------------------------------------
+test("tehlikeli / dolaylı komutlar engellenir", () => {
+  const blocked = [
+    ["git push", /git push/],
+    ["git push origin main", /git push/],
+    ["git -C . push origin main", /git push/],
+    ["pnpm exec git push --force origin main", /pnpm exec/],
+    ["pnpm dlx shx rm -rf packages", /pnpm exec\/dlx|rm -r/],
+    ["npx some-tool", /npx/],
+    ["node -e \"require('child_process').execSync('git push')\"", /node -e/],
+    ["node --input-type=module -e 'x'", /node -e/],
+    ["bash -c 'git push'", /sh -c/],
+    ['powershell -Command "git push"', /powershell/],
+    ["cmd /c git push", /cmd \/c/],
+    ["git reset --hard", /reset --hard/],
+    ["git reset HEAD --hard", /reset --hard/],
+    ["git reset --hard HEAD~1", /reset --hard/],
+    ["git rebase -i HEAD~3", /rebase/],
+    ["git restore a.ts", /restore/],
+    ["git checkout -- a.ts", /checkout/],
+    ["git checkout .", /checkout/],
+    ["git stash drop", /stash/],
+    ["git branch -D x", /branch -D/],
+    ["git clean -fd", /clean/],
+    ["pnpm db:reset", /db:reset/],
+    ["pnpm --filter @orbit/db db:reset", /db:reset/],
+    ["pnpm run db:reset", /db:reset/],
+    ["ORBIT_CONFIRM_RESET=yes pnpm db:reset", /ORBIT_CONFIRM_RESET|db:reset/],
+    ["tsx packages/db/src/cli/reset.ts", /reset CLI/],
+    ["docker compose -f infra/docker-compose.yml down -v", /down -v/],
+    ["docker compose down --volumes", /down -v/],
+    [
+      "docker compose -f infra/docker-compose.yml down --remove-orphans -v",
+      /down -v/,
+    ],
+    ["docker volume rm orbit_pg", /volume rm/],
+    ["docker volume prune -f", /volume rm/],
+    ["docker system prune -a", /system prune/],
+    ["rm -rf packages", /rm -r/],
+    ["rm -r x", /rm -r/],
+    ["cd x && rm -Rf y", /rm -r/],
+    ["Remove-Item -Recurse -Force x", /Remove-Item/],
+    ['echo "$(git push)"', /git push/],
+  ];
+  for (const [c, re] of blocked) assertBlocked(run(c), re, c);
+});
+
+test("izinli komşular geçer", () => {
+  for (const c of [
+    "pnpm --filter @orbit/authz exec vitest run --coverage",
+    "pnpm exec prettier --check .",
+    "pnpm exec tsc --noEmit",
+    "git reset HEAD -- a.ts",
+    "git restore --staged a.ts",
+    "git checkout -b feature/x",
+    "git checkout main",
+    "git branch -d merged",
+    "docker compose -f infra/docker-compose.yml down",
+    "docker compose -f infra/docker-compose.yml up -d",
+    "docker compose -f infra/docker-compose.yml ps",
+    "rm a.tmp",
+    'git commit -m "feat(ci): push hook ekle"',
+    "git log --oneline -5",
+    "git stash list",
+    "node --check .claude/hooks/commit-guard.mjs",
+    "pnpm test:int -- --sequence.shuffle",
+  ])
+    assertClean(run(c));
+});
+
+test("checkDangerous tırnak içi düz metni yok sayar", () => {
+  assert.deepEqual(
+    checkDangerous(
+      splitSegments('git commit -m "git push yapma"')
+        .map((s) => s.code)
+        .join("\n"),
+      cfg,
+    ),
+    [],
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Bileşenler
+// ---------------------------------------------------------------------------
+test("parseCommitArgs: -S/-u bitişik değer yanlış pozitif üretmez", () => {
+  const r = parseCommitArgs(["-Sabc", "-uno", "-m", "feat(x): y"]);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.msgParts, ["feat(x): y"]);
+});
+
+test("scanAddedLines: satır başına tek bulgu", () => {
+  const p = scanAddedLines(["+" + AWS_KEY + " " + GH_TOKEN], cfg);
+  assert.equal(p.length, 1);
+});
+
+test("kendi kapısı: bu test dosyası ve config, stage'lendiğinde secret taramasından geçer", () => {
+  for (const url of [new URL("./commit-guard.test.mjs", import.meta.url), CONFIG_URL, new URL("./commit-guard.mjs", import.meta.url)]) {
+    const lines = readFileSync(url, "utf8").split(/\r?\n/).map((l) => "+" + l);
+    assert.deepEqual(scanAddedLines(lines, cfg), [], String(url));
+  }
+});

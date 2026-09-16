@@ -1,6 +1,6 @@
 # ADR-0006: Rate limiting — GCRA (Redis Lua, tek anahtar/tek RTT), grup politikası, fail-open/fail-closed
 
-- **Durum:** Taslak (M7-P4 Adım 0, 2026-09-16; onay bekliyor) — katalog maddesi **A6** (`.claude/skills/algorithm/references/catalog.md`)
+- **Durum:** Uygulandı (2026-09-16, M7-P4 Adım 1; kabul: Adım 0 onayı) — katalog maddesi **A6** (`.claude/skills/algorithm/references/catalog.md`); uygulama notları ve ölçüm sonda
 - **Kapsam:** `packages/core/src/algo/gcra.ts` (saf çekirdek), `packages/core` `RateLimitedError` (429), `packages/contracts` (`RateLimitGroup`), `apps/api` (`src/rate-limit/*` adaptörler, `plugins/rate-limit.ts`, config), identity/authz route `config.rateLimit` etiketleri
 - **İlgili:** [ADR-0002](./0002-multi-tenancy-rls.md) ("noisy neighbour: MVP'de tenant bazlı rate limit"), [ADR-0004](./0004-authz-model.md) (Redis fail-safe ilkesi, L2 cache istemcisi), [ADR-0005](./0005-authentication.md) (kimlik uçları, `TRUST_PROXY`), [docs/plan.md](../plan.md) M7 güvenlik kontrol listesi, [M7-P4 planı](../modules/M7-P4.plan.md)
 
@@ -30,7 +30,7 @@ Gereksinimler (M7 güvenlik kontrol listesi + katalog A6):
 
 ```
 Policy   { rate: n istek / period ms, burst: b ≥ 1 }
-T        = period / rate                     -- emisyon aralığı (ms)
+T        = ceil(period / rate)               -- emisyon aralığı, TAM SAYI ms (bkz. uygulama notu: kesirli T hatası)
 τ        = (b − 1) · T                       -- tolerans: boş kovadan art arda tam b istek geçer
 decide(tat, now, policy) →
   allowed      = now ≥ tat − τ               -- tat: theoretical arrival time (anahtarın tek durumu, ms)
@@ -41,7 +41,8 @@ decide(tat, now, policy) →
 ```
 
 Token bucket'la (kapasite b, dolum 1/T) matematiksel olarak aynı davranış, ama **tek sayı** (TAT)
-saklanır; iki alan + dolum saati yok. Tamsayı ms aritmetiği; `Result` değil düz değer (hata yolu yok).
+saklanır; iki alan + dolum saati yok. **Tam sayı ms aritmetiği** (T yukarı yuvarlanır; `period`'u bölmeyen
+hızlarda etkin hız en çok bir ms/T oranında düşük, ör. 9/dk → 8,9996/dk); `Result` değil düz değer (hata yolu yok).
 
 ### 2. Adaptör: Redis Lua, tek çağrı, aktör + tenant anahtarı birlikte
 
@@ -134,3 +135,20 @@ tüm public uçlara genişletilir). `TRUST_PROXY=false` iken proxy arkasında t�
 - **Redis kapalı (integration):** `GET /groups` 200 + WARN (fallback), `POST /auth/dev/login` 429 `LIMITER_UNAVAILABLE`.
 - **Ölçüm (db-specialist raporu, eşik yok):** karar p50/p95/p99 (yerel Redis RTT ~0.3 ms beklenir), Lua CPU
   (`SCRIPT` süresi), 10k istekte plugin ek gecikmesi → bu ADR'nin "Uygulama notları" bölümüne.
+
+## Uygulama notları (M7-P4 Adım 1, 2026-09-16)
+
+| Konu | Uygulama |
+|---|---|
+| Çekirdek | `packages/core/src/algo/gcra.ts` — `gcraPolicy` (doğrular, `RangeError`), `emissionIntervalMs` (**`ceil`, tam sayı ms, ≥ 1**), `toleranceMs`, `decide(tat, nowMs, policy) → { allowed, newTat, retryAfterMs, remaining, resetMs }`; barrel: `gcraDecide`, `gcraEmissionIntervalMs`, `gcraToleranceMs` |
+| **Kesirli T hatası (test-architect buldu)** | İlk sürüm `T = period / rate` kesirli bırakıyordu: `newTat` T'lerin art arda toplamı, `τ` tek çarpım → kayan nokta farkı `now < tat − τ`'yu ε kadar doğru yapıyor, boş kovadan **burst − 1** istek geçiyordu (rate 1..200 × 9 burst taramasında TS'de 24 450/90 000, Lua'da 359/800 kombinasyon; 60000'i bölmeyen her hız). Düzeltme: T yukarı yuvarlanır, tüm aritmetik tam sayı ms; TS ↔ Lua diferansiyel testi kesirli hızla (9/dk) da koşar |
+| Hata | `RateLimitedError` (`@orbit/core`, `RATE_LIMITED`, 429); `details` şekli `@orbit/contracts` `RateLimitedDetails { group, scope, retryAfterMs, reason? }`; error-mapper değişmedi |
+| Sözleşme | `@orbit/contracts` `http.ts`: `RATE_LIMIT_GROUPS`, `RateLimitRouteConfig` (`config.rateLimit`), `RATE_LIMIT_SCOPES`; FastifyContextConfig augmentation'ı tüketen her pakette (plugin, identity `auth-state.ts`, authz `routes.ts`) |
+| Adaptörler | `apps/api/src/rate-limit/`: `policy.ts` (`RATE_LIMIT_WINDOW_MS`, `parseGroupLimit → Result`, `scalePolicy`, `compilePolicy` — boot'ta bir kez), `limiter.ts` (port: all-or-nothing, `index` = reddeden / en sıkı), `memory-rate-limiter.ts` (Map, `maxEntries` 50k, süresi geçen TAT temizliği), `redis-rate-limiter.ts` (`GCRA_LUA`; `EVALSHA` → `NOSCRIPT` → `EVAL`, değişken anahtar sayısı için `defineCommand` yerine elle; TAT `%.0f` ile tam sayı saklanır), `wiring.ts` (composition root) |
+| Plugin | `apps/api/src/plugins/rate-limit.ts`: `onRequest`, `authenticate`'ten sonra; `resolveGroup` (etiket `false` → `null`); `targetsFor` (kimlikli: aktör `userId` + tenant `_all`; kimliksiz: `ip`, IP bilinmiyorsa ortak `unknown` kovası — fail-closed); `FAIL_CLOSED_GROUPS = {auth}`; yedek politika ×0.5 (`FALLBACK_FACTOR`); WARN 30 sn seyreltme **Clock ile**; `Retry-After` + 429 tek `reject()` |
+| Config | `RATE_LIMIT_ENABLED` (prod'da `false` → boot hatası), `RATE_LIMIT_{AUTH,READ,WRITE,ADMIN,TENANT}=<dk>:<burst>`; varsayılanlar `DEFAULT_RATE_LIMIT_POLICY`'den tek kaynak |
+| Etiketler | identity: `LIMIT_AUTH` (`POST /me/api-tokens`, `POST /service-accounts/:id/api-tokens`), `LIMIT_ADMIN` (tenant-admin yazma uçları); authz: `LIMIT_ADMIN` (rol/scheme/grant/atama/aktör yazma uçları); `/health` `rateLimit: false` |
+| Test | core `test/unit/algo/gcra.test.ts` 34 (fast-check 6 property) · api unit `rate-limit.test.ts` 89 (plugin HTTP: gruplar, anahtar şeması, başlıklar, 429, tenant kapsamı, FixedClock dolum, `TRUST_PROXY` false/true, fallback/fail-closed, 55 route etiketi), `rate-limit-policy.test.ts`, `memory-rate-limiter.test.ts`, `rate-limit-wiring.test.ts`, `config.test.ts` (+4) · api integration `rate-limit-redis.test.ts` 11 (100 paralel = tam burst, all-or-nothing, TS ↔ Lua diferansiyel ×2 politika, PX, NOSCRIPT, ölü port) |
+| **Ölçüm** (Windows dev, Docker Redis, 2000 sıralı `check`; **eşik yok**) | Lua 1 anahtar: p50 **0,35 ms** · p95 0,92 · p99 **1,27** · max 2,75 · Lua 2 anahtar (aktör+tenant): p50 **0,31 ms** · p95 0,89 · p99 **1,18** · max 1,81 — iki anahtar tek RTT'de ek maliyet ölçüm gürültüsü içinde |
+| Sapmalar (plan §9) | (1) `defineCommand` yerine elle `evalsha/eval`; (2) `config.rateLimit` `read`/`write` etiketlerini de kabul eder (tip `RateLimitGroup | false`); (3) kesirli T → tam sayı yuvarlama (yukarıda); (4) yedek çarpanı seçenek değil sabit (`FALLBACK_FACTOR = 0.5`) |
+| Açık / v2 | 401 floodu limitsiz (§5); tenant başına politika override (M10+); IP ön-limiti tüm public uçlara |

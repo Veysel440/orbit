@@ -7,8 +7,29 @@ komutu ile üretilir (Faz 1'de eklenir) ve contract test'te snapshot olarak kar�
 
 Tüm hatalar `{ "error": { "code", "message", "details?", "requestId" } }` biçimindedir
 (`apps/api/src/plugins/error-mapper.ts`); `code` → HTTP: `UNAUTHORIZED` 401 · `FORBIDDEN` 403 ·
-`NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `INTERNAL` 500.
-Her yanıt `x-request-id` (uuidv7) taşır.
+`NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `RATE_LIMITED` 429 ·
+`INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
+
+## Rate limit (M7-P4, [ADR-0006](../adr/0006-rate-limiting-gcra.md))
+
+GCRA (burst + sürdürülebilir hız; Redis'te paylaşılan durum). Her sınırlı yanıt şu başlıkları taşır:
+`RateLimit-Limit` (dakika başına), `RateLimit-Remaining` (şu an art arda geçebilecek istek),
+`RateLimit-Reset` (kovanın tamamen boşalmasına kalan sn), `RateLimit-Policy` (`<dk>;w=60;burst=<b>`).
+Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group, scope, retryAfterMs }`.
+
+| Grup | Varsayılan (env `RATE_LIMIT_<GRUP>=<dk>:<burst>`) | Anahtar (`scope`) | Uçlar |
+|---|---|---|---|
+| `auth` | 5/dk, burst 5 | `ip` (public) · `actor` (token üretimi) | `/auth/oidc/*`, `/auth/dev/login`; `POST /me/api-tokens`, `POST /service-accounts/:id/api-tokens` |
+| `read` | 600/dk, burst 100 | `actor` | tüm `GET`/`HEAD` |
+| `write` | 120/dk, burst 30 | `actor` | diğer mutasyonlar (`PATCH /me`, `POST /auth/logout`, `DELETE /me/sessions*`, …) |
+| `admin` | 60/dk, burst 20 | `actor` | tenant-admin / `project.admin` yazma uçları (üye/grup/servis hesabı/rol/scheme/grant/atama) |
+| tenant toplamı | 3000/dk, burst 500 (`RATE_LIMIT_TENANT`) | `tenant` | kimlikli her istek (ikinci anahtar) |
+
+`actor` anahtarı **kullanıcı**dır (oturum ve API token'lar aynı kovayı paylaşır; token basarak limit
+çoğaltılamaz). `/health` limitsiz; CORS preflight limitsiz. **Redis erişilemezse:** `auth` grubu 429
+(`details.reason = LIMITER_UNAVAILABLE`, `Retry-After: 5`), diğer gruplar instance-yerel yedek limiter
+(politika ×0.5) ile çalışmaya devam eder. Kimlik bilgisi geçersiz istekler (401) rate limit'e ulaşmadan
+reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket).
 
 ## Kimlik doğrulama (M7, [ADR-0005](../adr/0005-authentication.md))
 

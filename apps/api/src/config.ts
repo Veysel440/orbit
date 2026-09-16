@@ -1,6 +1,12 @@
-import { loadDotEnv } from '@orbit/core';
+import { isOk, loadDotEnv } from '@orbit/core';
 import { APP_DATABASE_URL_MESSAGE, isAppDatabaseUrl } from '@orbit/db';
 import { z } from 'zod';
+
+import {
+  DEFAULT_RATE_LIMIT_POLICY,
+  parseGroupLimit,
+  type GroupLimit,
+} from './rate-limit/policy.js';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
@@ -9,6 +15,18 @@ const bool = (defaultValue: 'true' | 'false') =>
     .enum(['true', 'false'])
     .default(defaultValue)
     .transform((v) => v === 'true');
+
+/** Rate limit grubu: `<dk başına>:<burst>` (ADR-0006 §3); varsayılan `DEFAULT_RATE_LIMIT_POLICY`'den (tek kaynak). */
+const limitSpec = (fallback: GroupLimit) =>
+  z
+    .string()
+    .default(`${fallback.perMinute}:${fallback.burst}`)
+    .transform((value, ctx): GroupLimit => {
+      const parsed = parseGroupLimit(value);
+      if (isOk(parsed)) return parsed.value;
+      ctx.addIssue({ code: 'custom', message: parsed.error });
+      return z.NEVER;
+    });
 
 /**
  * API ortam şeması. Bilinçli olarak migrator DSN alanı (`*_MIGRATOR`) YOKTUR ve olmayacaktır:
@@ -30,6 +48,17 @@ export const apiEnvObject = z.object({
   REDIS_URL: z.url(),
   /** authz cache istemcisi komut zaman aşımı (fail-fast); ağdaki Redis'te ~100 ms önerilir. */
   REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().min(10).max(5000).default(50),
+
+  // --- rate limit (M7-P4, ADR-0006) — GCRA; Redis paylaşılan durum, kesintide instance-yerel yedek ---
+  /** `false` yalnızca prod dışı (refine). */
+  RATE_LIMIT_ENABLED: bool('true'),
+  /** Kimlik uçları (`/auth/*` IP bazlı, token üretimi aktör bazlı); Redis kesintisinde fail-closed. */
+  RATE_LIMIT_AUTH: limitSpec(DEFAULT_RATE_LIMIT_POLICY.auth),
+  RATE_LIMIT_READ: limitSpec(DEFAULT_RATE_LIMIT_POLICY.read),
+  RATE_LIMIT_WRITE: limitSpec(DEFAULT_RATE_LIMIT_POLICY.write),
+  RATE_LIMIT_ADMIN: limitSpec(DEFAULT_RATE_LIMIT_POLICY.admin),
+  /** Tenant toplamı (kimlikli her istekte ikinci anahtar). */
+  RATE_LIMIT_TENANT: limitSpec(DEFAULT_RATE_LIMIT_POLICY.tenant),
 
   // --- kimlik ---
   /** Flow çerezi JWE anahtarı (HKDF) — en az 32 karakter. */
@@ -79,6 +108,13 @@ export const apiEnvSchema = apiEnvObject
         code: 'custom',
         path: ['SESSION_IDLE_DAYS'],
         message: 'SESSION_IDLE_DAYS, SESSION_TTL_DAYS değerini aşamaz',
+      });
+    }
+    if (!env.RATE_LIMIT_ENABLED && env.NODE_ENV === 'production') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RATE_LIMIT_ENABLED'],
+        message: 'RATE_LIMIT_ENABLED production ortamında kapatılamaz',
       });
     }
   })

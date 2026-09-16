@@ -1,5 +1,5 @@
 import { UnauthorizedError } from '@orbit/core';
-import type { RequestContext } from '@orbit/contracts';
+import type { RateLimitRouteConfig, RequestContext } from '@orbit/contracts';
 import type { FastifyRequest } from 'fastify';
 
 import type { AuthState } from '../application/auth/types.js';
@@ -19,6 +19,8 @@ declare module 'fastify' {
   }
   interface FastifyContextConfig {
     auth?: RouteAuth;
+    /** Rate limit grubu etiketi (ADR-0006 §3; apps/api plugin'i okur). */
+    rateLimit?: RateLimitRouteConfig;
   }
 }
 

@@ -3,6 +3,15 @@
 export { parseOrThrow, zodIssues } from './validation.js';
 
 export {
+  RATE_LIMIT_GROUPS,
+  RATE_LIMIT_SCOPES,
+  type RateLimitGroup,
+  type RateLimitRouteConfig,
+  type RateLimitScope,
+  type RateLimitedDetails,
+} from './http.js';
+
+export {
   ACTOR_KINDS,
   ActorSchema,
   MEMBERSHIP_STATUSES,

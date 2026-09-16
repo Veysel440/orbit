@@ -26,6 +26,25 @@ import {
 import type { FastifyInstance } from 'fastify';
 
 import { buildApp } from '../../src/app.js';
+import type { RateLimiter } from '../../src/rate-limit/limiter.js';
+import { createMemoryRateLimiter } from '../../src/rate-limit/memory-rate-limiter.js';
+import { DEFAULT_RATE_LIMIT_POLICY, type RateLimitPolicy } from '../../src/rate-limit/policy.js';
+
+export interface FixtureRateLimit {
+  /** Verilmeyen gruplar varsayılan politikadan. */
+  policy?: Partial<RateLimitPolicy>;
+  /** Varsayılan: in-memory limiter (FixedClock ile deterministik). */
+  limiter?: RateLimiter;
+  fallback?: RateLimiter;
+  enabled?: boolean;
+  keyPrefix?: string;
+}
+
+/** `captureLogs` ile toplanan pino satırı (yalnızca `warn` ve üstü). */
+export interface CapturedLog {
+  level: number;
+  msg: string;
+}
 
 export interface Fixture {
   app: FastifyInstance;
@@ -35,6 +54,8 @@ export interface Fixture {
   db: ReturnType<typeof createInMemoryDb>;
   clock: FixedClock;
   tenantId: string;
+  /** `captureLogs: true` verilmediyse boş kalır. */
+  logs: CapturedLog[];
   addUser(input: {
     email: string;
     status?: 'invited' | 'active' | 'suspended';
@@ -45,9 +66,18 @@ export interface Fixture {
   provision(): Promise<ProvisionResult>;
 }
 
-export async function createFixture(
-  options: { devLogin?: boolean; secure?: boolean; hideAsNotFound?: boolean } = {},
-): Promise<Fixture> {
+export interface FixtureOptions {
+  devLogin?: boolean;
+  secure?: boolean;
+  hideAsNotFound?: boolean;
+  /** Verilmezse rate-limit plugin'i kaydedilmez (mevcut testler etkilenmez). */
+  rateLimit?: FixtureRateLimit;
+  trustProxy?: boolean | string[];
+  /** `warn`+ log satırlarını `fixture.logs`'a toplar (varsayılan: logger kapalı). */
+  captureLogs?: boolean;
+}
+
+export async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const store = createInMemoryStore();
   const clock = new FixedClock('2026-09-15T09:00:00.000Z');
   const db = createInMemoryDb();
@@ -91,10 +121,37 @@ export async function createFixture(
     outbox: createInMemoryOutbox().port,
     options: { hideAsNotFound: options.hideAsNotFound ?? true },
   });
+  const rateLimit = options.rateLimit
+    ? {
+        policy: { ...DEFAULT_RATE_LIMIT_POLICY, ...options.rateLimit.policy },
+        limiter: options.rateLimit.limiter ?? createMemoryRateLimiter(),
+        ...(options.rateLimit.fallback ? { fallback: options.rateLimit.fallback } : {}),
+        ...(options.rateLimit.enabled !== undefined ? { enabled: options.rateLimit.enabled } : {}),
+        ...(options.rateLimit.keyPrefix ? { keyPrefix: options.rateLimit.keyPrefix } : {}),
+      }
+    : undefined;
+  const logs: CapturedLog[] = [];
   const app = await buildApp({
-    logger: false,
+    logger: options.captureLogs
+      ? {
+          level: 'warn',
+          stream: {
+            write: (line: string) => {
+              const parsed = JSON.parse(line) as { level: number; msg?: string };
+              logs.push({ level: parsed.level, msg: parsed.msg ?? '' });
+            },
+          },
+        }
+      : false,
     clock,
-    deps: { db, identity, authz, cookies: { secure: options.secure ?? false } },
+    deps: {
+      db,
+      identity,
+      authz,
+      cookies: { secure: options.secure ?? false },
+      ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
+      ...(rateLimit ? { rateLimit } : {}),
+    },
   });
   await app.ready();
   return {
@@ -105,6 +162,7 @@ export async function createFixture(
     db,
     clock,
     tenantId,
+    logs,
     addUser({ email, status = 'active', isTenantAdmin = false }) {
       const id = uuidv7();
       store.users.set(id, {

@@ -5,6 +5,7 @@ import { buildApp } from './app.js';
 import { createApiRedis, wireAuthz } from './authz.js';
 import { loadConfig } from './config.js';
 import { wireIdentity } from './identity.js';
+import { wireRateLimit } from './rate-limit/wiring.js';
 
 const config = loadConfig();
 
@@ -36,13 +37,19 @@ redis.on('error', (error) => {
 redis.connect().catch(() => undefined);
 const authz = wireAuthz({ config, log, identity, redis });
 
+// rate limit (ADR-0006): authz ile aynı fail-fast Redis istemcisi; kesintide in-memory yedek / auth 429
+const rateLimit = wireRateLimit(config, redis);
+
 const app = await buildApp({
   loggerInstance: log,
-  deps: { db, identity, authz, cookies, trustProxy: config.TRUST_PROXY },
+  deps: { db, identity, authz, cookies, trustProxy: config.TRUST_PROXY, rateLimit },
 });
 
 if (config.AUTH_DEV_LOGIN) {
   app.log.warn('AUTH_DEV_LOGIN açık: POST /auth/dev/login kayıtlı (yalnızca yerel geliştirme)');
+}
+if (!config.RATE_LIMIT_ENABLED) {
+  app.log.warn('RATE_LIMIT_ENABLED=false: rate limit kapalı (yalnızca yerel geliştirme)');
 }
 
 const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

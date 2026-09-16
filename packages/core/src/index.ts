@@ -6,6 +6,7 @@ export {
   ForbiddenError,
   InternalError,
   NotFoundError,
+  RateLimitedError,
   UnauthorizedError,
   ValidationError,
   isAppError,
@@ -39,6 +40,16 @@ export { isUuid, isUuidV7, uuidv7, uuidv7Timestamp } from './ids.js';
 export { FixedClock, systemClock, toIsoUtc, type Clock } from './clock.js';
 
 export { loadDotEnv, type LoadDotEnvOptions } from './env.js';
+
+// --- algoritma çekirdekleri (katalog: .claude/skills/algorithm/references/catalog.md) ---
+export {
+  decide as gcraDecide,
+  emissionIntervalMs as gcraEmissionIntervalMs,
+  gcraPolicy,
+  toleranceMs as gcraToleranceMs,
+  type GcraDecision,
+  type GcraPolicy,
+} from './algo/gcra.js';
 
 export { silentLogger, type Logger } from './logger.js';
 

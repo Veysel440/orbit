@@ -7,7 +7,13 @@
  */
 
 export type ErrorCode =
-  'NOT_FOUND' | 'FORBIDDEN' | 'UNAUTHORIZED' | 'VALIDATION' | 'CONFLICT' | 'INTERNAL';
+  | 'NOT_FOUND'
+  | 'FORBIDDEN'
+  | 'UNAUTHORIZED'
+  | 'VALIDATION'
+  | 'CONFLICT'
+  | 'RATE_LIMITED'
+  | 'INTERNAL';
 
 export interface AppErrorOptions {
   /** Orijinal hata (Error.cause). */
@@ -99,6 +105,19 @@ export class ConflictError extends AppError {
   readonly httpStatus = 409;
 
   constructor(message = 'Conflict', options?: AppErrorOptions) {
+    super(message, options);
+  }
+}
+
+/**
+ * Rate limit aşıldı (ADR-0006). `details: { group, scope, retryAfterMs }`; HTTP katmanı `Retry-After`
+ * ve `RateLimit-*` başlıklarını ayrıca yazar (error-mapper yalnızca gövdeyi üretir).
+ */
+export class RateLimitedError extends AppError {
+  readonly code = 'RATE_LIMITED' as const;
+  readonly httpStatus = 429;
+
+  constructor(message = 'Too many requests', options?: AppErrorOptions) {
     super(message, options);
   }
 }

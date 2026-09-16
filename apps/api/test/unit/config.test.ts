@@ -28,6 +28,12 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: REDIS,
       REDIS_COMMAND_TIMEOUT_MS: 50,
+      RATE_LIMIT_ENABLED: true,
+      RATE_LIMIT_AUTH: { perMinute: 5, burst: 5 },
+      RATE_LIMIT_READ: { perMinute: 600, burst: 100 },
+      RATE_LIMIT_WRITE: { perMinute: 120, burst: 30 },
+      RATE_LIMIT_ADMIN: { perMinute: 60, burst: 20 },
+      RATE_LIMIT_TENANT: { perMinute: 3000, burst: 500 },
       AUTH_SECRET: SECRET,
       AUTH_COOKIE_SECURE: false,
       AUTH_DEV_LOGIN: true,
@@ -94,6 +100,53 @@ describe('loadConfig', () => {
     expect(oidc.AUTH_COOKIE_SECURE).toBe(true); // prod varsayılanı
     expect(() => loadConfig({ ...MINIMAL, NODE_ENV: 'production' })).toThrow(/AUTH_DEV_LOGIN/);
     expect(loadConfig({ ...MINIMAL, AUTH_COOKIE_SECURE: 'true' }).AUTH_COOKIE_SECURE).toBe(true);
+  });
+});
+
+describe('rate limit configuration (ADR-0006 §3)', () => {
+  it('parses RATE_LIMIT_<GROUP>="<per-minute>:<burst>" into { perMinute, burst }', () => {
+    const config = loadConfig({ ...MINIMAL, RATE_LIMIT_READ: '10:2', RATE_LIMIT_TENANT: ' 90:9 ' });
+
+    expect(config.RATE_LIMIT_READ).toEqual({ perMinute: 10, burst: 2 });
+    expect(config.RATE_LIMIT_TENANT).toEqual({ perMinute: 90, burst: 9 });
+    expect(config.RATE_LIMIT_AUTH).toEqual({ perMinute: 5, burst: 5 }); // dokunulmayan grup varsayılanda
+  });
+
+  it.each([
+    ['missing burst', '600'],
+    ['zero per-minute', '0:100'],
+    ['zero burst', '600:0'],
+    ['non-numeric', 'a:b'],
+    ['three parts', '600:100:1'],
+  ])('rejects a malformed spec (%s) naming the variable', (_, spec) => {
+    expect(() => loadConfig({ ...MINIMAL, RATE_LIMIT_WRITE: spec })).toThrow(/RATE_LIMIT_WRITE/);
+    expect(() => loadConfig({ ...MINIMAL, RATE_LIMIT_ADMIN: spec })).toThrow(/RATE_LIMIT_ADMIN/);
+  });
+
+  it('RATE_LIMIT_ENABLED=false is allowed outside production and reflected as a boolean', () => {
+    expect(loadConfig({ ...MINIMAL, RATE_LIMIT_ENABLED: 'false' }).RATE_LIMIT_ENABLED).toBe(false);
+    expect(
+      loadConfig({ ...MINIMAL, NODE_ENV: 'test', RATE_LIMIT_ENABLED: 'false' }).RATE_LIMIT_ENABLED,
+    ).toBe(false);
+  });
+
+  it('RATE_LIMIT_ENABLED=false in production is a boot error; a non-boolean value is rejected', () => {
+    const production = {
+      DATABASE_URL: APP_URL,
+      REDIS_URL: REDIS,
+      AUTH_SECRET: SECRET,
+      OIDC_ISSUER: 'https://accounts.google.com',
+      OIDC_CLIENT_ID: 'cid',
+      OIDC_CLIENT_SECRET: 'csecret',
+      NODE_ENV: 'production',
+    };
+    expect(loadConfig(production).RATE_LIMIT_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...production, RATE_LIMIT_ENABLED: 'false' })).toThrow(
+      /RATE_LIMIT_ENABLED/,
+    );
+    expect(() => loadConfig({ ...MINIMAL, RATE_LIMIT_ENABLED: 'maybe' })).toThrow(
+      /RATE_LIMIT_ENABLED/,
+    );
   });
 });
 

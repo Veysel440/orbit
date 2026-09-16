@@ -50,6 +50,12 @@ const AccountTokenParams = z.object({ userId: z.uuid(), id: z.uuid() }).strict()
 
 const PUBLIC = { config: { auth: 'public' as const } };
 const AUTHENTICATED = { config: { auth: 'authenticated' as const } };
+/**
+ * Rate limit grubu etiketleri (ADR-0006 §3) — yetki DEĞİL, yalnızca hız kovası; yetki denetimi application'da.
+ * Tenant-admin yazma uçları `admin`, token üretimi `auth` (Redis kesintisinde fail-closed).
+ */
+const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };
+const LIMIT_AUTH = { config: { rateLimit: 'auth' as const } };
 
 /** `authenticated` seviyesi için bağlam: askıdaki üye de (`/me`, logout, oturumlar). */
 function lenientCtx(
@@ -231,7 +237,7 @@ export async function registerIdentityRoutes(
       withCtx(request, (ctx) => identity.apiTokens.list(ctx, ctx.actor.userId)),
     );
 
-    scope.post('/me/api-tokens', async (request, reply) => {
+    scope.post('/me/api-tokens', LIMIT_AUTH, async (request, reply) => {
       const body = parseOrThrow(CreateApiTokenInput, request.body);
       const created = await withCtx(request, (ctx) =>
         identity.apiTokens.create(ctx, ctx.actor.userId, body),
@@ -249,7 +255,7 @@ export async function registerIdentityRoutes(
 
     scope.get('/tenant', async (request) => withCtx(request, (ctx) => identity.tenants.get(ctx)));
 
-    scope.patch('/tenant', async (request) => {
+    scope.patch('/tenant', LIMIT_ADMIN, async (request) => {
       const body = parseOrThrow(UpdateTenantInput, request.body);
       return withCtx(request, (ctx) => identity.tenants.update(ctx, body));
     });
@@ -261,7 +267,7 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.members.list(ctx, query));
     });
 
-    scope.post('/members/invite', async (request, reply) => {
+    scope.post('/members/invite', LIMIT_ADMIN, async (request, reply) => {
       const body = parseOrThrow(InviteMemberInput, request.body);
       const member = await withCtx(request, (ctx) => identity.members.invite(ctx, body));
       return reply.status(201).send(member);
@@ -272,13 +278,13 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.members.get(ctx, userId));
     });
 
-    scope.patch('/members/:userId', async (request) => {
+    scope.patch('/members/:userId', LIMIT_ADMIN, async (request) => {
       const { userId } = parseOrThrow(UserIdParams, request.params);
       const body = parseOrThrow(UpdateMemberInput, request.body);
       return withCtx(request, (ctx) => identity.members.update(ctx, userId, body));
     });
 
-    scope.delete('/members/:userId', async (request, reply) => {
+    scope.delete('/members/:userId', LIMIT_ADMIN, async (request, reply) => {
       const { userId } = parseOrThrow(UserIdParams, request.params);
       await withCtx(request, (ctx) => identity.members.remove(ctx, userId));
       return reply.status(204).send();
@@ -288,7 +294,7 @@ export async function registerIdentityRoutes(
 
     scope.get('/groups', async (request) => withCtx(request, (ctx) => identity.groups.list(ctx)));
 
-    scope.post('/groups', async (request, reply) => {
+    scope.post('/groups', LIMIT_ADMIN, async (request, reply) => {
       const body = parseOrThrow(GroupInput, request.body);
       const group = await withCtx(request, (ctx) => identity.groups.create(ctx, body));
       return reply.status(201).send(group);
@@ -299,13 +305,13 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.groups.get(ctx, id));
     });
 
-    scope.patch('/groups/:id', async (request) => {
+    scope.patch('/groups/:id', LIMIT_ADMIN, async (request) => {
       const { id } = parseOrThrow(IdParams, request.params);
       const body = parseOrThrow(UpdateGroupInput, request.body);
       return withCtx(request, (ctx) => identity.groups.update(ctx, id, body));
     });
 
-    scope.delete('/groups/:id', async (request, reply) => {
+    scope.delete('/groups/:id', LIMIT_ADMIN, async (request, reply) => {
       const { id } = parseOrThrow(IdParams, request.params);
       await withCtx(request, (ctx) => identity.groups.delete(ctx, id));
       return reply.status(204).send();
@@ -316,20 +322,20 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.groups.listMembers(ctx, id));
     });
 
-    scope.put('/groups/:id/members', async (request) => {
+    scope.put('/groups/:id/members', LIMIT_ADMIN, async (request) => {
       const { id } = parseOrThrow(IdParams, request.params);
       const body = parseOrThrow(SetGroupMembersInput, request.body);
       return withCtx(request, (ctx) => identity.groups.setMembers(ctx, id, body));
     });
 
-    scope.post('/groups/:id/members', async (request, reply) => {
+    scope.post('/groups/:id/members', LIMIT_ADMIN, async (request, reply) => {
       const { id } = parseOrThrow(IdParams, request.params);
       const body = parseOrThrow(GroupMemberInput, request.body);
       await withCtx(request, (ctx) => identity.groups.addMember(ctx, id, body.userId));
       return reply.status(204).send();
     });
 
-    scope.delete('/groups/:id/members/:userId', async (request, reply) => {
+    scope.delete('/groups/:id/members/:userId', LIMIT_ADMIN, async (request, reply) => {
       const { id, userId } = parseOrThrow(GroupMemberParams, request.params);
       await withCtx(request, (ctx) => identity.groups.removeMember(ctx, id, userId));
       return reply.status(204).send();
@@ -341,13 +347,13 @@ export async function registerIdentityRoutes(
       withCtx(request, (ctx) => identity.serviceAccounts.list(ctx)),
     );
 
-    scope.post('/service-accounts', async (request, reply) => {
+    scope.post('/service-accounts', LIMIT_ADMIN, async (request, reply) => {
       const body = parseOrThrow(CreateServiceAccountInput, request.body);
       const account = await withCtx(request, (ctx) => identity.serviceAccounts.create(ctx, body));
       return reply.status(201).send(account);
     });
 
-    scope.delete('/service-accounts/:userId', async (request, reply) => {
+    scope.delete('/service-accounts/:userId', LIMIT_ADMIN, async (request, reply) => {
       const { userId } = parseOrThrow(UserIdParams, request.params);
       await withCtx(request, (ctx) => identity.serviceAccounts.remove(ctx, userId));
       return reply.status(204).send();
@@ -358,17 +364,21 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.apiTokens.list(ctx, userId));
     });
 
-    scope.post('/service-accounts/:userId/api-tokens', async (request, reply) => {
+    scope.post('/service-accounts/:userId/api-tokens', LIMIT_AUTH, async (request, reply) => {
       const { userId } = parseOrThrow(UserIdParams, request.params);
       const body = parseOrThrow(CreateApiTokenInput, request.body);
       const created = await withCtx(request, (ctx) => identity.apiTokens.create(ctx, userId, body));
       return reply.status(201).send({ token: created.token, ...created.dto });
     });
 
-    scope.delete('/service-accounts/:userId/api-tokens/:id', async (request, reply) => {
-      const { id } = parseOrThrow(AccountTokenParams, request.params);
-      await withCtx(request, (ctx) => identity.apiTokens.revoke(ctx, id));
-      return reply.status(204).send();
-    });
+    scope.delete(
+      '/service-accounts/:userId/api-tokens/:id',
+      LIMIT_ADMIN,
+      async (request, reply) => {
+        const { id } = parseOrThrow(AccountTokenParams, request.params);
+        await withCtx(request, (ctx) => identity.apiTokens.revoke(ctx, id));
+        return reply.status(204).send();
+      },
+    );
   });
 }

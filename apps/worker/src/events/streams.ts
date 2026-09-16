@@ -133,9 +133,18 @@ export class EventStream {
     this.maxLen = options.maxLen ?? 1_000_000;
   }
 
-  /** Bloklayan okuma (XREADGROUP BLOCK) bağlantıyı kilitler; her consumer döngüsü kendi bağlantısını alır. */
+  /**
+   * Bloklayan okuma (XREADGROUP BLOCK) bağlantıyı kilitler; her consumer döngüsü kendi bağlantısını alır.
+   * ioredis `duplicate()` seçenekleri kopyalar, dinleyicileri değil: `error` dinleyicisiz istemci kesintide
+   * her yeniden bağlanma denemesinde `[ioredis] Unhandled error event` basar. Kopya, kaynağın `error`
+   * dinleyicilerini (composition root'un log'u) devralır — kopyayı bu sınıf açar ve `close()` ile kapatır.
+   */
   duplicate(): EventStream {
-    return new EventStream(this.redis.duplicate(), {
+    const copy = this.redis.duplicate();
+    for (const listener of this.redis.listeners('error')) {
+      copy.on('error', listener as (error: Error) => void);
+    }
+    return new EventStream(copy, {
       key: this.key,
       dlqKey: this.dlqKey,
       maxLen: this.maxLen,

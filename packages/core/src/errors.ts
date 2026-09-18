@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'VALIDATION'
   | 'CONFLICT'
   | 'RATE_LIMITED'
+  | 'UNAVAILABLE'
   | 'INTERNAL';
 
 export interface AppErrorOptions {
@@ -119,6 +120,30 @@ export class RateLimitedError extends AppError {
 
   constructor(message = 'Too many requests', options?: AppErrorOptions) {
     super(message, options);
+  }
+}
+
+/** `UnavailableError.details.reason`: `TIMEOUT` (tx geri alındı, her istek tekrar güvenli) · `CONNECTION` (sonuç belirsiz; yalnızca idempotent tekrar). */
+export type UnavailableReason = 'TIMEOUT' | 'CONNECTION';
+
+/**
+ * Geçici altyapı hatası (ADR-0005 E6): `statement_timeout` (SQLSTATE 57014) ya da DB bağlantı kopması → 503 +
+ * `Retry-After`. Domain fırlatmaz; apps/api error-mapper altyapı hatasını buna çevirir (`retryAfterSeconds` başlık).
+ */
+export class UnavailableError extends AppError {
+  readonly code = 'UNAVAILABLE' as const;
+  readonly httpStatus = 503;
+  readonly retryAfterSeconds: number;
+
+  constructor(
+    reason: UnavailableReason,
+    options: AppErrorOptions & { retryAfterSeconds?: number } = {},
+  ) {
+    super(reason === 'TIMEOUT' ? 'Request timed out; retry' : 'Service temporarily unavailable', {
+      ...options,
+      details: options.details ?? { reason },
+    });
+    this.retryAfterSeconds = options.retryAfterSeconds ?? (reason === 'TIMEOUT' ? 1 : 2);
   }
 }
 

@@ -1,4 +1,4 @@
-import { loadDotEnv } from '@orbit/core';
+import { REDIS_INSECURE_MESSAGE, isSecureRedisUrl, loadDotEnv } from '@orbit/core';
 import { APP_DATABASE_URL_MESSAGE, isAppDatabaseUrl } from '@orbit/db';
 import { z } from 'zod';
 
@@ -9,14 +9,23 @@ const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'
  * consumer'lar) da yalnızca RLS'e tabi orbit_app rolüyle bağlanır; çapraz-tenant işler
  * `db.tenant()` ile tenant tenant yürür (ADR-0002/0003).
  */
-export const workerEnvSchema = z.object({
+export const workerEnvObject = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   REDIS_URL: z.url().default('redis://localhost:6379'),
+  /** ADR-0005 E5: prod'da `rediss://` ya da parolasız `redis://` reddedilir; güvenilir özel ağ için bilinçli istisna. */
+  REDIS_ALLOW_INSECURE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   /** Aynı anda işlenecek BullMQ job sayısı. */
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
   /** Outbox relay ve consumer'lar DB ister (uygulama rolü; migrator/superuser adı reddedilir). */
   DATABASE_URL: z.url().refine(isAppDatabaseUrl, { message: APP_DATABASE_URL_MESSAGE }),
+  /** ADR-0005 E6: oturum `statement_timeout` (ms) — worker toplu işler için 30 s. */
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(30_000),
+  /** ADR-0005 E6: `idle_in_transaction_session_timeout` (ms) — 10 s. */
+  DB_IDLE_IN_TX_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(10_000),
 
   // Event bus (ADR-0003)
   EVENTS_STREAM_KEY: z.string().min(1).default('orbit:events'),
@@ -34,6 +43,16 @@ export const workerEnvSchema = z.object({
     .transform((v) => v === 'true'),
   CONSUMER_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   CONSUMER_BLOCK_MS: z.coerce.number().int().min(100).max(30_000).default(1000),
+});
+
+export const workerEnvSchema = workerEnvObject.superRefine((env, ctx) => {
+  if (
+    env.NODE_ENV === 'production' &&
+    !env.REDIS_ALLOW_INSECURE &&
+    !isSecureRedisUrl(env.REDIS_URL)
+  ) {
+    ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: REDIS_INSECURE_MESSAGE });
+  }
 });
 
 export type WorkerConfig = z.infer<typeof workerEnvSchema>;

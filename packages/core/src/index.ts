@@ -8,12 +8,14 @@ export {
   NotFoundError,
   RateLimitedError,
   UnauthorizedError,
+  UnavailableError,
   ValidationError,
   isAppError,
   toAppError,
   type AppErrorOptions,
   type ErrorCode,
   type SerializedAppError,
+  type UnavailableReason,
   type ValidationIssue,
 } from './errors.js';
 
@@ -39,7 +41,12 @@ export { isUuid, isUuidV7, uuidv7, uuidv7Timestamp } from './ids.js';
 
 export { FixedClock, systemClock, toIsoUtc, type Clock } from './clock.js';
 
-export { loadDotEnv, type LoadDotEnvOptions } from './env.js';
+export {
+  REDIS_INSECURE_MESSAGE,
+  isSecureRedisUrl,
+  loadDotEnv,
+  type LoadDotEnvOptions,
+} from './env.js';
 
 // --- algoritma çekirdekleri (katalog: .claude/skills/algorithm/references/catalog.md) ---
 export {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { loadDotEnv } from '../../src/env.js';
+import { isSecureRedisUrl, loadDotEnv } from '../../src/env.js';
 
 const KEYS = ['ORBIT_TEST_A', 'ORBIT_TEST_B', 'ORBIT_TEST_QUOTED'] as const;
 
@@ -54,5 +54,22 @@ describe('loadDotEnv', () => {
 
     expect(loadDotEnv({ from: nested, maxDepth: 1 })).toBeNull();
     expect(loadDotEnv({ from: nested, maxDepth: 3 })).toBe(join(root, '.env'));
+  });
+});
+
+describe('isSecureRedisUrl (ADR-0005 E5)', () => {
+  it.each([
+    ['rediss://redis.internal:6380', true],
+    ['rediss://:pw@redis.internal:6380/0', true],
+    ['redis://:change-me@redis.internal:6379', true],
+    ['redis://default:change-me@redis.internal:6379/1', true],
+    ['redis://redis.internal:6379', false],
+    ['redis://user@redis.internal:6379', false],
+    ['redis://localhost:6379', false],
+    ['http://:pw@redis.internal:6379', false],
+    ['not a url', false],
+    ['', false],
+  ])('%s → %s', (url, expected) => {
+    expect(isSecureRedisUrl(url)).toBe(expected);
   });
 });

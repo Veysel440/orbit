@@ -70,7 +70,10 @@ Tek Postgres kümesinde yüzlerce tenant barındırılacak. Gereksinimler:
   değerlendirilir.
 - **Connection pooler:** PgBouncer *transaction* modunda `SET LOCAL` güvenlidir; *session*
   modunda `RESET ALL` zorunlu. Karar: transaction mode; `db.tenant()` dışında raw bağlantı
-  kullanımı yasak.
+  kullanımı yasak. **Not (M7-P4 E6):** transaction modu startup parametrelerini (`statement_timeout`,
+  `idle_in_transaction_session_timeout` — bugün `createDb` startup GUC'ları) korumaz; pooler geldiğinde
+  `withTenant`'ın `set_config` ifadesine `set_config('statement_timeout', …, true)` eklenir (+0 RTT, tx-local),
+  `assertSessionTimeouts` boot doğrulaması kaymayı yakalar (ADR-0005 uygulama notları E6).
 - RLS `WITH CHECK` nedeniyle `INSERT` sırasında `tenant_id` set'teki değerle eşleşmeli; repository
   katmanı `tenant_id`'yi ctx'ten alır, dışarıdan parametre olarak kabul etmez.
 - Global tablolar (`users`) tenant'a bağlı değil → erişim `tenant_members` join'i ile ve

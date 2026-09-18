@@ -2,6 +2,25 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 
+/** api ve worker config refine'ları aynı mesajı verir (predicate ile yan yana; `APP_DATABASE_URL_MESSAGE` emsali). */
+export const REDIS_INSECURE_MESSAGE =
+  'production ortamında REDIS_URL rediss:// ya da parola içermeli (ADR-0005 E5); güvenilir özel ağ için REDIS_ALLOW_INSECURE=true';
+
+/**
+ * Redis URL'i şifreli (`rediss:`) ya da parolalı mı (ADR-0005 E5 / ADR-0004 N3)? Prod'da ikisi de yoksa
+ * boot reddedilir (`REDIS_ALLOW_INSECURE=true` bilinçli istisna). Geçersiz URL → `false`.
+ */
+export function isSecureRedisUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'rediss:') return true;
+  return parsed.protocol === 'redis:' && parsed.password.length > 0;
+}
+
 export interface LoadDotEnvOptions {
   /** Aramaya başlanacak klasör (varsayılan: `process.cwd()`). */
   from?: string;

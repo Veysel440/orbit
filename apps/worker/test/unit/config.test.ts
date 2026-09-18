@@ -14,8 +14,11 @@ describe('loadConfig', () => {
       NODE_ENV: 'development',
       LOG_LEVEL: 'info',
       REDIS_URL: 'redis://localhost:6379',
+      REDIS_ALLOW_INSECURE: false,
       WORKER_CONCURRENCY: 4,
       DATABASE_URL: APP_URL,
+      DB_STATEMENT_TIMEOUT_MS: 30_000,
+      DB_IDLE_IN_TX_TIMEOUT_MS: 10_000,
       EVENTS_STREAM_KEY: 'orbit:events',
       EVENTS_DLQ_KEY: 'orbit:events:dlq',
       EVENTS_STREAM_MAXLEN: 1_000_000,
@@ -84,5 +87,38 @@ describe('the worker can never connect with an RLS-bypassing role (ADR-0002)', (
       const source = readFileSync(file, 'utf8');
       expect(source, file).not.toMatch(/DATABASE_URL_MIGRATOR|orbit_migrator/);
     }
+  });
+});
+
+describe('Redis AUTH/TLS and DB timeouts (ADR-0005 E5/E6) — same refine as the api', () => {
+  it('production rejects an insecure REDIS_URL unless REDIS_ALLOW_INSECURE=true; rediss:// or a password passes', () => {
+    const production = { DATABASE_URL: APP_URL, NODE_ENV: 'production' };
+    expect(() => loadConfig({ ...production, REDIS_URL: 'redis://redis.internal:6379' })).toThrow(
+      /REDIS_URL.*rediss:\/\/.*parola/,
+    );
+    expect(() => loadConfig({ ...production })).toThrow(/REDIS_URL/); // varsayılan redis://localhost da güvensiz
+    expect(loadConfig({ ...production, REDIS_URL: 'rediss://redis.internal:6380' }).REDIS_URL).toBe(
+      'rediss://redis.internal:6380',
+    );
+    expect(
+      loadConfig({ ...production, REDIS_URL: 'redis://:change-me@redis.internal:6379' }).REDIS_URL,
+    ).toBe('redis://:change-me@redis.internal:6379');
+    expect(
+      loadConfig({
+        ...production,
+        REDIS_URL: 'redis://redis.internal:6379',
+        REDIS_ALLOW_INSECURE: 'true',
+      }).REDIS_ALLOW_INSECURE,
+    ).toBe(true);
+    expect(loadConfig({ DATABASE_URL: APP_URL }).REDIS_ALLOW_INSECURE).toBe(false);
+  });
+
+  it('DB timeouts default to 30 s / 10 s (worker batch work) and are bounded', () => {
+    const config = loadConfig({ DATABASE_URL: APP_URL });
+    expect(config.DB_STATEMENT_TIMEOUT_MS).toBe(30_000);
+    expect(config.DB_IDLE_IN_TX_TIMEOUT_MS).toBe(10_000);
+    expect(() => loadConfig({ DATABASE_URL: APP_URL, DB_STATEMENT_TIMEOUT_MS: '0' })).toThrow(
+      /DB_STATEMENT_TIMEOUT_MS/,
+    );
   });
 });

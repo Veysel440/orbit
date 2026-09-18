@@ -8,6 +8,8 @@ export {
   type DbConnection,
   type DbExecutor,
   type Schema,
+  assertSessionTimeouts,
+  parseGucMs,
 } from './client.js';
 
 export {

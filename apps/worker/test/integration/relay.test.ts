@@ -1,8 +1,9 @@
 import { uuidv7, type EventEnvelope } from '@orbit/core';
+import { Redis } from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createRelay } from '../../src/events/relay.js';
-import { fieldsToEnvelope } from '../../src/events/streams.js';
+import { EventStream, fieldsToEnvelope } from '../../src/events/streams.js';
 import { createHarness, unpublishedIds, waitFor, type Harness } from './harness.js';
 
 describe('outbox relay (real Postgres + Redis)', () => {
@@ -185,6 +186,36 @@ describe('outbox relay (real Postgres + Redis)', () => {
     } finally {
       await relayA.stop();
       await relayB.stop();
+    }
+  });
+
+  it('(fail-fast publish connection) Redis unreachable → tick rejects within commandTimeout, rows stay unpublished, DB tx released', async () => {
+    // main.ts ile aynı istemci profili: offline queue kapalı + commandTimeout → XADD tx içinde beklemez (E6 idle-in-tx 10 s)
+    const dead = new Redis('redis://127.0.0.1:1', {
+      enableOfflineQueue: false,
+      commandTimeout: 500,
+      maxRetriesPerRequest: 1,
+      lazyConnect: true,
+    });
+    dead.on('error', () => undefined);
+    const deadStream = new EventStream(dead, {
+      key: h.stream.key,
+      dlqKey: h.stream.dlqKey,
+      maxLen: 10_000,
+    });
+    const relay = baseRelay({ stream: deadStream });
+    try {
+      const published = await h.publish(tenant, { payload: { n: 1 } });
+      const t0 = Date.now();
+      await expect(relay.tick()).rejects.toThrow();
+      expect(Date.now() - t0).toBeLessThan(3000);
+      expect(await unpublishedIds(h.truth)).toEqual([published.eventId]); // rollback: satır serbest, yayınlanmamış
+      // DB tx serbest kaldı: aynı satır sağlıklı stream ile hemen yayınlanır
+      const ok = await baseRelay().tick();
+      expect(ok.published).toBe(1);
+      expect(await unpublishedIds(h.truth)).toEqual([]);
+    } finally {
+      dead.disconnect();
     }
   });
 

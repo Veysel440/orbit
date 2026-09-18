@@ -1,6 +1,9 @@
-import { isAppError, type SerializedAppError } from '@orbit/core';
+import { RATE_LIMIT_HEADERS } from '@orbit/contracts';
+import { UnavailableError, isAppError, type SerializedAppError } from '@orbit/core';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
+
+import { mapInfrastructureError } from './infra-errors.js';
 
 /**
  * AppError → HTTP eşlemesi (CLAUDE.md "Mimari kurallar"). Domain katmanı HTTP bilmez;
@@ -19,9 +22,24 @@ async function errorMapperPlugin(app: FastifyInstance): Promise<void> {
   app.setErrorHandler((error: unknown, request: FastifyRequest, reply: FastifyReply) => {
     const requestId = String(request.id);
 
+    // altyapı (statement_timeout 57014, bağlantı kopması) → 503 UNAVAILABLE + Retry-After (ADR-0005 E6)
+    const unavailable = mapInfrastructureError(error);
+    if (unavailable) {
+      request.log.warn(
+        { code: unavailable.code, reason: unavailable.details, requestId, err: error },
+        unavailable.message,
+      );
+      reply.header(RATE_LIMIT_HEADERS.retryAfter, String(unavailable.retryAfterSeconds));
+      const body: ErrorResponse = { error: { ...unavailable.toJSON(), requestId } };
+      return reply.status(unavailable.httpStatus).send(body);
+    }
+
     if (isAppError(error)) {
       if (error.httpStatus >= 500) request.log.error({ err: error, requestId }, error.message);
       else request.log.info({ code: error.code, requestId }, error.message);
+      if (error instanceof UnavailableError) {
+        reply.header(RATE_LIMIT_HEADERS.retryAfter, String(error.retryAfterSeconds));
+      }
 
       const body: ErrorResponse = { error: { ...error.toJSON(), requestId } };
       return reply.status(error.httpStatus).send(body);

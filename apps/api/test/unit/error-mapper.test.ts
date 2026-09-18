@@ -34,6 +34,26 @@ describe('error-mapper plugin', () => {
     app.get('/boom', async () => {
       throw new Error('secret db password leaked?');
     });
+    // ADR-0005 E6: postgres.js hataları `code` taşır; statement_timeout 57014 → 503 TIMEOUT, bağlantı → 503 CONNECTION
+    app.get('/timeout', async () => {
+      throw Object.assign(new Error('canceling statement due to statement timeout'), {
+        code: '57014',
+        detail: 'Key (email)=(pii@acme.test)',
+      });
+    });
+    app.get('/timeout-wrapped', async () => {
+      throw new Error('repo failed', {
+        cause: Object.assign(new Error('canceling statement'), { code: '57014' }),
+      });
+    });
+    app.get('/conn', async () => {
+      throw Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED' });
+    });
+    app.get('/idle', async () => {
+      throw Object.assign(new Error('terminating connection due to idle-in-transaction timeout'), {
+        code: '25P03',
+      });
+    });
     app.post(
       '/schema',
       {
@@ -85,6 +105,31 @@ describe('error-mapper plugin', () => {
     });
     expect(response.body).not.toContain('secret');
   });
+
+  it.each([
+    ['/timeout', 'TIMEOUT', '1'],
+    ['/timeout-wrapped', 'TIMEOUT', '1'],
+    ['/conn', 'CONNECTION', '2'],
+    ['/idle', 'CONNECTION', '2'],
+  ])(
+    '%s → 503 UNAVAILABLE reason %s with Retry-After %s (no detail leak)',
+    async (url, reason, retryAfter) => {
+      const response = await app.inject({ method: 'GET', url });
+
+      expect(response.statusCode).toBe(503);
+      expect(response.headers['retry-after']).toBe(retryAfter);
+      expect(response.json()).toEqual({
+        error: {
+          code: 'UNAVAILABLE',
+          message: expect.any(String),
+          details: { reason },
+          requestId: response.headers['x-request-id'],
+        },
+      });
+      expect(response.body).not.toContain('pii@acme.test');
+      expect(response.body).not.toContain('statement timeout');
+    },
+  );
 
   it('maps unknown routes to a JSON 404', async () => {
     const response = await app.inject({ method: 'DELETE', url: '/nope' });

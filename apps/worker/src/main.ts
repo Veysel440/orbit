@@ -1,9 +1,9 @@
 import { createAuthzConsumers, createRedisCacheStore } from '@orbit/authz';
 import { systemClock } from '@orbit/core';
-import { createDb } from '@orbit/db';
+import { assertSessionTimeouts, createDb } from '@orbit/db';
+import { createLogger } from '@orbit/logging';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import pino from 'pino';
 
 import { loadConfig } from './config.js';
 import { createConsumerRunner } from './events/consumer-runner.js';
@@ -22,19 +22,42 @@ import { QUEUES, createProcessor, systemHandlers } from './jobs.js';
  */
 const config = loadConfig();
 
-const log = pino({
+/** Log için Redis hedefi: yalnızca host/port/TLS (parola/kullanıcı/query hiç yazılmaz — db-specialist Adım 3). */
+function describeRedisUrl(raw: string): { host: string; port: string; tls: boolean } {
+  try {
+    const url = new URL(raw);
+    return { host: url.hostname, port: url.port || '6379', tls: url.protocol === 'rediss:' };
+  } catch {
+    return { host: 'invalid', port: '', tls: false };
+  }
+}
+
+// ADR-0005 E4: api ile aynı logger (redaction); pretty yalnızca development
+const log = createLogger({
   level: config.LOG_LEVEL,
-  ...(config.NODE_ENV === 'development'
-    ? {
-        transport: {
-          target: 'pino-pretty',
-          options: { colorize: true, translateTime: 'HH:MM:ss' },
-        },
-      }
-    : {}),
+  name: 'worker',
+  pretty: config.NODE_ENV === 'development',
 });
 
-const db = createDb({ url: config.DATABASE_URL, max: 5, applicationName: 'orbit-worker' });
+// ADR-0005 E6: worker toplu işler için daha uzun statement_timeout (30 s), boşta tx 10 s
+const db = createDb({
+  url: config.DATABASE_URL,
+  max: 5,
+  applicationName: 'orbit-worker',
+  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+});
+
+// ADR-0005 E6: startup GUC'ları gerçekten indi mi (pooler/ops kayması) — uyuşmazlıkta boot durur
+await assertSessionTimeouts(db.sql, {
+  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+});
+if (config.REDIS_ALLOW_INSECURE && config.NODE_ENV === 'production') {
+  log.warn(
+    "REDIS_ALLOW_INSECURE=true: prod Redis parolasız/TLS'siz (yalnızca güvenilir özel ağ — ADR-0005 E5)",
+  );
+}
 
 // BullMQ, bloklayan komutlar (BRPOPLPUSH vb.) için `maxRetriesPerRequest: null` ister.
 const redisOptions = {
@@ -52,19 +75,31 @@ const cacheConnection = new Redis(config.REDIS_URL, {
   maxRetriesPerRequest: 1,
   lazyConnect: true,
 });
-for (const conn of [bullConnection, eventsConnection, cacheConnection]) {
+// outbox relay yayın bağlantısı — FAIL-FAST (db-specialist Adım 3): XADD, açık bir DB tx'i (FOR UPDATE) içinde çağrılır;
+// offline queue açık olsaydı Redis kesintisinde tx boşta beklerdi ve E6 `idle_in_transaction_session_timeout` (10 s)
+// oturumu keserdi (FATAL 25P03) → tekrar yayın. Kuyruk kapalı + commandTimeout: tick hemen reddeder → rollback, kilit yok.
+// Consumer'ların bloklayan XREADGROUP bağlantısı (`eventsConnection.duplicate()`) buradan AYRI: commandTimeout blockMs'i öldürür.
+const relayConnection = new Redis(config.REDIS_URL, {
+  enableOfflineQueue: false,
+  commandTimeout: 5000,
+  maxRetriesPerRequest: 1,
+  lazyConnect: true,
+});
+for (const conn of [bullConnection, eventsConnection, cacheConnection, relayConnection]) {
   conn.on('error', (error) => log.error({ err: error }, 'redis connection error'));
 }
 
-const stream = new EventStream(eventsConnection, {
+const streamOptions = {
   key: config.EVENTS_STREAM_KEY,
   dlqKey: config.EVENTS_DLQ_KEY,
   maxLen: config.EVENTS_STREAM_MAXLEN,
-});
+};
+const stream = new EventStream(eventsConnection, streamOptions);
+const relayStream = new EventStream(relayConnection, streamOptions);
 
 const relay = createRelay({
   db,
-  stream,
+  stream: relayStream,
   clock: systemClock,
   log,
   batchSize: config.RELAY_BATCH_SIZE,
@@ -134,6 +169,7 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
       bullConnection.quit(),
       eventsConnection.quit(),
       cacheConnection.quit(),
+      relayConnection.quit(),
     ]);
     process.exit(0);
   } catch (error) {
@@ -144,12 +180,14 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);
 
+// fail-fast istemciler (offline queue kapalı) ilk komutta değil boot'ta bağlanır; başarısızlık yalnızca loglanır
+await Promise.allSettled([cacheConnection.connect(), relayConnection.connect()]);
 if (config.RELAY_ENABLED) await relay.start();
 await runner.start();
 
 log.info(
   {
-    redis: config.REDIS_URL.replace(/\/\/.*@/, '//***@'),
+    redis: describeRedisUrl(config.REDIS_URL),
     stream: config.EVENTS_STREAM_KEY,
     relay: config.RELAY_ENABLED
       ? { intervalMs: config.RELAY_INTERVAL_MS, batch: config.RELAY_BATCH_SIZE }

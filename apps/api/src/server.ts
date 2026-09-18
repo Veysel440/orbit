@@ -1,5 +1,5 @@
-import { createDb } from '@orbit/db';
-import pino from 'pino';
+import { assertSessionTimeouts, createDb } from '@orbit/db';
+import { createLogger } from '@orbit/logging';
 
 import { buildApp } from './app.js';
 import { createApiRedis, wireAuthz } from './authz.js';
@@ -9,19 +9,26 @@ import { wireRateLimit } from './rate-limit/wiring.js';
 
 const config = loadConfig();
 
-const log = pino({
+// ADR-0005 E4: ortak logger — sır redaction, /auth/* query kırpma; pretty yalnızca development
+const log = createLogger({
   level: config.LOG_LEVEL,
-  ...(config.NODE_ENV === 'development'
-    ? {
-        transport: {
-          target: 'pino-pretty',
-          options: { colorize: true, translateTime: 'HH:MM:ss' },
-        },
-      }
-    : {}),
+  name: 'api',
+  pretty: config.NODE_ENV === 'development',
 });
 
-const db = createDb({ url: config.DATABASE_URL, max: 10, applicationName: 'orbit-api' });
+// ADR-0005 E6: uzun sorgu/boşta tx havuzu tüketmesin (api 5 s / 10 s; worker 30 s)
+const db = createDb({
+  url: config.DATABASE_URL,
+  max: 10,
+  applicationName: 'orbit-api',
+  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+});
+// ADR-0005 E6: startup GUC'ları gerçekten indi mi (pooler/ops kayması) — uyuşmazlıkta boot durur
+await assertSessionTimeouts(db.sql, {
+  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+});
 const { identity, cookies } = wireIdentity({ config, log });
 
 // authz L2 cache: fail-fast istemci; bağlantı hatası boot'u durdurmaz (fail-safe: DB fallback + warn).
@@ -42,7 +49,16 @@ const rateLimit = wireRateLimit(config, redis);
 
 const app = await buildApp({
   loggerInstance: log,
-  deps: { db, identity, authz, cookies, trustProxy: config.TRUST_PROXY, rateLimit },
+  deps: {
+    db,
+    identity,
+    authz,
+    cookies,
+    trustProxy: config.TRUST_PROXY,
+    rateLimit,
+    // ADR-0005 E2: allowlist tam eşleşme (HSTS `cookies.secure`'dan türer — E3)
+    cors: { origins: config.CORS_ORIGINS },
+  },
 });
 
 if (config.AUTH_DEV_LOGIN) {
@@ -50,6 +66,11 @@ if (config.AUTH_DEV_LOGIN) {
 }
 if (!config.RATE_LIMIT_ENABLED) {
   app.log.warn('RATE_LIMIT_ENABLED=false: rate limit kapalı (yalnızca yerel geliştirme)');
+}
+if (config.REDIS_ALLOW_INSECURE && config.NODE_ENV === 'production') {
+  app.log.warn(
+    "REDIS_ALLOW_INSECURE=true: prod Redis parolasız/TLS'siz (yalnızca güvenilir özel ağ — ADR-0005 E5)",
+  );
 }
 
 const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

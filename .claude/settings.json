@@ -59,7 +59,17 @@
       "Bash(docker info *)",
       "Bash(docker exec *)",
       "Bash(docker ps *)",
-      "Bash(netstat -ano *)"
+      "Bash(netstat -ano *)",
+      "mcp__codebase-memory-mcp__list_projects",
+      "mcp__codebase-memory-mcp__get_graph_schema",
+      "mcp__codebase-memory-mcp__query_graph",
+      "mcp__codebase-memory-mcp__search_code",
+      "mcp__codebase-memory-mcp__search_graph",
+      "mcp__codebase-memory-mcp__trace_path",
+      "mcp__codebase-memory-mcp__detect_changes",
+      "mcp__codebase-memory-mcp__get_architecture",
+      "mcp__codebase-memory-mcp__get_file_outline",
+      "mcp__codebase-memory-mcp__check_index_coverage"
     ],
     "deny": [
       "Bash(rm -rf *)",

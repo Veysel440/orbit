@@ -44,6 +44,21 @@ spesifikasyonları: docs/modules/.
 - Emin olmadığın tasarım kararını sorma yerine docs/adr/ oku; yoksa 2-3 seçenek sun, birini öner.
 - Yeni domain event eklediysen docs/events.md'yi güncelle.
 
+## CBM (codebase-memory-mcp) — graf önce, Grep sonra
+- Sunucu yerel `.mcp.json`'da tanımlı (takipsiz, makineye özel; `command: codebase-memory-mcp`,
+  `CBM_ALLOWED_ROOT=.` — `${CLAUDE_PROJECT_DIR}` genişlemez, sunucu bağlanmaz), indeks otomatik
+  yenilenir; proje adı makineye özgü → her koşuda `list_projects`'ten al. Sıra: `get_graph_schema` → `query_graph` / `trace_path` /
+  `search_code` / `detect_changes` → yetmezse Grep. Protokol ve doğrulanmış Cypher şablonları:
+  `.claude/skills/review/references/cbm-graph.md`; architect-reviewer, security-auditor,
+  db-specialist ve /review bu yolu kullanır.
+- Sıfır sonuç kanıt değildir: pozitif kontrol (aynı sorgu filtresiz > 0) + filtre kontrolü (aynı
+  filtre + bilinen literal > 0) geçmeden "temiz" yazılmaz; rapor `0 eşleşme · pozitif N · filtre M`.
+- Tuzaklar: `File` düğümünde `file_path` (`path` yok → sessiz null); `IMPORTS` = `File → Module`;
+  dış paketler (`drizzle-orm`, `ioredis`, `fastify`) ve port üzerinden metot çağrıları (`x.assert(`)
+  grafta yok → literal için `search_code`; `@orbit/db` grafta `packages/db/src/index.ts`.
+- `manage_adr` kullanılmaz; ADR'ler `docs/adr/`'de yaşar. `index_repository`/`delete_project`
+  ajanlardan çağrılmaz.
+
 ## Yapma
 - İş kuralını route/controller'a koyma.
 - ORM relation magic'ine güvenme; açık join yaz.

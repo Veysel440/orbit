@@ -16,7 +16,7 @@ gate(){ # gate '<komut>' <beklenen exit> [stderr'de aranan regex] [stderr'de OLM
 echo "Dosyalar:"
 for f in .claude/settings.json .claude/hooks/commit-guard.mjs .claude/hooks/commit-guard.config.json .claude/hooks/commit-guard.test.mjs .claude/hooks/format-file.mjs .claude/hooks/stop-gate.mjs \
          .claude/agents/commit-crafter.md .claude/agents/test-architect.md .claude/agents/architect-reviewer.md .claude/agents/security-auditor.md .claude/agents/db-specialist.md \
-         .claude/skills/implement-module/SKILL.md .claude/skills/plan-module/SKILL.md .claude/skills/new-migration/SKILL.md .claude/skills/review/SKILL.md \
+         .claude/skills/implement-module/SKILL.md .claude/skills/plan-module/SKILL.md .claude/skills/new-migration/SKILL.md .claude/skills/review/SKILL.md .claude/skills/review/references/cbm-graph.md \
          .claude/skills/write-tests/SKILL.md .claude/skills/write-tests/references/patterns.md .claude/skills/test-audit/SKILL.md .claude/skills/commit/SKILL.md \
          .claude/skills/scenario/SKILL.md .claude/skills/scenario/references/anchoring.md .claude/skills/scenario/references/universe.md \
          .claude/skills/scenario/references/mode-test.md .claude/skills/scenario/references/mode-product.md .claude/skills/scenario/references/mode-seed.md; do need "$f"; done

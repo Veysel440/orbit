@@ -54,7 +54,7 @@ token'larıyla event tabanlı geçersizleme (plan §7.5). `browsableProjects()` 
 
 ## Request pipeline
 `error-mapper → @fastify/cookie → authenticate (onRequest: çerez `orbit_sid` | Bearer `orbt_…` → tek salt-okunur tenant tx'i:
-oturum/token + üyelik + kullanıcı + tenant → request.auth; yoksa 401; çerezli mutasyonda `X-Requested-With: orbit` şart) →
+oturum/token + üyelik + kullanıcı + tenant → request.auth; yoksa 401; çerezli mutasyonda `X-CSRF-Token` = HMAC(sessionId) şart — M7-P4 E1, eski `X-Requested-With` kalktı) →
 tenantContext (preHandler: askıda → 403, tenant silik → 403; request.ctx = { tenantId, tenantSlug, requestId, actor, membership })
 → route: db.tenant(ctx, tx => … authz.assert(ctx, actor, perm, scope) …)`. Route seviyeleri `public | authenticated | member`.
 Kimlik mantığı identity'de (`identity.auth.authenticate/resolveContext`), Fastify yapıştırıcısı `apps/api/src/plugins/`

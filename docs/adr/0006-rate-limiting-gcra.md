@@ -57,8 +57,10 @@ hızlarda etkin hız en çok bir ms/T oranında düşük, ör. 9/dk → 8,9996/d
 - Anahtarlar (**tenant her anahtarın ilk parçası**, katalog kuralı):
   `orbit:rl:{tenantId}:{actorId}:{group}` · tenant toplamı `orbit:rl:{tenantId}:_all` ·
   **istisna:** kimlik bilgisi olmayan `auth` uçlarında tenant/aktör yoktur → `orbit:rl:ip:{ip}:auth`
-  (`request.ip`; `TRUST_PROXY=false` iken `X-Forwarded-For` **yok sayılır**, `true`/CIDR listesinde ilk
-  güvenilmeyen hop).
+  (`request.ip`; `TRUST_PROXY=false` iken `X-Forwarded-For` **yok sayılır**; proxy ip/CIDR listesinde sağdan
+  ilk güvenilmeyen hop = proxy'nin gördüğü istemci; `true` **tüm** hop'ları güvenilir sayar → en soldaki, istemcinin
+  yazdığı değer — IP kovası istemci seçimli olur, bu yüzden production config'i `true`'yu reddeder (Adım 4,
+  security-auditor). Hop sayısı yok: Fastify 5 sayısal değeri fail-closed sayar).
 - Aynı istemci (`createApiRedis`, fail-fast) paylaşılır; kapanışta sahibi `server.ts`.
 
 ### 3. Politika ve grup tespiti
@@ -131,7 +133,8 @@ tüm public uçlara genişletilir). `TRUST_PROXY=false` iken proxy arkasında t�
   diziye aynı kararları verir.
 - **Plugin (unit, `app.inject` + in-memory limiter + FixedClock):** grup tespiti (public auth → IP; GET → read;
   POST → write; `admin` etiketi); 429 gövdesi + `Retry-After` + `RateLimit-*`; `TRUST_PROXY=false` iken
-  `X-Forwarded-For` yok sayılır (farklı XFF aynı kova), `true` iken XFF ilk hop ayrı kova; `/health` limitsiz.
+  `X-Forwarded-For` yok sayılır (farklı XFF aynı kova), CIDR listesinde en soldaki (istemci yazımı) değer kova
+  açamaz, `true` iken en sol hop ayrı kova (prod'da reddedilir); `/health` limitsiz.
 - **Redis kapalı (integration):** `GET /groups` 200 + WARN (fallback), `POST /auth/dev/login` 429 `LIMITER_UNAVAILABLE`.
 - **Ölçüm (db-specialist raporu, eşik yok):** karar p50/p95/p99 (yerel Redis RTT ~0.3 ms beklenir), Lua CPU
   (`SCRIPT` süresi), 10k istekte plugin ek gecikmesi → bu ADR'nin "Uygulama notları" bölümüne.
@@ -151,4 +154,5 @@ tüm public uçlara genişletilir). `TRUST_PROXY=false` iken proxy arkasında t�
 | Test | core `test/unit/algo/gcra.test.ts` 34 (fast-check 6 property) · api unit `rate-limit.test.ts` 89 (plugin HTTP: gruplar, anahtar şeması, başlıklar, 429, tenant kapsamı, FixedClock dolum, `TRUST_PROXY` false/true, fallback/fail-closed, 55 route etiketi), `rate-limit-policy.test.ts`, `memory-rate-limiter.test.ts`, `rate-limit-wiring.test.ts`, `config.test.ts` (+4) · api integration `rate-limit-redis.test.ts` 11 (100 paralel = tam burst, all-or-nothing, TS ↔ Lua diferansiyel ×2 politika, PX, NOSCRIPT, ölü port) |
 | **Ölçüm** (Windows dev, Docker Redis, 2000 sıralı `check`; **eşik yok**) | Lua 1 anahtar: p50 **0,35 ms** · p95 0,92 · p99 **1,27** · max 2,75 · Lua 2 anahtar (aktör+tenant): p50 **0,31 ms** · p95 0,89 · p99 **1,18** · max 1,81 — iki anahtar tek RTT'de ek maliyet ölçüm gürültüsü içinde |
 | Sapmalar (plan §9) | (1) `defineCommand` yerine elle `evalsha/eval`; (2) `config.rateLimit` `read`/`write` etiketlerini de kabul eder (tip `RateLimitGroup | false`); (3) kesirli T → tam sayı yuvarlama (yukarıda); (4) yedek çarpanı seçenek değil sabit (`FALLBACK_FACTOR = 0.5`) |
-| Açık / v2 | 401 floodu limitsiz (§5); tenant başına politika override (M10+); IP ön-limiti tüm public uçlara |
+| Açık / v2 | 401 floodu limitsiz (§5); tenant başına politika override (M10+); IP ön-limiti tüm public uçlara; **Redis Cluster** (M10/ops): aktör + tenant anahtarları aynı EVALSHA'da → hash tag şart (`orbit:rl:{<tenantId>}:…`), yoksa `CROSSSLOT` → kalıcı fallback (auth 429) — tek Redis varsayımı bugün geçerli; paylaşılan 50 ms `createApiRedis` bütçesi (`auth` fail-closed): `LIMITER_UNAVAILABLE` oranını izle, gerekirse limiter için ayrı 100–250 ms istemci (db-specialist kapanış Düşük-2/3) |
+| **Kapanış ölçümü** (Adım 4, 2026-09-18; makine boşta, 3×2000) | Lua 1 anahtar: p50 0,46–0,52 · p95 1,35–1,58 · p99 1,90–2,18 · max 2,63–4,51 ms · 2 anahtar: p50 0,44–0,74 · p95 1,50–2,06 · p99 2,12–2,75 · max 3,60–4,18 ms; `pnpm test:int` paralel yükü altında p50 1,24 · p99 2,93 · max 16,1 ms (→ 50 ms bütçesi notu yukarıda). Pentest-lite (`hardening.test.ts`): gerçek Redis'te 429 + `Retry-After` tam `retryAfterMs` sonra geçer; kesintide `auth` 429 / read yedek ×0,5; prod'da `TRUST_PROXY=true` reddi (yukarıda) |

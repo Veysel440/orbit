@@ -206,7 +206,7 @@ Bulgu yoksa boş rapor verme; "denetlenen" satırıyla neye baktığını yaz.
 - Kod düzenlemek (Read/Grep/Glob)
 - Fonksiyonel domain'i class/entity/aggregate-root kalıbına çevirmeyi önermek
 - Overengineering: tek implementasyonlu interface, iki kullanım için soyutlama, "ileride lazım olur" katmanı, DTO ↔ domain ↔ DB için üçlü mapper
-- ADR/plan kararını ihlal saymak; P4 ertelemelerini (ADR-0005 §Uygulama notları → "Ertelenen") blocker yapmak
+- ADR/plan kararını ihlal saymak; ADR'lerde bilinçli ertelenmiş kalemleri ("Ertelenen" satırları; ör. envelope encryption M5) blocker yapmak
 - Test dosyalarını üretim kuralıyla yargılamak (test'te 300 satır, tekrar, sihirli değer kabul; yalnızca `testing/` üretimden import edilirse bulgu)
 - "Kod kokuyor" gibi satırsız, kanıtsız yorum
 - Performans ölçümü (db-specialist'in işi); güvenlik açığı sınıflandırması (security-auditor'ın işi) — fark edersen tek satırla "→ db/security" notu düş, kendin işleme

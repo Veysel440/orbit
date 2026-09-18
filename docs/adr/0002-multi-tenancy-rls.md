@@ -66,8 +66,13 @@ Tek Postgres kümesinde yüzlerce tenant barındırılacak. Gereksinimler:
 
 **Olumsuz / kabul edilen riskler**
 - Her sorguda `current_setting()` çağrısı + ek predicate: planner `tenant_id` index'iyle
-  örtüştürür; ölçüm M7-P4'te. `current_setting` `STABLE` olduğu için sorgu başına bir kez
-  değerlendirilir.
+  örtüştürür. **Ölçüm (M7-P4 kapanış, 2026-09-18, PG 16, 50k satırlık tenant):** predicate `tenant_id` ile
+  başlayan index'lerde `Index Cond` olarak iner ve tarama başına bir kez değerlendirilir (nokta arama 0,07 ms /
+  4 buffer, keyset sayfa 0,1 ms / 9 buffer — ek maliyet gürültü altında). Seq Scan'e düşen **tam-tenant**
+  taramalarında ise `current_setting()::uuid` satır başına çalışır (50k satır `count(*)`: 29–43 ms; WHERE'e
+  açık `tenant_id = $1` eklenince 8–14 ms, ≈ 0,5 µs/satır — planner RLS kalıntısını One-Time Filter'a indirger).
+  "Sorgu başına bir kez" yalnızca index yolu için doğrudur → repository kuralı (M1+ liste/arama/count/dışa
+  aktarma): tam-tenant tarama sorguları WHERE'e ctx'ten `tenant_id = $1` ekler (RLS savunma derinliği kalır).
 - **Connection pooler:** PgBouncer *transaction* modunda `SET LOCAL` güvenlidir; *session*
   modunda `RESET ALL` zorunlu. Karar: transaction mode; `db.tenant()` dışında raw bağlantı
   kullanımı yasak. **Not (M7-P4 E6):** transaction modu startup parametrelerini (`statement_timeout`,

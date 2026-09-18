@@ -34,7 +34,9 @@ Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group
 çoğaltılamaz). `/health` limitsiz; CORS preflight limitsiz. **Redis erişilemezse:** `auth` grubu 429
 (`details.reason = LIMITER_UNAVAILABLE`, `Retry-After: 5`), diğer gruplar instance-yerel yedek limiter
 (politika ×0.5) ile çalışmaya devam eder. Kimlik bilgisi geçersiz istekler (401) rate limit'e ulaşmadan
-reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket).
+reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket); proxy arkasında proxy
+ip/CIDR **listesi** verilir (IP = proxy'nin gördüğü istemci). `TRUST_PROXY=true` tüm hop'lara güvenir → IP istemci
+seçimli olur (auth kovası atlatılır); production config'i reddeder.
 
 ## Sayfalama (M7-P4, [ADR-0007](../adr/0007-cursor-pagination.md))
 
@@ -93,7 +95,7 @@ izin verilen başlıklar `Content-Type, Authorization, X-CSRF-Token`, metotlar `
 `Access-Control-Max-Age: 600`. Listede olmayan origin: istek yine işlenir ama CORS başlığı yok (tarayıcı yanıtı okuyamaz);
 tarayıcı dışı istemciler origin'siz çalışır. CORS bir CSRF savunması **değildir** — çerezli mutasyon yine `X-CSRF-Token` ister.
 
-**Başlıklar (her yanıtta, 4xx/5xx dahil):** `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` ·
+**Başlıklar (her yanıtta, 4xx/5xx dahil):** `Content-Security-Policy: default-src 'none';frame-ancestors 'none'` ·
 `X-Content-Type-Options: nosniff` · `X-Frame-Options: DENY` · `Referrer-Policy: no-referrer` ·
 `Cross-Origin-Resource-Policy: same-site` · `X-DNS-Prefetch-Control: off` · `Strict-Transport-Security: max-age=31536000;
 includeSubDomains` **yalnızca** `AUTH_COOKIE_SECURE=true` (TLS) iken · `X-Powered-By` yok. HTML üretilmediği için CSP
@@ -102,6 +104,11 @@ nonce/`script-src` yok; `apps/web` kendi başlıklarını Next.js'te tanımlar.
 **Loglar:** `Authorization`/`Cookie`/`Set-Cookie` ve `token`/`secret`/`password`/`*Token`/`*_token`/`client_secret`/
 `csrfToken`/`code_verifier` alanları `[Redacted]`; istek loglarında URL query'si **hiç** yazılmaz (`?[Redacted]` —
 OIDC `code`/`state`, arama metni, cursor); Postgres hata `detail`'i (satır değerleri) sansürlenir — `@orbit/logging` (E4).
+
+**Uçtan uca doğrulama (pentest-lite, gerçek Postgres + Redis):** `apps/api/test/integration/hardening.test.ts` — başka
+tenantın id'si 404 (403 değil), `read` token yazma 403 `TOKEN_SCOPE` / admin uçları `TENANT_ADMIN_REQUIRED` / token ile token
+üretimi `SESSION_REQUIRED`, CSRF üçlüsü (yok / başka oturum / doğru), 429 + `Retry-After` (tam süre sonra geçer), Redis
+kesintisinde `auth` fail-closed, başka tenantın cursor'ı 422 `TENANT_MISMATCH`, `statement_timeout` → 503 `TIMEOUT`, CORS/başlıklar.
 
 ## Yetki reddi politikası: 404 mü 403 mü? (M7, [ADR-0004](../adr/0004-authz-model.md))
 

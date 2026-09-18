@@ -69,7 +69,7 @@ Her senaryonun kimliği vardır: `SCN-<hedef>-<mod kısaltması>-<NNN>` (ör. `S
 - **Sıkıcı olan gerçektir.** Senaryolar dramatik değil, günlük olmalı: "Ayşe sprint kapatırken bitmemiş issue'ları sonraki sprint'e taşır" — "hacker tenant'ı ele geçirir" değil. Güvenlik senaryoları negatif test olarak yazılır, film gibi değil.
 - **Zaman ve sıra önemli.** Event-driven sistemde "A olur, sonra B olur, arada consumer henüz çalışmamışsa?" sorusu her modda geçerli. Cache invalidation ≤ 1 s penceresi, relay leader değişimi, idempotent tekrar — bunlar senaryo malzemesi.
 - **Yetkisi olmayan aktör her akışta bir kez dener.** Viewer düzenlemeye çalışır, başka tenant'ın üyesi URL'i tahmin eder, süresi dolmuş session ile istek gelir.
-- **Kenar değerler koddan gelir.** Slug min 3 karakter, session TTL 30 gün / idle 7 gün, rate limit henüz yok (P4) — bunları kaynaklardan al, tahmin etme.
+- **Kenar değerler koddan gelir.** Slug min 3 karakter, session TTL 30 gün / idle 7 gün, rate limit grupları `auth` 5/dk b5 · `read` 600/dk b100 · `write` 120/dk b30 · `admin` 60/dk b20 · tenant 3000/dk b500 (ADR-0006; `apps/api/src/rate-limit/policy.ts`), liste `limit` 1–200 (ADR-0007) — bunları kaynaklardan al, tahmin etme.
 - **Dil**: repo dokümantasyonu Türkçe; senaryolar Türkçe, kod/sembol adları olduğu gibi.
 - **Format**: Markdown; tablo yalnızca matris için. Bir senaryo 5–12 satır; daha uzunsa ikiye böl.
 
@@ -78,5 +78,5 @@ Her senaryonun kimliği vardır: `SCN-<hedef>-<mod kısaltması>-<NNN>` (ör. `S
 - Plan'da olmayan bir uç noktayı, izni, event'i varmış gibi yazmak → `GAP` veya `PLANLANAN` olmalı
 - Tek tenant'lı senaryo seti
 - Mevcut testin zaten kapsadığı senaryoyu `EKSİK TEST` diye işaretlemek (önce testleri oku)
-- P4'e ertelenmiş şeyleri (liste: ADR-0005 §Uygulama notları → "Ertelenen") "test edilmeli" diye listelemek — bunlar bilinçli erteleme; ancak `product` modunda "kullanıcı bunu bekler" notu düşülebilir
+- ADR'lerde bilinçli ertelenmiş şeyleri (liste: ilgili ADR'nin "Ertelenen" satırı — 0004, 0005; ör. envelope encryption M5, zod-openapi) "test edilmeli" diye listelemek — bunlar bilinçli erteleme; ancak `product` modunda "kullanıcı bunu bekler" notu düşülebilir
 - Seed modunda gerçek kişi adı, gerçek şirket adı, gerçek e-posta alan adı kullanmak — evren tamamen kurgusal (`*.example`, `*.test`)

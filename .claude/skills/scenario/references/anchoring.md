@@ -42,9 +42,9 @@ Bu dosya repo'daki "gerçeğin" nerede olduğunu söyler. Yollar kesin değilse 
 
 Bir senaryoyu `EKSİK TEST` diye işaretlemeden önce bu dosyalarda `Grep` yap. Matris CSV'nin sütun başlıklarını oku; `test` modunda ürettiğin CSV aynı sütunları kullanmalı ki mevcut test runner'a doğrudan eklenebilsin.
 
-## Bilinçli ertelenenler (P4 / sonraki milestone)
+## Bilinçli ertelenenler (sonraki milestone)
 
-Bilinçli ertelenenler tek yerde: `docs/adr/0005-authentication.md` §Uygulama notları → "Ertelenen" satırı (M7-P4) ve plan dosyalarının "Eksik / ertelenen" listeleri. Listeyi buraya kopyalama; oradan oku. Bunlar senaryoda `ERTELENDİ (P4)` etiketiyle geçer, `GAP` değil.
+Bilinçli ertelenenler tek yerde: ilgili ADR'nin "Ertelenen" satırı (`docs/adr/0004-authz-model.md`, `docs/adr/0005-authentication.md` §Uygulama notları) ve plan dosyalarının "Eksik / ertelenen" listeleri (ör. envelope encryption M5, zod-openapi, tenant silme). M7-P4 sertleştirmesi (rate limit, CSRF token, CORS, header'lar, redaction, Redis AUTH, cursor, DB zaman aşımı) **uygulandı** — artık senaryo konusudur, erteleme değil. Listeyi buraya kopyalama; oradan oku. Ertelenenler senaryoda `ERTELENDİ` etiketiyle geçer, `GAP` değil.
 
 ## Henüz olmayan modüller
 

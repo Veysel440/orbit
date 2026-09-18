@@ -63,7 +63,7 @@ Zaman notu: adım 4 → 6 arasında invalidation ≤ 1 s; Emre aynı saniyede de
 
 Kurallar:
 - Her akışta **en az bir adım ters gider** ya da beklenmedik bir şey olur. Pürüzsüz akış gerçekçi değil.
-- Her akışta eşlemesi olmayan adım `GAP`, sonraki fazda olan adım `PLANLANAN`, bilinçli ertelenmiş `ERTELENDİ (P4)`.
+- Her akışta eşlemesi olmayan adım `GAP`, sonraki fazda olan adım `PLANLANAN`, bilinçli ertelenmiş (ADR "Ertelenen" satırı) `ERTELENDİ`.
 - Süre ve sıklık yaz: "ayda bir" olan akış ile "günde 50" olan akış farklı önceliktedir.
 - Hedef başına 5–8 akış. En az biri globex'te, en az biri nova'da geçer. En az biri API token ile (insan değil, CI/script) yapılır.
 

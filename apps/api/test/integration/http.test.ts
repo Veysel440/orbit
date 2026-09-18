@@ -13,8 +13,6 @@ import { loadConfig } from '../../src/config.js';
 import { wireIdentity } from '../../src/identity.js';
 import { API_TEST_DB } from './global-setup.js';
 
-const CSRF = { 'x-requested-with': 'orbit' };
-
 describe('apps/api full stack (real Postgres, dev login, identity routes)', () => {
   const urls = resolveTestDbUrls(API_TEST_DB);
   let db: DbConnection;
@@ -63,6 +61,17 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
 
   const cookieOf = (setCookie: unknown) =>
     String(setCookie).split(';')[0]!.slice('orbit_sid='.length);
+  // E1: dev-login yanıtı oturumun CSRF token'ını taşır; çerez → token eşlemesi mutasyonlarda başlık olur
+  const csrfTokens = new Map<string, string>();
+  const remember = (login: {
+    headers: Record<string, unknown>;
+    json: () => { csrfToken: string };
+  }): string => {
+    const cookie = cookieOf(login.headers['set-cookie']);
+    csrfTokens.set(cookie, login.json().csrfToken);
+    return cookie;
+  };
+  const csrfOf = (cookie: string) => ({ 'x-csrf-token': csrfTokens.get(cookie)! });
 
   it('#13 invite → dev login activates → /me → groups via HTTP → CSRF → outbox rows; header + cookie attributes', async () => {
     // davetli admin dev-login ile aktifleşir
@@ -77,7 +86,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
     expect(setCookie).toMatch(/^orbit_sid=/);
     expect(setCookie).toMatch(/HttpOnly/);
     expect(setCookie).toMatch(/SameSite=Lax/);
-    const cookie = cookieOf(login.headers['set-cookie']);
+    const cookie = remember(login);
 
     const me = await app.inject({ method: 'GET', url: '/me', cookies: { orbit_sid: cookie } });
     expect(me.statusCode).toBe(200);
@@ -95,7 +104,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: csrfOf(cookie),
       payload: { email: `bob-${slug}@example.test`, name: 'Bob' },
     });
     expect(invited.statusCode).toBe(201);
@@ -108,13 +117,14 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       payload: { name: 'qa' },
     });
     expect(noCsrf.statusCode).toBe(403);
-    expect(noCsrf.json().error.details).toEqual({ reason: 'CSRF_HEADER_REQUIRED' });
+    expect(noCsrf.json().error.details).toEqual({ reason: 'CSRF_TOKEN_MISSING' });
+    expect(login.json().csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
 
     const group = await app.inject({
       method: 'POST',
       url: '/groups',
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: csrfOf(cookie),
       payload: { name: 'qa' },
     });
     expect(group.statusCode).toBe(201);
@@ -123,7 +133,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'PUT',
       url: `/groups/${groupId}/members`,
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: csrfOf(cookie),
       payload: { userIds: [adminId, bobId] },
     });
     expect(put.statusCode).toBe(200);
@@ -175,12 +185,12 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       payload: { tenant: slug, email: `bob-${slug}@example.test` },
     });
     expect(bobLogin.statusCode).toBe(200);
-    const bobCookie = cookieOf(bobLogin.headers['set-cookie']);
+    const bobCookie = remember(bobLogin);
     const bobInvite = await app.inject({
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: bobCookie },
-      headers: CSRF,
+      headers: csrfOf(bobCookie),
       payload: { email: 'x@example.test' },
     });
     expect(bobInvite.statusCode).toBe(403);
@@ -199,7 +209,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'POST',
       url: '/me/api-tokens',
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: csrfOf(cookie),
       payload: { name: 'ci', scopes: ['read'] },
     });
     expect(minted.statusCode).toBe(201);
@@ -241,7 +251,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'POST',
       url: '/auth/logout',
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: csrfOf(cookie),
     });
     expect(logout.statusCode).toBe(204);
     expect(String(logout.headers['set-cookie'])).toMatch(/orbit_sid=;/);
@@ -312,7 +322,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       url: '/auth/dev/login',
       payload: { tenant: slug, email: `admin-${slug}@example.test` },
     });
-    const admin = cookieOf(login.headers['set-cookie']);
+    const admin = remember(login);
     // tenants.create (beforeAll) aynı tx'te provisioning yaptı: 3 yerleşik rol + Default (46 grant)
     const [counts] = await truth<[{ roles: number; grants: number }]>`
       SELECT (SELECT count(*)::int FROM project_roles WHERE tenant_id = ${tenantId}) AS roles,
@@ -332,7 +342,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: admin },
-      headers: CSRF,
+      headers: csrfOf(admin),
       payload: { email: `dev-${slug}@example.test`, name: 'Dev' },
     });
     const devId = invited.json().user.id as string;
@@ -341,7 +351,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       url: '/auth/dev/login',
       payload: { tenant: slug, email: `dev-${slug}@example.test` },
     });
-    const dev = cookieOf(devLogin.headers['set-cookie']);
+    const dev = remember(devLogin);
     const projectId = uuidv7();
 
     // dev: proje görünmez (browse yok) → 404 + requestId
@@ -358,7 +368,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'POST',
       url: '/permission-schemes',
       cookies: { orbit_sid: admin },
-      headers: CSRF,
+      headers: csrfOf(admin),
       payload: { name: 'Locked', copyFromSchemeId: defaultScheme.id },
     });
     expect(created.statusCode).toBe(201);
@@ -379,7 +389,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
         method: 'DELETE',
         url: `/permission-schemes/${schemeId}/grants/${grant.id}`,
         cookies: { orbit_sid: admin },
-        headers: CSRF,
+        headers: csrfOf(admin),
       });
       expect(removed.statusCode).toBe(204);
     }
@@ -387,7 +397,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'PUT',
       url: `/projects/${projectId}/permission-scheme`,
       cookies: { orbit_sid: admin },
-      headers: CSRF,
+      headers: csrfOf(admin),
       payload: { schemeId },
     });
     expect(assigned.json()).toEqual({ schemeId, inherited: false });
@@ -401,7 +411,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'PUT',
       url: `/projects/${projectId}/roles/${devRole.id}/actors`,
       cookies: { orbit_sid: admin },
-      headers: CSRF,
+      headers: csrfOf(admin),
       payload: { actors: [{ type: 'user', id: devId }] },
     });
     expect(actors.json()).toEqual({ added: [{ type: 'user', id: devId }], removed: [] });
@@ -426,7 +436,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'PUT',
       url: `/projects/${projectId}/roles/${devRole.id}/actors`,
       cookies: { orbit_sid: dev },
-      headers: CSRF,
+      headers: csrfOf(dev),
       payload: { actors: [] },
     });
     expect(denied.statusCode).toBe(403);
@@ -442,7 +452,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
           method: 'DELETE',
           url: `/permission-schemes/${schemeId}`,
           cookies: { orbit_sid: admin },
-          headers: CSRF,
+          headers: csrfOf(admin),
         })
       ).statusCode,
     ).toBe(409);
@@ -450,7 +460,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       method: 'PUT',
       url: `/projects/${projectId}/permission-scheme`,
       cookies: { orbit_sid: admin },
-      headers: CSRF,
+      headers: csrfOf(admin),
       payload: { schemeId: null },
     });
     expect(
@@ -459,7 +469,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
           method: 'DELETE',
           url: `/permission-schemes/${schemeId}`,
           cookies: { orbit_sid: admin },
-          headers: CSRF,
+          headers: csrfOf(admin),
         })
       ).statusCode,
     ).toBe(204);

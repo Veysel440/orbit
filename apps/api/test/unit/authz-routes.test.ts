@@ -9,7 +9,6 @@ import { createFixture, type Fixture } from './fixture.js';
  * 409 (tekrar); yanıt şekilleri; 404/403 politikası (docs/api/README.md). Cache: sabit saat → L1 500 ms
  * içinde; invalidation consumer'ı unit'te yok, bu yüzden her senaryo kendi (kullanıcı, proje) çiftini kullanır.
  */
-const CSRF = { 'x-requested-with': 'orbit' };
 
 function client(f: Fixture) {
   return {
@@ -24,7 +23,7 @@ function client(f: Fixture) {
       f.app.inject({
         method,
         url,
-        headers: { cookie: `orbit_sid=${cookie}`, ...CSRF },
+        headers: { cookie: `orbit_sid=${cookie}`, ...f.csrfFor(cookie) },
         ...(body === undefined ? {} : { payload: body }),
       }),
   };

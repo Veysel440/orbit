@@ -14,6 +14,7 @@ import {
   createPlainFlowCookieCodec,
   createTestCursorCodec,
   fakeTx,
+  TEST_CSRF_KEY,
   type FakeOidcPort,
   type InMemoryIdentityStore,
   type InMemoryOutbox,
@@ -52,6 +53,7 @@ export function createWorld(options: { trustEmail?: boolean; devLogin?: boolean 
     oidc,
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
     cursors: createTestCursorCodec(),
+    csrfKey: TEST_CSRF_KEY,
     oidcSettings: {
       redirectUri: 'http://localhost:4000/auth/oidc/callback',
       scopes: 'openid email profile',

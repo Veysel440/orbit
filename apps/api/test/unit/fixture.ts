@@ -22,6 +22,7 @@ import {
   createPlainFlowCookieCodec,
   createTestCursorCodec,
   issueTestSession,
+  TEST_CSRF_KEY,
   type InMemoryIdentityStore,
 } from '@orbit/identity/testing';
 import type { FastifyInstance } from 'fastify';
@@ -63,6 +64,19 @@ export interface Fixture {
     isTenantAdmin?: boolean;
   }): string;
   cookieFor(userId: string): Promise<string>;
+  /**
+   * Oturum + CSRF (ADR-0005 E1): `cookies` doğrudan `inject`'e, `csrf` mutasyon `headers`'ına yayılır
+   * (`X-CSRF-Token` = HMAC(sessionId) — sabit test anahtarıyla).
+   */
+  sessionFor(userId: string): Promise<{
+    sessionId: string;
+    cookie: string;
+    cookies: { orbit_sid: string };
+    csrfToken: string;
+    csrf: { 'x-csrf-token': string };
+  }>;
+  /** `cookieFor` ile alınmış çerezin oturumuna ait `X-CSRF-Token` başlığı (in-memory oturum tablosundan). */
+  csrfFor(cookie: string): { 'x-csrf-token': string };
   /** authz tenant varsayılanları (üretimde identity createTenant tx'inde). */
   provision(): Promise<ProvisionResult>;
 }
@@ -76,6 +90,8 @@ export interface FixtureOptions {
   trustProxy?: boolean | string[];
   /** `warn`+ log satırlarını `fixture.logs`'a toplar (varsayılan: logger kapalı). */
   captureLogs?: boolean;
+  /** ADR-0005 E2 allowlist; verilmezse CORS plugin'i kaydedilmez. */
+  cors?: { origins: readonly string[] };
 }
 
 export async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
@@ -88,6 +104,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
     oidc: createFakeOidcPort(),
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
     cursors: createTestCursorCodec(),
+    csrfKey: TEST_CSRF_KEY,
     oidcSettings: {
       redirectUri: 'http://localhost:4000/auth/oidc/callback',
       scopes: 'openid email profile',
@@ -133,6 +150,8 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       }
     : undefined;
   const logs: CapturedLog[] = [];
+  /** `cookieFor` çerezi → oturum id (CSRF token modül yüzeyinden: `identity.auth.csrfTokenFor`). */
+  const sessionIdByCookie = new Map<string, string>();
   const app = await buildApp({
     logger: options.captureLogs
       ? {
@@ -153,6 +172,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       cookies: { secure: options.secure ?? false },
       ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
       ...(rateLimit ? { rateLimit } : {}),
+      ...(options.cors ? { cors: options.cors } : {}),
     },
   });
   await app.ready();
@@ -192,8 +212,34 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       });
       return id;
     },
-    cookieFor: async (userId) =>
-      (await issueTestSession(identity.deps, db, { tenantId, userId })).cookieValue,
+    cookieFor: async (userId) => {
+      const { sessionId, cookieValue } = await issueTestSession(identity.deps, db, {
+        tenantId,
+        userId,
+      });
+      sessionIdByCookie.set(cookieValue, sessionId);
+      return cookieValue;
+    },
+    sessionFor: async (userId) => {
+      const { sessionId, cookieValue } = await issueTestSession(identity.deps, db, {
+        tenantId,
+        userId,
+      });
+      sessionIdByCookie.set(cookieValue, sessionId);
+      const csrfToken = identity.auth.csrfTokenFor(sessionId);
+      return {
+        sessionId,
+        cookie: cookieValue,
+        cookies: { orbit_sid: cookieValue },
+        csrfToken,
+        csrf: { 'x-csrf-token': csrfToken },
+      };
+    },
+    csrfFor: (cookie) => {
+      const sessionId = sessionIdByCookie.get(cookie);
+      if (!sessionId) throw new Error('csrfFor: çerez cookieFor/sessionFor ile alınmalı');
+      return { 'x-csrf-token': identity.auth.csrfTokenFor(sessionId) };
+    },
     provision: () =>
       provisionTenantDefaults(
         fakeTx(tenantId),

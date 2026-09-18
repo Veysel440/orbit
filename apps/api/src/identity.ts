@@ -17,6 +17,8 @@ import type { ApiConfig } from './config.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** ADR-0007 §2: cursor HMAC anahtarı — flow çerezi (`orbit-auth-flow-v1`) ve CSRF türevlerinden bağımsız. */
 const CURSOR_HKDF_INFO = 'orbit-cursor-v1';
+/** ADR-0005 E1: oturuma bağlı CSRF token anahtarı (aynı sırdan ayrı amaç). */
+const CSRF_HKDF_INFO = 'orbit-csrf-v1';
 
 /** `AUTH_SECRET`'ten amaç bağlı 32 baytlık anahtar (HKDF-SHA256; `info` amacı ayırır, tuz yok). */
 export function deriveKey(authSecret: string, info: string): Uint8Array {
@@ -56,6 +58,7 @@ export function wireIdentity(options: IdentityWiringOptions): {
     oidc,
     flowCookie: createJweFlowCookieCodec(config.AUTH_SECRET),
     cursors: createCursorCodec(deriveKey(config.AUTH_SECRET, CURSOR_HKDF_INFO)),
+    csrfKey: deriveKey(config.AUTH_SECRET, CSRF_HKDF_INFO),
     oidcSettings: {
       redirectUri: config.OIDC_REDIRECT_URI,
       scopes: config.OIDC_SCOPES,

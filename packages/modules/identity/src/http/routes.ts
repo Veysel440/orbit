@@ -15,6 +15,7 @@ import {
   UpdateProfileInput,
   UpdateTenantInput,
   parseOrThrow,
+  type DevLoginResponse,
   type RequestContext,
 } from '@orbit/contracts';
 import type { DbConnection, TenantTx } from '@orbit/db';
@@ -172,11 +173,13 @@ export async function registerIdentityRoutes(
           });
         }
         setSessionCookie(reply, result.value.sessionCookieValue, result.value.expiresAt);
-        return {
+        const response: DevLoginResponse = {
           tenantId: result.value.tenantId,
           userId: result.value.userId,
           expiresAt: result.value.expiresAt.toISOString(),
+          csrfToken: identity.auth.csrfTokenFor(result.value.sessionId),
         };
+        return response;
       });
     }
 

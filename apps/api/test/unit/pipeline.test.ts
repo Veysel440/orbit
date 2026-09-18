@@ -3,8 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createFixture, type Fixture } from './fixture.js';
 
-const CSRF = { 'x-requested-with': 'orbit' };
-
 describe('request pipeline: authenticate → tenantContext → routes', () => {
   let f: Fixture;
   beforeAll(async () => {
@@ -51,31 +49,69 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
     expect(groups.statusCode).toBe(200);
   });
 
-  it('cookie-authenticated mutations require the X-Requested-With header (CSRF baseline); Bearer does not', async () => {
+  it('CSRF (ADR-0005 E1/E2): cookie mutations need X-CSRF-Token = HMAC(sessionId); missing → CSRF_TOKEN_MISSING, wrong → CSRF_TOKEN_INVALID; Bearer and GET/HEAD/OPTIONS are exempt', async () => {
+    // Arrange
     const alice = f.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
-    const cookie = await f.cookieFor(alice);
-    const blocked = await f.app.inject({
-      method: 'POST',
-      url: '/groups',
-      cookies: { orbit_sid: cookie },
-      payload: { name: 'qa' },
-    });
-    expect(blocked.statusCode).toBe(403);
-    expect(blocked.json().error.details).toEqual({ reason: 'CSRF_HEADER_REQUIRED' });
+    const session = await f.sessionFor(alice);
+    const other = await f.sessionFor(
+      f.addUser({ email: 'mallory@acme.test', isTenantAdmin: true }),
+    );
+
+    // Act / Assert — başlık yok → 403 CSRF_TOKEN_MISSING (boş başlık da)
+    for (const headers of [{}, { 'x-csrf-token': '' }]) {
+      const blocked = await f.app.inject({
+        method: 'POST',
+        url: '/groups',
+        cookies: session.cookies,
+        headers,
+        payload: { name: 'qa' },
+      });
+      expect(blocked.statusCode).toBe(403);
+      expect(blocked.json().error.details).toEqual({ reason: 'CSRF_TOKEN_MISSING' });
+    }
+    // kurcalanmış / başka oturumun token'ı → 403 CSRF_TOKEN_INVALID (oturum yine geçerli)
+    const flipped = `${session.csrfToken.slice(0, -1)}${session.csrfToken.endsWith('A') ? 'B' : 'A'}`;
+    for (const token of [flipped, other.csrfToken, 'x'.repeat(200)]) {
+      const invalid = await f.app.inject({
+        method: 'POST',
+        url: '/groups',
+        cookies: session.cookies,
+        headers: { 'x-csrf-token': token },
+        payload: { name: 'qa' },
+      });
+      expect(invalid.statusCode).toBe(403);
+      expect(invalid.json().error.details).toEqual({ reason: 'CSRF_TOKEN_INVALID' });
+    }
+    // doğru token → 201
     const created = await f.app.inject({
       method: 'POST',
       url: '/groups',
-      cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      cookies: session.cookies,
+      headers: session.csrf,
       payload: { name: 'qa' },
     });
     expect(created.statusCode).toBe(201);
+    // /me çerezle: csrfToken = oturumun token'ı; opak base64url (43 karakter)
+    const me = await f.app.inject({ method: 'GET', url: '/me', cookies: session.cookies });
+    expect(me.json().csrfToken).toBe(session.csrfToken);
+    expect(me.json().csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(other.csrfToken).not.toBe(session.csrfToken);
+    // GET/HEAD/OPTIONS çerezle, başlıksız → geçer (yan etkisiz metotlar muaf)
+    for (const method of ['GET', 'HEAD'] as const) {
+      const res = await f.app.inject({ method, url: '/groups', cookies: session.cookies });
+      expect(res.statusCode, method).toBe(200);
+    }
+    expect(
+      (await f.app.inject({ method: 'OPTIONS', url: '/groups', cookies: session.cookies }))
+        .statusCode,
+    ).not.toBe(403);
 
+    // Bearer: çerez dikkate alınmaz, CSRF başlığı gerekmez; /me.csrfToken null
     const minted = await f.app.inject({
       method: 'POST',
       url: '/me/api-tokens',
-      cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      cookies: session.cookies,
+      headers: session.csrf,
       payload: { name: 'ci', scopes: ['admin'] },
     });
     expect(minted.statusCode).toBe(201);
@@ -87,11 +123,17 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
       payload: { name: 'ops' },
     });
     expect(viaToken.statusCode).toBe(201);
+    const meViaToken = await f.app.inject({
+      method: 'GET',
+      url: '/me',
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+    expect(meViaToken.json().csrfToken).toBeNull();
     const badBearer = await f.app.inject({
       method: 'GET',
       url: '/me',
       headers: { authorization: 'Bearer nope' },
-      cookies: { orbit_sid: cookie },
+      cookies: session.cookies,
     });
     expect(badBearer.statusCode).toBe(401); // geçersiz Bearer çereze düşmez
     const tokenMint = await f.app.inject({
@@ -102,6 +144,30 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
     });
     expect(tokenMint.statusCode).toBe(403);
     expect(tokenMint.json().error.details).toEqual({ reason: 'SESSION_REQUIRED' });
+
+    // logout da mutasyondur: token ister; doğru token ile 204 ve oturum ölünce token işe yaramaz
+    const logoutMissing = await f.app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      cookies: session.cookies,
+    });
+    expect(logoutMissing.statusCode).toBe(403);
+    expect(logoutMissing.json().error.details).toEqual({ reason: 'CSRF_TOKEN_MISSING' });
+    const logout = await f.app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      cookies: session.cookies,
+      headers: session.csrf,
+    });
+    expect(logout.statusCode).toBe(204);
+    const afterLogout = await f.app.inject({
+      method: 'POST',
+      url: '/groups',
+      cookies: session.cookies,
+      headers: session.csrf,
+      payload: { name: 'zombie' },
+    });
+    expect(afterLogout.statusCode).toBe(401);
   });
 
   it('suspended members can read /me and log out but member routes answer 403 MEMBERSHIP_SUSPENDED', async () => {
@@ -121,7 +187,7 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
       method: 'POST',
       url: '/auth/logout',
       cookies: { orbit_sid: cookie },
-      headers: CSRF,
+      headers: f.csrfFor(cookie),
     });
     expect(logout.statusCode).toBe(204);
     expect(String(logout.headers['set-cookie'])).toMatch(/orbit_sid=;/);
@@ -140,7 +206,7 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: bobCookie },
-      headers: CSRF,
+      headers: f.csrfFor(bobCookie),
       payload: { email: 'new@acme.test' },
     });
     expect(forbidden.statusCode).toBe(403);
@@ -148,7 +214,7 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: aliceCookie },
-      headers: CSRF,
+      headers: f.csrfFor(aliceCookie),
       payload: { email: 'New@Acme.test' },
     });
     expect(invited.statusCode).toBe(201);
@@ -157,7 +223,7 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
       method: 'POST',
       url: '/members/invite',
       cookies: { orbit_sid: aliceCookie },
-      headers: CSRF,
+      headers: f.csrfFor(aliceCookie),
       payload: { email: 'not-an-email', extra: 1 },
     });
     expect(invalid.statusCode).toBe(422);
@@ -197,6 +263,7 @@ describe('dev login + cookie attributes', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ userId: erin, tenantId: f.tenantId });
+    expect(res.json().csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/); // E1: dev-login yanıtında CSRF token
     const setCookie = String(res.headers['set-cookie']);
     expect(setCookie).toMatch(/^orbit_sid=/);
     expect(setCookie).toMatch(/HttpOnly/);

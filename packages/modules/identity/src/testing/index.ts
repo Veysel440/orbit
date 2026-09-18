@@ -17,6 +17,8 @@ export const TEST_CURSOR_KEY: Uint8Array = new Uint8Array(32).fill(7);
 export function createTestCursorCodec(): CursorCodec {
   return createCursorCodec(TEST_CURSOR_KEY);
 }
+/** Sabit CSRF anahtarı (ADR-0005 E1): testler oturum token'ını üretip yanlış oturumla karşılaştırabilsin. */
+export const TEST_CSRF_KEY: Uint8Array = new Uint8Array(32).fill(11);
 /** Liste kataloğu (cursor `s` + arity) — yalnızca testlerin "yabancı cursor" üretmesi için; üretimde identity içi. */
 export { LIST_SORTS, type ListSort, type ListSpec } from '../application/pagination.js';
 

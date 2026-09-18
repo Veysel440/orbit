@@ -22,7 +22,7 @@ src/
   `/me/browsable-projects`): `docs/modules/M7-authz.plan.md` §9, 404/403 politikası `docs/api/README.md`
 - Redis (`REDIS_URL`) authz L2 cache'i içindir; erişilemezse kararlar DB'den hesaplanır (WARN, 30 sn seyreltme) — asla deny/fail-open.
 - Yerel giriş: `.env` `AUTH_DEV_LOGIN=true` → `pnpm db:seed` → `POST /auth/dev/login {"tenant":"acme","email":"alice@acme.test"}`
-  (yanıt `Set-Cookie: orbit_sid=…`; sonraki isteklerde çerez + mutasyonlarda `X-Requested-With: orbit`)
+  (yanıt `Set-Cookie: orbit_sid=…` + gövdede `csrfToken`; sonraki isteklerde çerez + mutasyonlarda `X-CSRF-Token: <csrfToken>`)
 - Test: `pnpm --filter @orbit/api test` (unit; in-memory identity + authz ile pipeline ve authz route'ları) · `test:int` (gerçek Postgres `orbit_test_api`; authz cache in-memory)
 - Her yanıt `x-request-id` (uuidv7) taşır; auth/me/token yanıtları `Cache-Control: no-store`.
 - Hata gövdesi: `{ "error": { "code", "message", "details?", "requestId" } }` — durum kodu tablosu: `docs/api/README.md`

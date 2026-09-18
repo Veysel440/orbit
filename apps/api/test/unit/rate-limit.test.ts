@@ -7,7 +7,6 @@ import { createMemoryRateLimiter } from '../../src/rate-limit/memory-rate-limite
 import type { RateLimitPolicy } from '../../src/rate-limit/policy.js';
 import { createFixture, type Fixture } from './fixture.js';
 
-const CSRF = { 'x-requested-with': 'orbit' };
 const RATE_HEADERS = [
   'ratelimit-limit',
   'ratelimit-remaining',
@@ -219,7 +218,7 @@ describe('rate-limit plugin: groups, keys, headers, 429 contract', () => {
         method: 'POST',
         url: '/groups',
         cookies: { orbit_sid: cookie },
-        headers: CSRF,
+        headers: f.csrfFor(cookie),
         payload: { name },
       });
 
@@ -242,7 +241,7 @@ describe('rate-limit plugin: groups, keys, headers, 429 contract', () => {
         method: 'PATCH',
         url: '/me',
         cookies: { orbit_sid: cookie },
-        headers: CSRF,
+        headers: f.csrfFor(cookie),
         payload: { name: 'Carol' },
       });
 
@@ -265,7 +264,7 @@ describe('rate-limit plugin: groups, keys, headers, 429 contract', () => {
         method: 'POST',
         url: '/me/api-tokens',
         cookies: { orbit_sid: cookie },
-        headers: CSRF,
+        headers: f.csrfFor(cookie),
         remoteAddress: '10.0.0.44',
         payload: { name: 'ci', scopes: ['read'] },
       });
@@ -472,8 +471,7 @@ describe('route tags (ADR-0006 §3.5) — the RateLimit-Policy header reveals th
       method,
       url,
       remoteAddress: '10.0.0.77',
-      ...(cookie ? { cookies: { orbit_sid: cookie } } : {}),
-      headers: CSRF,
+      ...(cookie ? { cookies: { orbit_sid: cookie }, headers: f.csrfFor(cookie) } : {}),
       ...(method === 'GET' || method === 'DELETE'
         ? {}
         : {
@@ -677,7 +675,7 @@ describe('rate-limit plugin: limiter failure (Redis down) — fail-open with fal
         method: 'POST',
         url: '/me/api-tokens',
         cookies: { orbit_sid: cookie },
-        headers: CSRF,
+        headers: f.csrfFor(cookie),
         payload: { name: 'ci', scopes: ['read'] },
       });
 

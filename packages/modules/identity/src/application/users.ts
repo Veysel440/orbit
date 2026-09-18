@@ -9,6 +9,7 @@ import {
 } from '@orbit/contracts';
 import type { DbExecutor } from '@orbit/db';
 
+import { csrfTokenFor } from '../domain/csrf.js';
 import { profileChanges } from '../domain/user.js';
 import type { AuthState } from './auth/types.js';
 import { assertCanWrite, isTenantAdmin, type CommandCtx } from './context.js';
@@ -62,6 +63,8 @@ export async function me(
       ctx.auth.kind === 'api_token'
         ? { kind: ctx.actor.kind, scopes: ctx.auth.scopes }
         : { kind: ctx.actor.kind },
+    // E1: token yalnızca oturuma bağlı; Bearer istekler CSRF'ten muaf → null
+    csrfToken: ctx.auth.kind === 'session' ? csrfTokenFor(deps.csrfKey, ctx.auth.sessionId) : null,
   };
 }
 

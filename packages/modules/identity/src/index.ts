@@ -50,6 +50,7 @@ import {
 } from './application/service-accounts.js';
 import { createTenant, getTenant, provisionTenant, updateTenant } from './application/tenants.js';
 import { getDisplayMany, me, resolveUsers, updateProfile } from './application/users.js';
+import { assertCsrfKey, csrfTokenFor, csrfTokenMatches } from './domain/csrf.js';
 import { DEFAULT_SESSION_POLICY, type SessionPolicy } from './domain/session.js';
 import { createDrizzleIdentityRepository } from './infrastructure/drizzle-repository.js';
 import { createOutboxAdapter } from './infrastructure/outbox-adapter.js';
@@ -69,6 +70,8 @@ export interface CreateIdentityOptions {
   flowCookie: FlowCookieCodec;
   /** Liste cursor'ları (ADR-0007): `createCursorCodec(HKDF(AUTH_SECRET, 'orbit-cursor-v1'))`; testte sabit anahtar. */
   cursors: CursorCodec;
+  /** CSRF token anahtarı (ADR-0005 E1): `HKDF(AUTH_SECRET, 'orbit-csrf-v1')`, ≥ 32 bayt; testte sabit anahtar. */
+  csrfKey: Uint8Array;
   oidcSettings: OidcSettings;
   webUrl: string;
   /** authz.provisionTenantDefaults (M7-P3); verilmezse no-op + warn. */
@@ -81,12 +84,14 @@ export interface CreateIdentityOptions {
 }
 
 export function createIdentity(options: CreateIdentityOptions) {
+  assertCsrfKey(options.csrfKey);
   const deps: IdentityDeps = {
     clock: options.clock,
     log: options.log,
     repo: options.repo ?? createDrizzleIdentityRepository(),
     outbox: options.outbox ?? createOutboxAdapter(options.clock),
     cursors: options.cursors,
+    csrfKey: new Uint8Array(options.csrfKey),
     oidc: options.oidc,
     flowCookie: options.flowCookie,
     provisioning: options.provisioning ?? noopProvisioning(options.log),
@@ -109,6 +114,11 @@ export function createIdentity(options: CreateIdentityOptions) {
       revokeOtherSessions: bind(deps, revokeOtherSessions),
       revokeAllSessionsOf: bind(deps, revokeAllSessionsOf),
       listMySessions: bind(deps, listMySessions),
+      /** Oturuma bağlı CSRF token'ı (E1) — `/me` ve dev-login yanıtında teslim edilir. */
+      csrfTokenFor: (sessionId: string) => csrfTokenFor(deps.csrfKey, sessionId),
+      /** Çerezli mutasyonda `X-CSRF-Token` doğrulaması (apps/api authenticate plugin'i). */
+      verifyCsrf: (sessionId: string, presented: string | undefined) =>
+        csrfTokenMatches(deps.csrfKey, sessionId, presented),
     },
     tenants: {
       create: bind(deps, createTenant),
@@ -210,13 +220,12 @@ export {
 export type { LoginClaims } from './domain/oidc-claims.js';
 export { DEFAULT_SESSION_POLICY, type SessionPolicy } from './domain/session.js';
 export {
-  CSRF_HEADER_NAME,
-  CSRF_HEADER_VALUE,
   FLOW_COOKIE_NAME,
   SECURE_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   parseBearer,
 } from './domain/credentials.js';
+export { CSRF_HEADER_NAME } from './domain/csrf.js';
 export { sanitizeReturnTo } from './domain/return-to.js';
 
 // ---- infrastructure adaptörleri ----

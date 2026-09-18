@@ -26,7 +26,7 @@ src/
 - **Kimlik doğrulama:** Bearer `orbt_<tenantId>_<secret>` öncelikli; yoksa çerez. Tek salt-okunur `db.tenant(tenantId)` tx'i
   (oturum/token + üyelik + kullanıcı + tenant). Üyelik her istekte taze; askıya alma → `member` seviyesinde 403.
 - **Route seviyeleri:** `public` · `authenticated` (`/auth/logout`, `/me`, `/me/sessions*`) · `member` (varsayılan; `request.ctx`).
-- **CSRF tabanı:** `SameSite=Lax` + çerezli mutasyonlarda `X-Requested-With: orbit`; web ve API aynı site olmalı ([docs/api/README.md](../../../docs/api/README.md)).
+- **CSRF:** `SameSite=Lax` + çerezli mutasyonlarda oturuma bağlı `X-CSRF-Token` (HMAC(sessionId); `/me` ve dev-login yanıtında `csrfToken`; ADR-0005 E1); Bearer ve GET/HEAD/OPTIONS muaf; web ve API aynı site olmalı ([docs/api/README.md](../../../docs/api/README.md)).
 - **Dev login:** `POST /auth/dev/login` yalnızca `AUTH_DEV_LOGIN=true` (prod'da imkânsız); OIDC ile aynı `finalizeLogin` yolu.
 
 ## Diğer modüller için API

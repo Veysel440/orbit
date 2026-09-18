@@ -59,8 +59,9 @@ export function createCliContext(provisioning?: TenantProvisioningPort): CliCont
       },
       open: async () => null,
     },
-    // CLI liste sayfalamaz; AUTH_SECRET dar şemada yok → süreç ömürlü rastgele anahtar (cursor üretilse de dışarı çıkmaz)
+    // CLI liste sayfalamaz, HTTP/çerez yok; AUTH_SECRET dar şemada yok → süreç ömürlü rastgele anahtarlar
     cursors: createCursorCodec(randomBytes(32)),
+    csrfKey: randomBytes(32),
     oidcSettings: { redirectUri: 'http://localhost/unused', scopes: 'openid', trustEmail: false },
     webUrl: 'http://localhost:3000',
     provisioning: provisioning ?? createTenantProvisioningPort({ clock: systemClock, log: cliLog }),

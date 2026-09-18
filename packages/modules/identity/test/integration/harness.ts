@@ -9,7 +9,12 @@ import {
   createOpenIdClientAdapter,
   type IdentityModule,
 } from '../../src/index.js';
-import { createTestCursorCodec, startMockIdp, type MockIdp } from '../../src/testing/index.js';
+import {
+  TEST_CSRF_KEY,
+  createTestCursorCodec,
+  startMockIdp,
+  type MockIdp,
+} from '../../src/testing/index.js';
 import { IDENTITY_TEST_DB } from './global-setup.js';
 
 export const REDIRECT_URI = 'http://localhost:4000/auth/oidc/callback';
@@ -57,6 +62,7 @@ export async function createHarness(
     }),
     flowCookie: createJweFlowCookieCodec('integration-test-secret-integration-test-secret'),
     cursors: createTestCursorCodec(),
+    csrfKey: TEST_CSRF_KEY,
     oidcSettings: {
       redirectUri: REDIRECT_URI,
       scopes: 'openid email profile',

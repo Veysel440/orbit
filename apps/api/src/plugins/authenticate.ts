@@ -2,7 +2,6 @@ import { ForbiddenError, UnauthorizedError, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 import {
   CSRF_HEADER_NAME,
-  CSRF_HEADER_VALUE,
   clearSessionCookieOptions,
   parseBearer,
   sessionCookieName,
@@ -12,6 +11,8 @@ import {
 import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
 
+import { isPreflightPassthrough } from './hardening.js';
+
 export interface AuthenticateOptions {
   db: DbConnection;
   identity: IdentityModule;
@@ -19,12 +20,19 @@ export interface AuthenticateOptions {
   clock: Clock;
 }
 
-const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+/**
+ * CSRF (ADR-0005 E1/E2): yalnızca ÇEREZLE kimliklenmiş MUTASYON istekleri denetlenir. Açık muafiyetler:
+ *   - Bearer API token: çerez dikkate alınmaz (ADR-0005 karar 5), tarayıcı otomatik ekleyemez → muaf
+ *   - GET/HEAD/OPTIONS: durum değiştirmez (route'lar yan etkisiz olmalı) → muaf; OPTIONS ayrıca kimlik denetimine hiç girmez
+ *     (`isPreflightPassthrough`: allowlist'teki preflight cors'ta 204, diğerleri 404)
+ * Başlık yok → 403 `CSRF_TOKEN_MISSING`; uyuşmuyor (başka oturumun token'ı dahil) → 403 `CSRF_TOKEN_INVALID`.
+ */
+const CSRF_CHECKED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * Pipeline adım 3 (M7): kimlik bilgisi → `request.auth`. Route `config.auth`:
  *   'public' → atla · 'authenticated' | 'member' (varsayılan) → kimlik şart (401).
- * Çerezle gelen mutasyon isteklerinde `X-Requested-With: orbit` zorunlu (CSRF tabanı, plan K8).
+ * Çerezli mutasyonda `X-CSRF-Token` = HMAC(sessionId) doğrulanır (yukarıdaki muafiyet notu).
  * Kayan `last_seen_at` dokunması yanıt gönderildikten sonra (auth tx'inin dışında).
  */
 async function authenticatePlugin(
@@ -34,10 +42,10 @@ async function authenticatePlugin(
   const cookieName = sessionCookieName(options.cookies);
 
   app.addHook('onRequest', async (request, reply) => {
-    // bilinmeyen route: 404 handler'ı kimlik istemez (route'un varlığı sır değil)
-    if (request.is404) return;
+    // bilinmeyen route (404 handler'ı kimlik istemez; route'un varlığı sır değil) ve OPTIONS → atla
+    if (isPreflightPassthrough(request)) return;
     const level = request.routeOptions.config.auth ?? 'member';
-    if (level === 'public' || request.method === 'OPTIONS') return;
+    if (level === 'public') return;
 
     const result = await options.identity.auth.authenticate(
       options.db,
@@ -54,15 +62,18 @@ async function authenticatePlugin(
       throw new UnauthorizedError();
     }
 
-    if (result.state.kind === 'session' && MUTATING.has(request.method)) {
-      const header = request.headers[CSRF_HEADER_NAME];
-      if (header !== CSRF_HEADER_VALUE) {
-        throw new ForbiddenError(
-          `Çerezli mutasyon isteği ${CSRF_HEADER_NAME}: ${CSRF_HEADER_VALUE} başlığı gerektirir`,
-          {
-            details: { reason: 'CSRF_HEADER_REQUIRED' },
-          },
-        );
+    if (result.state.kind === 'session' && CSRF_CHECKED_METHODS.has(request.method)) {
+      const raw = request.headers[CSRF_HEADER_NAME];
+      const presented = Array.isArray(raw) ? raw[0] : raw;
+      if (presented === undefined || presented === '') {
+        throw new ForbiddenError(`Çerezli mutasyon isteği ${CSRF_HEADER_NAME} başlığı gerektirir`, {
+          details: { reason: 'CSRF_TOKEN_MISSING' },
+        });
+      }
+      if (!options.identity.auth.verifyCsrf(result.state.sessionId, presented)) {
+        throw new ForbiddenError('CSRF token geçersiz (bu oturuma ait değil)', {
+          details: { reason: 'CSRF_TOKEN_INVALID' },
+        });
       }
     }
 

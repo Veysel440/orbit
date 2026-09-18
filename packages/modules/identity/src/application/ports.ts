@@ -283,6 +283,8 @@ export interface IdentityDeps {
   outbox: OutboxPort;
   /** Liste cursor'ları (ADR-0007): composition root `HKDF(AUTH_SECRET, 'orbit-cursor-v1')`; testte sabit anahtar. */
   cursors: CursorCodec;
+  /** Oturuma bağlı CSRF token anahtarı (ADR-0005 E1): `HKDF(AUTH_SECRET, 'orbit-csrf-v1')`, ≥ 32 bayt. */
+  csrfKey: Uint8Array;
   oidc: OidcPort;
   flowCookie: FlowCookieCodec;
   provisioning: TenantProvisioningPort;

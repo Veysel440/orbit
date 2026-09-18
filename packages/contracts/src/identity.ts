@@ -237,6 +237,19 @@ export interface MeResponse {
   membership: { status: MembershipStatus; isTenantAdmin: boolean };
   groupIds: string[];
   auth: { kind: (typeof ACTOR_KINDS)[number]; scopes?: readonly TokenScope[] };
+  /**
+   * Oturuma bağlı CSRF token'ı (ADR-0005 E1): çerezli mutasyon isteklerinde `X-CSRF-Token` başlığı olarak
+   * geri gönderilir; API token ile kimliklenmişse `null` (Bearer muaf).
+   */
+  csrfToken: string | null;
+}
+
+/** `POST /auth/dev/login` yanıtı (yalnızca prod dışı): çerez `Set-Cookie` ile, CSRF token gövdede. */
+export interface DevLoginResponse {
+  tenantId: string;
+  userId: string;
+  expiresAt: string;
+  csrfToken: string;
 }
 
 // ---------- event payload'ları (docs/events.md, identity satırları) ----------

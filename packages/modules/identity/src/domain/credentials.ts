@@ -17,9 +17,7 @@ export const SECURE_SESSION_COOKIE_NAME = '__Host-orbit_sid';
 export const FLOW_COOKIE_NAME = 'orbit_auth';
 export const API_TOKEN_PREFIX = 'orbt_';
 export const TOKEN_DISPLAY_PREFIX_LENGTH = 12;
-/** Çerezle gelen mutasyon isteklerinde zorunlu başlık (CSRF tabanı, plan K8). */
-export const CSRF_HEADER_NAME = 'x-requested-with';
-export const CSRF_HEADER_VALUE = 'orbit';
+// CSRF: `X-Requested-With: orbit` tabanı (K8) yerini oturuma bağlı HMAC token'a bıraktı → `domain/csrf.ts` (E1).
 
 const SECRET_RE = /^[A-Za-z0-9_-]{43}$/;
 const TENANT_HEX_RE = /^[0-9a-f]{32}$/;

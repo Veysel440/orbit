@@ -66,20 +66,38 @@ describe('connection timeouts (statement_timeout / idle_in_transaction_session_t
     expect(parseGucMs('nope')).toBeNull();
   });
 
-  it('a transaction idle longer than idle_in_transaction_session_timeout is terminated (25P03 / connection closed); the pool recovers', async () => {
+  it('a transaction idle longer than idle_in_transaction_session_timeout is terminated (25P03 / connection closed); other pools unaffected', async () => {
+    // Kurban havuz (max 1): sunucu boştaki tx'in bağlantısını kesince postgres.js `begin` reddeder (onclose yarışı) ama tx
+    // gövdesi hâlâ yaşar; gövde ölü sokete bir şey YAZMAMALI (postgres.js `closed()` → `socket = null`, ertelenmiş
+    // `nextWrite` yakalanmayan TypeError). Gövde kapıda bekler; havuz kapatılınca (`terminated` → CONNECTION_DESTROYED,
+    // soket yazımı yok) salınır.
+    const victim = createDb({
+      url: urls.app,
+      max: 1,
+      applicationName: 'orbit-db-int-victim',
+      idleInTransactionTimeoutMs: 1000,
+    });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let code: string | undefined;
+    const t0 = performance.now();
     try {
-      await db.sql.begin(async (tx) => {
+      await victim.sql.begin(async (tx) => {
         await tx`SELECT 1`;
-        await new Promise((resolve) => setTimeout(resolve, 3000)); // > 2500 ms boşta
-        await tx`SELECT 2`;
+        await gate; // > 1000 ms boşta → FATAL 25P03, soket kapanır
       });
     } catch (error) {
       code = (error as { code?: string }).code;
+    } finally {
+      await victim.close();
+      release();
     }
     expect(['25P03', 'CONNECTION_CLOSED', 'CONNECTION_ENDED', 'CONNECTION_DESTROYED']).toContain(
       code,
     );
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(900); // gerçekten zaman aşımıyla kesildi
     const [ok] = await db.sql<{ ok: number }[]>`SELECT 1 AS ok`;
     expect(ok?.ok).toBe(1);
   }, 15_000);

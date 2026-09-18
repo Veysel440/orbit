@@ -7,6 +7,8 @@ import {
   ok,
   type Result,
 } from '@orbit/core';
+import { isIP } from 'node:net';
+
 import { APP_DATABASE_URL_MESSAGE, isAppDatabaseUrl } from '@orbit/db';
 import { z } from 'zod';
 
@@ -53,8 +55,16 @@ export const apiEnvObject = z.object({
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   API_HOST: z.string().min(1).default('0.0.0.0'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-  /** Reverse proxy arkasında `X-Forwarded-*` güveni (Fastify trustProxy): `true` | `false` | ip/cidr listesi. */
-  TRUST_PROXY: z.string().default('false'),
+  /**
+   * Reverse proxy arkasında `X-Forwarded-*` güveni (Fastify trustProxy): `false` | proxy ip/cidr listesi (ya da
+   * `loopback`/`linklocal`/`uniquelocal` adları) | `true`. `true` TÜM hop'ları güvenilir sayar → `request.ip` = XFF'in
+   * en solundaki (istemcinin yazdığı) değer: `auth` rate limit IP kovası ve oturum IP'si istemci seçimli olur →
+   * production'da reddedilir. Hop sayısı desteklenmez (Fastify 5 sayısal değeri fail-closed = `false` sayar).
+   */
+  TRUST_PROXY: z.string().default('false').refine(isTrustProxyValue, {
+    message:
+      'TRUST_PROXY: true | false | virgüllü proxy ip/cidr listesi (ya da loopback/linklocal/uniquelocal) olmalı',
+  }),
   DATABASE_URL: z.url().refine(isAppDatabaseUrl, { message: APP_DATABASE_URL_MESSAGE }),
   /** authz etkin izin cache'i (L2) — M7-P3 ile zorunlu; istemci fail-fast (server.ts), Redis düşerse DB fallback. */
   REDIS_URL: z.url(),
@@ -103,75 +113,100 @@ export const apiEnvObject = z.object({
   SESSION_IDLE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
 });
 
+type RawApiEnv = z.output<typeof apiEnvObject>;
+type RefinementCtx = z.RefinementCtx<RawApiEnv>;
+
+/**
+ * Production'a özgü boot reddi (dev-login reddi `apiEnvSchema`'da, OIDC kontrolünden önce): rate limit kapalı,
+ * güvensiz Redis (E5), yer tutucu sır, http/localhost CORS. Tüm eksiklikler tek hatada listelenir (operatör bir turda görür).
+ */
+function refineProduction(env: RawApiEnv, ctx: RefinementCtx): void {
+  if (!env.RATE_LIMIT_ENABLED) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['RATE_LIMIT_ENABLED'],
+      message: 'RATE_LIMIT_ENABLED production ortamında kapatılamaz',
+    });
+  }
+  if (!env.REDIS_ALLOW_INSECURE && !isSecureRedisUrl(env.REDIS_URL)) {
+    ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: REDIS_INSECURE_MESSAGE });
+  }
+  // `true` = tüm hop'lar güvenilir → X-Forwarded-For istemci seçimli (auth IP kovası atlatılır — security-auditor Adım 4)
+  if (env.TRUST_PROXY.trim() === 'true') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TRUST_PROXY'],
+      message:
+        "TRUST_PROXY=true production'da X-Forwarded-For'u istemci seçimli yapar (auth rate limit IP kovası, oturum IP'si); proxy ip/cidr listesi verin",
+    });
+  }
+  // Secure çerez (+ __Host-) ve HSTS (E3) bu bayrağa bağlı; prod'da kapatılamaz (ADR-0005 karar 2)
+  if (env.AUTH_COOKIE_SECURE === 'false') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_COOKIE_SECURE'],
+      message:
+        "production'da AUTH_COOKIE_SECURE=false olamaz (Secure/__Host- çerez + HSTS — ADR-0005 karar 2, E3)",
+    });
+  }
+  // AUTH_SECRET flow çerezi, CSRF token'ı (E1) ve cursor imzasını (ADR-0007) türetir — yer tutucu ile dağıtım yasak
+  if (PLACEHOLDER_SECRET_RE.test(env.AUTH_SECRET)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_SECRET'],
+      message: 'AUTH_SECRET .env.example yer tutucusu olamaz (rastgele ≥ 32 bayt üretin)',
+    });
+  }
+  // CORS_ORIGINS unutulunca WEB_URL varsayılanı (http://localhost:3000) + credentials allowlist'te kalmasın
+  const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
+  for (const origin of isOk(origins) ? origins.value : []) {
+    const url = new URL(origin);
+    if (url.protocol !== 'https:' || LOCAL_HOSTNAMES.has(url.hostname)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CORS_ORIGINS'],
+        message: `production ortamında CORS_ORIGINS/WEB_URL https ve localhost dışı olmalı: ${origin}`,
+      });
+    }
+  }
+}
+
+/** Ortamdan bağımsız tutarlılık: OIDC şartı ve oturum süreleri. */
+function refineConsistency(env: RawApiEnv, ctx: RefinementCtx): void {
+  // Prod'da dev login zaten reddedildiğinden tek giriş yolu OIDC'dir: eksik OIDC_* aynı boot hatasında listelenir
+  const devLoginActive = env.AUTH_DEV_LOGIN && env.NODE_ENV !== 'production';
+  if (!devLoginActive) {
+    for (const key of ['OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET'] as const) {
+      if (!env[key]) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `${key} zorunlu (AUTH_DEV_LOGIN kapalıyken ve production'da OIDC yapılandırması şart)`,
+        });
+      }
+    }
+  }
+  if (env.SESSION_IDLE_DAYS > env.SESSION_TTL_DAYS) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['SESSION_IDLE_DAYS'],
+      message: 'SESSION_IDLE_DAYS, SESSION_TTL_DAYS değerini aşamaz',
+    });
+  }
+}
+
 export const apiEnvSchema = apiEnvObject
   .superRefine((env, ctx) => {
-    if (env.AUTH_DEV_LOGIN && env.NODE_ENV === 'production') {
+    // sıra: dev-login reddi → OIDC/oturum tutarlılığı → diğer prod kontrolleri (testler bu sırayı doğrular)
+    if (env.NODE_ENV === 'production' && env.AUTH_DEV_LOGIN) {
       ctx.addIssue({
         code: 'custom',
         path: ['AUTH_DEV_LOGIN'],
         message: 'AUTH_DEV_LOGIN production ortamında açılamaz',
       });
     }
-    // Prod'da dev login zaten reddedildiğinden tek giriş yolu OIDC'dir: eksik OIDC_* aynı boot hatasında listelenir
-    const devLoginActive = env.AUTH_DEV_LOGIN && env.NODE_ENV !== 'production';
-    if (!devLoginActive) {
-      for (const key of ['OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET'] as const) {
-        if (!env[key]) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [key],
-            message: `${key} zorunlu (AUTH_DEV_LOGIN kapalıyken ve production'da OIDC yapılandırması şart)`,
-          });
-        }
-      }
-    }
-    if (env.SESSION_IDLE_DAYS > env.SESSION_TTL_DAYS) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['SESSION_IDLE_DAYS'],
-        message: 'SESSION_IDLE_DAYS, SESSION_TTL_DAYS değerini aşamaz',
-      });
-    }
-    if (!env.RATE_LIMIT_ENABLED && env.NODE_ENV === 'production') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['RATE_LIMIT_ENABLED'],
-        message: 'RATE_LIMIT_ENABLED production ortamında kapatılamaz',
-      });
-    }
-    if (
-      env.NODE_ENV === 'production' &&
-      !env.REDIS_ALLOW_INSECURE &&
-      !isSecureRedisUrl(env.REDIS_URL)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['REDIS_URL'],
-        message: REDIS_INSECURE_MESSAGE,
-      });
-    }
-    if (env.NODE_ENV === 'production') {
-      // AUTH_SECRET flow çerezi, CSRF token'ı (E1) ve cursor imzasını (ADR-0007) türetir — yer tutucu ile dağıtım yasak
-      if (PLACEHOLDER_SECRET_RE.test(env.AUTH_SECRET)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['AUTH_SECRET'],
-          message: 'AUTH_SECRET .env.example yer tutucusu olamaz (rastgele ≥ 32 bayt üretin)',
-        });
-      }
-      // CORS_ORIGINS unutulunca WEB_URL varsayılanı (http://localhost:3000) + credentials allowlist'te kalmasın
-      const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
-      for (const origin of isOk(origins) ? origins.value : []) {
-        const url = new URL(origin);
-        if (url.protocol !== 'https:' || LOCAL_HOSTNAMES.has(url.hostname)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['CORS_ORIGINS'],
-            message: `production ortamında CORS_ORIGINS/WEB_URL https ve localhost dışı olmalı: ${origin}`,
-          });
-        }
-      }
-    }
+    refineConsistency(env, ctx);
+    if (env.NODE_ENV === 'production') refineProduction(env, ctx);
   })
   .transform((env, ctx) => {
     const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
@@ -193,10 +228,32 @@ export const apiEnvSchema = apiEnvObject
 
 export type ApiConfig = z.infer<typeof apiEnvSchema>;
 
+/** `@fastify/proxy-addr` ad kısayolları. */
+const TRUST_PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+/** Tek öğe: ad kısayolu, IPv4/IPv6 ya da `ip/önek` CIDR. */
+function isTrustProxyItem(item: string): boolean {
+  if (TRUST_PROXY_PRESETS.has(item)) return true;
+  const [ip, prefix, ...rest] = item.split('/');
+  if (rest.length > 0 || !ip || isIP(ip) === 0) return false;
+  if (prefix === undefined) return true;
+  const bits = Number(prefix);
+  return /^\d+$/.test(prefix) && bits <= (isIP(ip) === 4 ? 32 : 128);
+}
+
+/** `true` | `false` | boş | virgüllü liste (her öğe `isTrustProxyItem`). Boot'ta proxy-addr'ın TypeError'ı yerine okunur hata. */
+export function isTrustProxyValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === 'true' || trimmed === 'false' || trimmed === '') return true;
+  return trimmed.split(',').every((s) => isTrustProxyItem(s.trim()));
+}
+
+/** `true` | `false` | ip/cidr listesi (Fastify trustProxy; hop sayısı yok — bkz. `TRUST_PROXY` şema notu). */
 function parseTrustProxy(value: string): boolean | string[] {
-  if (value === 'true') return true;
-  if (value === 'false' || value.trim() === '') return false;
-  return value.split(',').map((s) => s.trim());
+  const trimmed = value.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false' || trimmed === '') return false;
+  return trimmed.split(',').map((s) => s.trim());
 }
 
 /**

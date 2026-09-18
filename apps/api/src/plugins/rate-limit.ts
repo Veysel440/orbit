@@ -94,7 +94,7 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
     request: FastifyRequest,
     reply: FastifyReply,
     group: RateLimitGroup,
-    targets: readonly LimitTarget[],
+    targets: LimitTargets,
     nowMs: number,
   ): Promise<{ outcome: RateLimitOutcome; policy: CompiledPolicy }> => {
     try {
@@ -107,7 +107,7 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
         warnThrottled(request, nowMs, error, 'rate limiter erişilemez: fail-closed (429)');
         reject(reply, {
           group,
-          scope: targets[0]!.scope,
+          scope: targets[0].scope,
           retryAfterMs: UNAVAILABLE_RETRY_AFTER_MS,
           reason: 'LIMITER_UNAVAILABLE',
         });
@@ -133,7 +133,7 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
     const targets = targetsFor(request, group, prefix);
     const nowMs = options.clock.now().getTime();
     const { outcome, policy } = await decide(request, reply, group, targets, nowMs);
-    const target = targets[outcome.index] ?? targets[0]!;
+    const target = targets[outcome.index] ?? targets[0];
     setRateLimitHeaders(reply, policy[target.slot], outcome);
     if (!outcome.allowed) {
       reject(reply, { group, scope: target.scope, retryAfterMs: outcome.retryAfterMs });
@@ -141,12 +141,11 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
   });
 }
 
+/** Bir kararın hedefleri: en az bir öğe (tuple tipi `targets[0]` için `!` gerektirmez). */
+type LimitTargets = readonly [LimitTarget, ...LimitTarget[]];
+
 /** Kimlikli: [aktör, tenant]; kimliksiz: [ip] (ADR-0006 §2). IP bilinmiyorsa ortak `unknown` kovası (fail-closed). */
-function targetsFor(
-  request: FastifyRequest,
-  group: RateLimitGroup,
-  prefix: string,
-): readonly LimitTarget[] {
+function targetsFor(request: FastifyRequest, group: RateLimitGroup, prefix: string): LimitTargets {
   const auth = request.auth;
   if (auth) {
     return [

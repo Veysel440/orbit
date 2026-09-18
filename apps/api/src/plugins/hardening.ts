@@ -1,7 +1,6 @@
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
-import { RATE_LIMIT_HEADERS, REQUEST_ID_HEADER } from '@orbit/contracts';
-import { CSRF_HEADER_NAME } from '@orbit/identity';
+import { CSRF_HEADER_NAME, RATE_LIMIT_HEADERS, REQUEST_ID_HEADER } from '@orbit/contracts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
@@ -53,7 +52,7 @@ export interface CorsOptions {
   origins: readonly string[];
 }
 
-/** Tarayıcı sözleşmesi tek kaynaktan: CSRF başlığı identity'den, istek kimliği ve RateLimit-* contracts'tan. */
+/** Tarayıcı sözleşmesi tek kaynaktan (`@orbit/contracts`): CSRF başlığı, istek kimliği, RateLimit-* / Retry-After. */
 export const CORS_ALLOWED_HEADERS = ['content-type', 'authorization', CSRF_HEADER_NAME] as const;
 export const CORS_EXPOSED_HEADERS = [
   REQUEST_ID_HEADER,

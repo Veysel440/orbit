@@ -225,7 +225,8 @@ export {
   SESSION_COOKIE_NAME,
   parseBearer,
 } from './domain/credentials.js';
-export { CSRF_HEADER_NAME } from './domain/csrf.js';
+// CSRF başlık adı tel sözleşmesi contracts'ta (web istemcisi identity'yi çekmez); burada yalnızca kolaylık yeniden dışa açımı
+export { CSRF_HEADER_NAME } from '@orbit/contracts';
 export { sanitizeReturnTo } from './domain/return-to.js';
 
 // ---- infrastructure adaptörleri ----

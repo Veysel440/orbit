@@ -581,7 +581,46 @@ describe('E1 TRUST_PROXY: X-Forwarded-For handling for the IP key', () => {
     }
   });
 
-  it('trustProxy:true keys on the first X-Forwarded-For hop — A passes 3, B passes 1, A’s 4th is 429', async () => {
+  it('trustProxy: CIDR list keys on the first untrusted hop from the right (what the proxy saw) — a client-written leftmost XFF value cannot open a fresh bucket', async () => {
+    // proxy (10.0.0.1, güvenilir) XFF'e EKLER: "<istemcinin yazdığı>, <proxy'nin gördüğü>" → ip = 203.0.113.5
+    const f = await createFixture({
+      devLogin: true,
+      trustProxy: ['10.0.0.0/8'],
+      rateLimit: { policy: { auth: { perMinute: 60, burst: 3 } } },
+    });
+    try {
+      f.addUser({ email: 'xff1@acme.test' });
+      const login = (xff: string) =>
+        f.app.inject({
+          method: 'POST',
+          url: '/auth/dev/login',
+          remoteAddress: '10.0.0.1',
+          headers: { 'x-forwarded-for': xff },
+          payload: { tenant: 'acme', email: 'xff1@acme.test' },
+        });
+
+      const responses = [
+        await login('198.51.100.1, 203.0.113.5'),
+        await login('198.51.100.2, 203.0.113.5'),
+        await login('198.51.100.3, 203.0.113.5'),
+        await login('198.51.100.4, 203.0.113.5'),
+      ];
+      expect(responses.map((r) => r.statusCode)).toEqual([200, 200, 200, 429]);
+      expect(responses[3]!.json().error.details).toEqual({
+        group: 'auth',
+        scope: 'ip',
+        retryAfterMs: 1000,
+      });
+      // proxy'nin gördüğü FARKLI istemci → kendi kovası (dolu başlar)
+      const other = await login('198.51.100.1, 203.0.113.6');
+      expect(other.statusCode).toBe(200);
+      expect(other.headers['ratelimit-remaining']).toBe('2');
+    } finally {
+      await f.app.close();
+    }
+  });
+
+  it('trustProxy:true keys on the LEFTMOST X-Forwarded-For hop (client-selectable — production config rejects it): A passes 3, B passes 1, A’s 4th is 429', async () => {
     const f = await createFixture({
       devLogin: true,
       trustProxy: true,

@@ -16,10 +16,12 @@ export {
 } from './pagination.js';
 
 export {
+  CSRF_HEADER_NAME,
   RATE_LIMIT_GROUPS,
   RATE_LIMIT_HEADERS,
   RATE_LIMIT_SCOPES,
   REQUEST_ID_HEADER,
+  RETRY_AFTER_HEADER,
   type RateLimitGroup,
   type RateLimitRouteConfig,
   type RateLimitScope,

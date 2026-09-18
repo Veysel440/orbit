@@ -5,8 +5,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
  * Sunucu durumu yok — oturum başına sabit, oturum değişince (login/rotasyon) değişir, DB'de saklanmaz.
  * Teslim: `GET /me` (`csrfToken`, yalnızca oturum) ve `POST /auth/dev/login` yanıtı. Ek çerez yok.
  * Saf: I/O yok; anahtar composition root'tan `HKDF(AUTH_SECRET, 'orbit-csrf-v1')` ile gelir.
+ * Başlık adı tel biçimi sözleşmesidir → `@orbit/contracts` `CSRF_HEADER_NAME` (identity index'i yeniden dışa açar).
  */
-export const CSRF_HEADER_NAME = 'x-csrf-token';
 const CSRF_KEY_MIN_BYTES = 32;
 /** Token base64url(32 bayt) = 43 karakter; üst sınır keyfî uzunlukta başlığı hash'lememek için (uzunluk sır değil, erken çıkış sızdırmaz). */
 const CSRF_TOKEN_MAX_LENGTH = 128;

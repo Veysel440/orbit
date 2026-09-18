@@ -1,12 +1,9 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import {
-  CSRF_HEADER_NAME,
-  assertCsrfKey,
-  csrfTokenFor,
-  csrfTokenMatches,
-} from '../../src/domain/csrf.js';
+import { CSRF_HEADER_NAME } from '@orbit/contracts';
+
+import { assertCsrfKey, csrfTokenFor, csrfTokenMatches } from '../../src/domain/csrf.js';
 import { createWorld } from './helpers.js';
 
 const KEY = new Uint8Array(32).fill(11);

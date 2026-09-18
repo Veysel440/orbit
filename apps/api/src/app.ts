@@ -18,6 +18,7 @@ export interface AppDeps {
   identity: IdentityModule;
   authz: AuthzModule;
   cookies: CookieSettings;
+  /** Fastify `trustProxy`: `false` | proxy ip/cidr listesi | `true` (prod'da config reddeder — XFF istemci seçimli). */
   trustProxy?: boolean | string[];
   /** ADR-0006; verilmezse plugin kaydedilmez (yalnızca test/duman). server.ts her zaman verir. */
   rateLimit?: Omit<RateLimitOptions, 'clock'>;

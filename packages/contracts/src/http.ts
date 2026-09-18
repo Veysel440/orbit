@@ -16,13 +16,22 @@ export type RateLimitScope = (typeof RATE_LIMIT_SCOPES)[number];
 /** Her yanıtta taşınan istek kimliği başlığı (uuidv7); CORS `exposedHeaders` ve web istemcisi aynı adı okur. */
 export const REQUEST_ID_HEADER = 'x-request-id';
 
+/**
+ * Oturuma bağlı CSRF token başlığı (ADR-0005 E1): çerezli mutasyon istekleri `GET /me` / dev-login yanıtındaki
+ * `csrfToken`'ı bu başlıkla geri gönderir. Tel biçimi sözleşmesi — web istemcisi identity paketini çekmeden okur.
+ */
+export const CSRF_HEADER_NAME = 'x-csrf-token';
+
+/** `Retry-After` (saniye): 429 (rate limit) ve 503 (`UNAVAILABLE`) yanıtlarında. */
+export const RETRY_AFTER_HEADER = 'retry-after';
+
 /** 429/RateLimit başlık adları (IETF draft `RateLimit-*`; küçük harf — HTTP başlıkları harf duyarsız). */
 export const RATE_LIMIT_HEADERS = {
   limit: 'ratelimit-limit',
   remaining: 'ratelimit-remaining',
   reset: 'ratelimit-reset',
   policy: 'ratelimit-policy',
-  retryAfter: 'retry-after',
+  retryAfter: RETRY_AFTER_HEADER,
 } as const;
 
 /** `RateLimitedError.details` — 429 gövdesi (`Retry-After` başlığı saniye, burada ms). */

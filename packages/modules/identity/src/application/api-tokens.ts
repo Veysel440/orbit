@@ -14,7 +14,7 @@ import {
   tokenDisplayPrefix,
 } from '../domain/credentials.js';
 import { API_TOKEN_LIMIT_PER_USER } from '../domain/group.js';
-import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
+import { assertCanWrite, assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toApiTokenDto } from './dto.js';
 import { eventFrom } from './events.js';
 import type { ApiTokenRecord, IdentityDeps } from './ports.js';
@@ -120,6 +120,8 @@ export async function revokeApiToken(
   ctx: CommandCtx,
   tokenId: string,
 ): Promise<void> {
+  // iptal bir mutasyondur: sızan `read` token sahibinin diğer token'larını iptal edemez (security-auditor Adım 4)
+  assertCanWrite(ctx);
   const token = await deps.repo.apiTokens.findById(ctx.tx, tokenId);
   if (!token) throw new NotFoundError('API token not found');
   if (token.userId !== ctx.actor.userId && !isTenantAdmin(ctx)) {

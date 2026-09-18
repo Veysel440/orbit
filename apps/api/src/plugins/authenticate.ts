@@ -1,7 +1,7 @@
+import { CSRF_HEADER_NAME } from '@orbit/contracts';
 import { ForbiddenError, UnauthorizedError, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 import {
-  CSRF_HEADER_NAME,
   clearSessionCookieOptions,
   parseBearer,
   sessionCookieName,

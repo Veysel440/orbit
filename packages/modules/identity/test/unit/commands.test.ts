@@ -276,6 +276,13 @@ describe('api tokens', () => {
     await expect(
       world.identity.apiTokens.revoke(world.ctxFor(carol), created.dto.id),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // iptal mutasyondur: `read` scope'lu token (sahibinin bile) iptal edemez; `write` scope eder
+    await expect(
+      world.identity.apiTokens.revoke(
+        world.ctxFor(bob, { actor: { userId: bob, kind: 'api_token', tokenScopes: ['read'] } }),
+        created.dto.id,
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', details: { reason: 'TOKEN_SCOPE' } });
     await world.identity.apiTokens.revoke(world.ctxFor(alice), created.dto.id);
     expect(
       (

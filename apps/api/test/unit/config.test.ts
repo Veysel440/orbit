@@ -70,6 +70,51 @@ describe('loadConfig', () => {
     expect(config.OIDC_REDIRECT_URI).toBe('https://api.orbit.example/auth/oidc/callback');
   });
 
+  it('TRUST_PROXY: boolean or validated ip/cidr list (hop counts rejected — Fastify treats numbers as fail-closed); `true` is rejected in production (X-Forwarded-For becomes client-selectable)', () => {
+    expect(loadConfig({ ...MINIMAL, TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true); // prod dışı serbest
+    expect(
+      loadConfig({ ...MINIMAL, TRUST_PROXY: 'loopback, 10.0.0.0/8, ::1' }).TRUST_PROXY,
+    ).toEqual(['loopback', '10.0.0.0/8', '::1']);
+    for (const bad of ['1', '10.0.0.0/33', 'proxy.internal', '10.0.0.1/8/1', 'yes']) {
+      expect(() => loadConfig({ ...MINIMAL, TRUST_PROXY: bad }), bad).toThrow(/TRUST_PROXY/);
+    }
+    const production = {
+      DATABASE_URL: APP_URL,
+      REDIS_URL: SECURE_REDIS,
+      WEB_URL: PROD_WEB,
+      AUTH_SECRET: SECRET,
+      OIDC_ISSUER: 'https://accounts.google.com',
+      OIDC_CLIENT_ID: 'cid',
+      OIDC_CLIENT_SECRET: 'csecret',
+      NODE_ENV: 'production',
+    };
+    expect(() => loadConfig({ ...production, TRUST_PROXY: 'true' })).toThrow(
+      /TRUST_PROXY.*istemci seçimli/,
+    );
+    expect(loadConfig({ ...production, TRUST_PROXY: '10.0.0.0/8' }).TRUST_PROXY).toEqual([
+      '10.0.0.0/8',
+    ]);
+    expect(loadConfig({ ...production }).TRUST_PROXY).toBe(false);
+  });
+
+  it('AUTH_COOKIE_SECURE=false is a boot error in production (Secure/__Host- cookie + HSTS); allowed outside', () => {
+    const production = {
+      DATABASE_URL: APP_URL,
+      REDIS_URL: SECURE_REDIS,
+      WEB_URL: PROD_WEB,
+      AUTH_SECRET: SECRET,
+      OIDC_ISSUER: 'https://accounts.google.com',
+      OIDC_CLIENT_ID: 'cid',
+      OIDC_CLIENT_SECRET: 'csecret',
+      NODE_ENV: 'production',
+    };
+    expect(() => loadConfig({ ...production, AUTH_COOKIE_SECURE: 'false' })).toThrow(
+      /AUTH_COOKIE_SECURE.*HSTS/,
+    );
+    expect(loadConfig({ ...production, AUTH_COOKIE_SECURE: 'true' }).AUTH_COOKIE_SECURE).toBe(true);
+    expect(loadConfig({ ...MINIMAL, AUTH_COOKIE_SECURE: 'false' }).AUTH_COOKIE_SECURE).toBe(false);
+  });
+
   it('requires DATABASE_URL, REDIS_URL and a 32+ char AUTH_SECRET', () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
     expect(() => loadConfig({ DATABASE_URL: APP_URL, AUTH_DEV_LOGIN: 'true' })).toThrow(

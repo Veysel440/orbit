@@ -1,6 +1,7 @@
 import {
   ConflictError,
   ForbiddenError,
+  InternalError,
   NotFoundError,
   UnauthorizedError,
   ValidationError,
@@ -33,6 +34,12 @@ describe('error-mapper plugin', () => {
     });
     app.get('/boom', async () => {
       throw new Error('secret db password leaked?');
+    });
+    // 5xx AppError (ör. toAppError ile sarılmış sürücü hatası): mesaj/details yalnızca logda kalır
+    app.get('/internal', async () => {
+      throw new InternalError('relation "issues" does not exist', {
+        details: { constraint: 'issues_pkey' },
+      });
     });
     // ADR-0005 E6: postgres.js hataları `code` taşır; statement_timeout 57014 → 503 TIMEOUT, bağlantı → 503 CONNECTION
     app.get('/timeout', async () => {
@@ -104,6 +111,20 @@ describe('error-mapper plugin', () => {
       },
     });
     expect(response.body).not.toContain('secret');
+  });
+
+  it('masks the message and details of a 5xx AppError (InternalError) — only the code reaches the client', async () => {
+    const response = await app.inject({ method: 'GET', url: '/internal' });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({
+      error: {
+        code: 'INTERNAL',
+        message: 'Internal Server Error',
+        requestId: response.headers['x-request-id'],
+      },
+    });
+    expect(response.body).not.toMatch(/relation|issues_pkey/);
   });
 
   it.each([

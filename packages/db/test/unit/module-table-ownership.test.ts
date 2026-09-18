@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, sep } from 'node:path';
 
+import { readSources } from '@orbit/core/testing';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -38,27 +38,10 @@ const OWNERSHIP: ReadonlyArray<{ owner: string; tables: readonly string[] }> = [
 const repoRoot = join(import.meta.dirname, '..', '..', '..', '..');
 const scanRoots = ['apps', 'packages/core', 'packages/contracts', 'packages/modules'];
 
-const SKIP_SEGMENTS = new Set(['node_modules', 'dist', 'coverage']);
-
-function tsFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .filter((file) => {
-      const segments = relative(repoRoot, file).split(sep);
-      // üretilen dizinler (.next, .turbo, …) ve bağımlılıklar taranmaz
-      return !segments.some((s) => s.startsWith('.') || SKIP_SEGMENTS.has(s));
-    });
-}
-
-/** Tüm kaynak dosyaları bir kez okunur (iki sahiplik satırı için iki tarama yapılmaz; yavaş diskte timeout olmasın). */
-const sources: Array<{ rel: string; text: string }> = scanRoots.flatMap((root) =>
-  tsFiles(join(repoRoot, root)).map((file) => ({
-    rel: relative(repoRoot, file),
-    text: readFileSync(file, 'utf8'),
-  })),
-);
+/** Tüm kaynak dosyaları bir kez okunur; test dosyaları da tarama kapsamında (sahiplik kuralı testte de geçerli). */
+const sources = readSources(repoRoot, scanRoots, {
+  skipDirs: new Set(['node_modules', 'dist', 'coverage']),
+});
 
 describe('module tables are queried only by their owning module', () => {
   it.each(OWNERSHIP)(
@@ -66,7 +49,7 @@ describe('module tables are queried only by their owning module', () => {
     ({ owner, tables }) => {
       const forbidden = new RegExp(String.raw`\bschema\.(${tables.join('|')})\b`);
       const offenders = sources
-        .filter(({ rel }) => !rel.startsWith(owner))
+        .filter(({ rel }) => !rel.startsWith(owner.split(sep).join('/')))
         .filter(({ text }) => forbidden.test(text))
         .map(({ rel }) => rel);
       expect(offenders).toEqual([]);

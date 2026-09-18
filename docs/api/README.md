@@ -8,7 +8,12 @@ komutu ile üretilir (Faz 1'de eklenir) ve contract test'te snapshot olarak kar�
 Tüm hatalar `{ "error": { "code", "message", "details?", "requestId" } }` biçimindedir
 (`apps/api/src/plugins/error-mapper.ts`); `code` → HTTP: `UNAUTHORIZED` 401 · `FORBIDDEN` 403 ·
 `NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `RATE_LIMITED` 429 ·
-`INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
+`UNAVAILABLE` 503 · `INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
+
+**503 `UNAVAILABLE`** (M7-P4 E6): `details.reason = TIMEOUT` — sorgu `statement_timeout`'a takıldı, işlem **geri
+alındı**, `Retry-After: 1` → her istek (mutasyon dahil) tekrar edilebilir; `details.reason = CONNECTION` — DB bağlantısı
+koptu, sonuç **belirsiz** (COMMIT anında olabilir), `Retry-After: 2` → yalnızca idempotent istekler (GET/HEAD) tekrar
+edilmeli, mutasyonlar önce durumu okumalı.
 
 ## Rate limit (M7-P4, [ADR-0006](../adr/0006-rate-limiting-gcra.md))
 
@@ -56,19 +61,19 @@ Sınırlı listeler (`/project-roles` ≤ 100, `/permission-schemes` ≤ 200, `/
 
 | Kimlik bilgisi | Nasıl gönderilir | Not |
 |---|---|---|
-| Oturum çerezi | `Cookie: orbit_sid=<tenantId>.<secret>` (prod'da `__Host-orbit_sid`; `HttpOnly; SameSite=Lax; Path=/; Secure`) | OIDC login (`GET /auth/oidc/start?tenant=<slug>`) ile verilir; absolute 30 gün, idle 7 gün. Çerezle gelen **mutasyon** isteklerinde (POST/PUT/PATCH/DELETE, `/auth/logout` dahil) `X-Requested-With: orbit` başlığı zorunludur (403 `CSRF_HEADER_REQUIRED`) |
+| Oturum çerezi | `Cookie: orbit_sid=<tenantId>.<secret>` (prod'da `__Host-orbit_sid`; `HttpOnly; SameSite=Lax; Path=/; Secure`) | OIDC login (`GET /auth/oidc/start?tenant=<slug>`) ile verilir; absolute 30 gün, idle 7 gün. **CSRF (ADR-0005 E1):** `GET /me` (ve `POST /auth/dev/login`) yanıtındaki `csrfToken` (oturuma bağlı HMAC, oturum başına sabit), çerezle gelen **mutasyon** isteklerinde (POST/PUT/PATCH/DELETE, `/auth/logout` dahil) `X-CSRF-Token` başlığı olarak geri gönderilir. Başlık yok → 403 `CSRF_TOKEN_MISSING`, uyuşmuyor/başka oturumun token'ı → 403 `CSRF_TOKEN_INVALID`. **Muaf:** Bearer API token (çerez dikkate alınmaz), `GET/HEAD/OPTIONS`. Ek çerez yok; `X-Requested-With` artık istenmez |
 | API token | `Authorization: Bearer orbt_<tenantId>_<secret>` | `POST /me/api-tokens` ile bir kez gösterilir; `scopes ⊆ {read, write, admin}` izin kümesini daraltır; Bearer varsa çerez dikkate alınmaz, geçersiz Bearer çereze düşmez |
 
 Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `authenticated` (`/auth/logout`, `/me`, `/me/sessions*` — askıdaki üye de erişir), `member` (geri kalan her şey; aktif üyelik şart). Auth/me/token yanıtları `Cache-Control: no-store`.
 
 > ### ⚠️ Dağıtım kısıtı — web ve API **aynı site** olmalı
 >
-> CSRF korumasının tabanı `SameSite=Lax` çerezdir. Bu yalnızca web uygulaması ile API **aynı kayıtlı alan** altındaysa çalışır
+> Oturum çerezi `SameSite=Lax`; bu yalnızca web uygulaması ile API **aynı kayıtlı alan** altındaysa çalışır
 > (ör. `app.orbit.example` ↔ `api.orbit.example`; yerelde `localhost:3000` ↔ `localhost:4000`).
 > Web ve API **farklı sitelere** (ör. `orbit-web.vercel.app` ↔ `api.orbit.example`) dağıtılırsa tarayıcı çerezi göndermez;
-> "çalışsın diye" `SameSite=None; Secure` yapıldığında ise CSRF koruması **sessizce** yalnızca `X-Requested-With` başlığına
-> ve CORS allowlist'ine (M7-P4) kalır. Böyle bir dağıtım kararı bilinçli verilmeli, çift-token CSRF (M7-P4) devreye
-> alınmalı ve bu blok güncellenmelidir. Prod deploy kontrol listesinde doğrulanır.
+> "çalışsın diye" `SameSite=None; Secure` yapılırsa CSRF savunması oturuma bağlı `X-CSRF-Token` (E1) + CORS allowlist'ine
+> kalır — token yerleşik olduğu için bu **yeterlidir**, ama `Cross-Origin-Resource-Policy: same-site` başlığı ve çerez adı
+> (`__Host-`) gözden geçirilmeli, bu blok güncellenmelidir. Prod deploy kontrol listesinde doğrulanır.
 
 | Durum | Yanıt |
 |---|---|
@@ -78,6 +83,25 @@ Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `auth
 | Login: üye değil / e-posta doğrulanmamış / akış geçersiz | tarayıcı akışı → `WEB_URL/login?error=NOT_A_MEMBER \| EMAIL_NOT_VERIFIED \| FLOW_INVALID` |
 | Tenant admin değil (üye/grup/rol/scheme yönetimi) | **403** |
 | Son aktif tenant admin'i düşürme/askıya alma/çıkarma | **409** `CONFLICT`, `details.reason = LAST_TENANT_ADMIN` |
+
+## CORS ve güvenlik başlıkları (M7-P4, [ADR-0005 ek karar E2/E3](../adr/0005-authentication.md))
+
+**CORS:** `CORS_ORIGINS` (virgüllü; varsayılan `WEB_URL`) **tam eşleşme** allowlist'i — yansıtma yok. Listedeki origin'e
+`Access-Control-Allow-Origin: <origin>`, `Access-Control-Allow-Credentials: true`, `Vary: Origin`,
+`Access-Control-Expose-Headers: x-request-id, RateLimit-*, Retry-After`. Preflight (`OPTIONS`) kimliksiz ve limitsiz **204**;
+izin verilen başlıklar `Content-Type, Authorization, X-CSRF-Token`, metotlar `GET, HEAD, POST, PUT, PATCH, DELETE`,
+`Access-Control-Max-Age: 600`. Listede olmayan origin: istek yine işlenir ama CORS başlığı yok (tarayıcı yanıtı okuyamaz);
+tarayıcı dışı istemciler origin'siz çalışır. CORS bir CSRF savunması **değildir** — çerezli mutasyon yine `X-CSRF-Token` ister.
+
+**Başlıklar (her yanıtta, 4xx/5xx dahil):** `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` ·
+`X-Content-Type-Options: nosniff` · `X-Frame-Options: DENY` · `Referrer-Policy: no-referrer` ·
+`Cross-Origin-Resource-Policy: same-site` · `X-DNS-Prefetch-Control: off` · `Strict-Transport-Security: max-age=31536000;
+includeSubDomains` **yalnızca** `AUTH_COOKIE_SECURE=true` (TLS) iken · `X-Powered-By` yok. HTML üretilmediği için CSP
+nonce/`script-src` yok; `apps/web` kendi başlıklarını Next.js'te tanımlar.
+
+**Loglar:** `Authorization`/`Cookie`/`Set-Cookie` ve `token`/`secret`/`password`/`*Token`/`*_token`/`client_secret`/
+`csrfToken`/`code_verifier` alanları `[Redacted]`; istek loglarında URL query'si **hiç** yazılmaz (`?[Redacted]` —
+OIDC `code`/`state`, arama metni, cursor); Postgres hata `detail`'i (satır değerleri) sansürlenir — `@orbit/logging` (E4).
 
 ## Yetki reddi politikası: 404 mü 403 mü? (M7, [ADR-0004](../adr/0004-authz-model.md))
 

@@ -10,8 +10,8 @@ değiştiren yeni ADR eskisini "superseded by NNNN" olarak işaretler; eski dosy
 | [0003](./0003-outbox-events.md) | Transactional outbox + Redis event bus, idempotent consumer'lar | Kabul edildi |
 | [0004](./0004-authz-model.md) | Yetkilendirme: kendi permission-scheme + project-role + ABAC-lite motoru (Casbin / CASL / OpenFGA yerine) | Kabul edildi |
 | [0005](./0005-authentication.md) | Kimlik doğrulama: OIDC (`openid-client`) + tenant-scoped opak oturumlar (Auth.js yerine); **Ek karar (M7-P4):** oturuma bağlı CSRF token, CORS, header'lar, redaction, Redis AUTH | Kabul edildi · Ek karar: Taslak |
-| [0006](./0006-rate-limiting-gcra.md) | Rate limiting: GCRA (Redis Lua, tek RTT), grup politikası, fail-open/fail-closed (katalog A6) | Taslak |
-| [0007](./0007-cursor-pagination.md) | Liste uçlarında keyset pagination: HMAC imzalı opak cursor, `(sortCol, id)` tuple (katalog A7) | Taslak |
+| [0006](./0006-rate-limiting-gcra.md) | Rate limiting: GCRA (Redis Lua, tek RTT), grup politikası, fail-open/fail-closed (katalog A6) | Uygulandı (M7-P4 Adım 1) |
+| [0007](./0007-cursor-pagination.md) | Liste uçlarında keyset pagination: HMAC imzalı opak cursor, `(sortCol, id)` tuple (katalog A7) | Uygulandı (M7-P4 Adım 2) |
 
 ## Yönlendirme — eski ajan/skill adları (2026-09-16)
 

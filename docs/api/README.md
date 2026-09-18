@@ -31,6 +31,27 @@ Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group
 (politika ×0.5) ile çalışmaya devam eder. Kimlik bilgisi geçersiz istekler (401) rate limit'e ulaşmadan
 reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket).
 
+## Sayfalama (M7-P4, [ADR-0007](../adr/0007-cursor-pagination.md))
+
+Liste uçları **keyset** sayfalar: `?limit=<1..200>` (varsayılan 50) `&cursor=<opak>`; yanıt
+`{ items: T[], nextCursor: string | null }` (`null` = son sayfa; toplam sayı yok). Cursor HMAC imzalı ve
+**opak**tır: istemci üretmez, çözmez, değiştirmez; yalnızca aldığı `nextCursor`'ı aynı uca (aynı tenant,
+aynı liste) geri verir. `cursor` URL'de **URL-encode** edilmeli (`.`/`-`/`_` dışında karakter yoktur ama
+yine de). Bozuk/kurcalanmış/başka tenantın/başka listenin cursor'ı → **422** `VALIDATION`,
+`details: { reason: 'CURSOR_INVALID', code: MALFORMED | BAD_SIGNATURE | VERSION | TENANT_MISMATCH | SORT_MISMATCH, issues }`
+→ istemci ilk sayfadan başlar. `AUTH_SECRET` rotasyonu tüm cursor'ları geçersiz kılar (aynı 422).
+Sayfalar arasında ekleme/silme olsa da satır kaybı/çifti olmaz (sıralama anahtarı sabit satırlar için).
+
+| Uç | Sıralama | Süzgeçler |
+|---|---|---|
+| `GET /members` | `user_id` (uuidv7 ≈ katılım sırası) | `status`, `q` (ad ILIKE; e-posta yalnızca tenant admin için aranır — gizli e-posta `q` ile keşfedilemez) |
+| `GET /groups` | `lower(name)`, `id` | – |
+| `GET /groups/:id/members` | `user_id` | – |
+| `GET /service-accounts` | `user_id` | – (yalnızca `kind = service`) |
+
+Sınırlı listeler (`/project-roles` ≤ 100, `/permission-schemes` ≤ 200, `/me/sessions` ≤ 20, `/me/api-tokens` ≤ 50,
+`/projects/:id/roles`) sayfalanmaz, düz dizi döner. M7-P2'deki ham `userId` cursor'ı **kaldırıldı** (422 `MALFORMED`).
+
 ## Kimlik doğrulama (M7, [ADR-0005](../adr/0005-authentication.md))
 
 | Kimlik bilgisi | Nasıl gönderilir | Not |

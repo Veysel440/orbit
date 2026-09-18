@@ -83,6 +83,7 @@ Genel ilkeler (hepsi için):
 **Kenarlar**: sıralama değişince cursor geçersiz (`s` alanı uyuşmaz → 400); `NULLS LAST` sütunlarda keyset zor → nullable sütunla sıralama yok (katalogta yasak); toplam sayı ayrı uç/tahmin.
 **Test**: property — rastgele veri + rastgele ekleme/silme sırasında sayfaları birleştirince kayıp/çift yok; kurcalanmış cursor 400; `limit` sınırları.
 **Ölçüm**: 1M satırda 1000. sayfa p99 (offset ile karşılaştırma raporu).
+**Uygulandı**: ADR-0007 (M7-P4 Adım 2, 2026-09-16) — `packages/core/src/algo/cursor.ts` (`createCursorCodec`, v1), `@orbit/contracts` `pagination.ts`, identity dört liste; kurcalama **422** `CURSOR_INVALID` (repo hata modeli; katalogdaki 400 yerine), cursor ≤ 1024 karakter, `s` liste-nitelikli; ölçüm ADR notlarında.
 
 ## A8 · Sprint metrikleri (burndown, velocity)
 

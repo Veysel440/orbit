@@ -1,5 +1,6 @@
 import cookie from '@fastify/cookie';
 import { registerAuthzRoutes, type AuthzModule } from '@orbit/authz';
+import { REQUEST_ID_HEADER } from '@orbit/contracts';
 import { systemClock, uuidv7, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 import { registerIdentityRoutes, type CookieSettings, type IdentityModule } from '@orbit/identity';
@@ -7,6 +8,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastif
 
 import { authenticate } from './plugins/authenticate.js';
 import { errorMapper } from './plugins/error-mapper.js';
+import { corsAllowlist, securityHeaders, type CorsOptions } from './plugins/hardening.js';
 import { rateLimit, type RateLimitOptions } from './plugins/rate-limit.js';
 import { tenantContext } from './plugins/tenant-context.js';
 import { healthRoutes } from './routes/health.js';
@@ -19,6 +21,8 @@ export interface AppDeps {
   trustProxy?: boolean | string[];
   /** ADR-0006; verilmezse plugin kaydedilmez (yalnızca test/duman). server.ts her zaman verir. */
   rateLimit?: Omit<RateLimitOptions, 'clock'>;
+  /** ADR-0005 E2 allowlist; verilmezse CORS plugin'i kaydedilmez (= başlık yok, fail-closed; yalnızca test). server.ts her zaman verir. */
+  cors?: CorsOptions;
 }
 
 export interface BuildAppOptions {
@@ -34,9 +38,9 @@ export interface BuildAppOptions {
 export const API_VERSION = process.env['npm_package_version'] ?? '0.0.0';
 
 /**
- * Composition root. Sıra (M7 request pipeline'ı, docs/modules/M7-identity.plan.md §9.1 + M7-P4):
- *   1. error-mapper  2. cookie  3. authenticate (onRequest)  4. rate-limit (onRequest; aktör bilinir, ADR-0006)
- *   5. tenantContext (preHandler)  6. modül router'ları
+ * Composition root. Sıra (M7 request pipeline'ı, docs/modules/M7-identity.plan.md §9.1 + M7-P4 §3.4):
+ *   1. error-mapper  2. helmet (E3)  3. cors (E2; preflight erken 204)  4. cookie  5. authenticate (onRequest; CSRF E1)
+ *   6. rate-limit (onRequest; aktör bilinir, ADR-0006)  7. tenantContext (preHandler)  8. modül router'ları
  *      (identity: /auth/*, /me*, /tenant, /members, /groups, /service-accounts · authz: /permissions,
  *       /project-roles, /permission-schemes, /projects/:idOrKey/*, /me/browsable-projects)
  *
@@ -58,6 +62,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   await app.register(errorMapper);
+  // ADR-0005 E3: HSTS ⇔ AUTH_COOKIE_SECURE (Secure çerez = TLS dağıtımı); ayrı bir knob değil
+  await app.register(securityHeaders, { hsts: options.deps?.cookies.secure ?? false });
+  if (options.deps?.cors) await app.register(corsAllowlist, options.deps.cors);
   await app.register(healthRoutes, { clock, version: options.version ?? API_VERSION, startedAt });
 
   if (options.deps) {
@@ -73,7 +80,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   app.addHook('onSend', async (request, reply) => {
-    reply.header('x-request-id', String(request.id));
+    reply.header(REQUEST_ID_HEADER, String(request.id));
   });
 
   return app;

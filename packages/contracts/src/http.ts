@@ -13,6 +13,18 @@ export type RateLimitRouteConfig = RateLimitGroup | false;
 export const RATE_LIMIT_SCOPES = ['actor', 'tenant', 'ip'] as const;
 export type RateLimitScope = (typeof RATE_LIMIT_SCOPES)[number];
 
+/** Her yanıtta taşınan istek kimliği başlığı (uuidv7); CORS `exposedHeaders` ve web istemcisi aynı adı okur. */
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+/** 429/RateLimit başlık adları (IETF draft `RateLimit-*`; küçük harf — HTTP başlıkları harf duyarsız). */
+export const RATE_LIMIT_HEADERS = {
+  limit: 'ratelimit-limit',
+  remaining: 'ratelimit-remaining',
+  reset: 'ratelimit-reset',
+  policy: 'ratelimit-policy',
+  retryAfter: 'retry-after',
+} as const;
+
 /** `RateLimitedError.details` — 429 gövdesi (`Retry-After` başlığı saniye, burada ms). */
 export interface RateLimitedDetails {
   group: RateLimitGroup;

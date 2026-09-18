@@ -1,12 +1,15 @@
 import { RateLimitedError, type Clock } from '@orbit/core';
-import type {
-  RateLimitGroup,
-  RateLimitRouteConfig,
-  RateLimitScope,
-  RateLimitedDetails,
+import {
+  RATE_LIMIT_HEADERS,
+  type RateLimitGroup,
+  type RateLimitRouteConfig,
+  type RateLimitScope,
+  type RateLimitedDetails,
 } from '@orbit/contracts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
+
+import { isPreflightPassthrough } from './hardening.js';
 
 import type { RateLimitKey, RateLimitOutcome, RateLimiter } from '../rate-limit/limiter.js';
 import {
@@ -123,7 +126,7 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
   };
 
   app.addHook('onRequest', async (request, reply) => {
-    if (request.is404 || request.method === 'OPTIONS') return;
+    if (isPreflightPassthrough(request)) return;
     const group = resolveGroup(request);
     if (group === null) return;
 
@@ -163,18 +166,21 @@ function setRateLimitHeaders(
   compiled: CompiledLimit,
   outcome: RateLimitOutcome,
 ): void {
-  reply.header('ratelimit-limit', String(compiled.limit.perMinute));
-  reply.header('ratelimit-remaining', String(outcome.remaining));
-  reply.header('ratelimit-reset', String(Math.ceil(outcome.resetMs / 1000)));
+  reply.header(RATE_LIMIT_HEADERS.limit, String(compiled.limit.perMinute));
+  reply.header(RATE_LIMIT_HEADERS.remaining, String(outcome.remaining));
+  reply.header(RATE_LIMIT_HEADERS.reset, String(Math.ceil(outcome.resetMs / 1000)));
   reply.header(
-    'ratelimit-policy',
+    RATE_LIMIT_HEADERS.policy,
     `${compiled.limit.perMinute};w=${RATE_LIMIT_WINDOW_MS / 1000};burst=${compiled.limit.burst}`,
   );
 }
 
 /** `Retry-After` (sn, ≥ 1) + 429 tek yerde; `details` sözleşmesi `@orbit/contracts`. */
 function reject(reply: FastifyReply, details: RateLimitedDetails): never {
-  reply.header('retry-after', String(Math.max(1, Math.ceil(details.retryAfterMs / 1000))));
+  reply.header(
+    RATE_LIMIT_HEADERS.retryAfter,
+    String(Math.max(1, Math.ceil(details.retryAfterMs / 1000))),
+  );
   throw new RateLimitedError(
     details.reason === 'LIMITER_UNAVAILABLE' ? 'Rate limiter unavailable' : 'Too many requests',
     { details },

@@ -9,6 +9,9 @@ const APP_URL = 'postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev';
 const MIGRATOR_URL = 'postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev';
 const SECRET = 'a'.repeat(32);
 const REDIS = 'redis://localhost:6379';
+/** Prod senaryoları için (ADR-0005 E5: parolasız redis:// production'da reddedilir). */
+const SECURE_REDIS = 'rediss://redis.internal:6380';
+const PROD_WEB = 'https://app.orbit.example';
 /** Zorunlu asgari: DB + Redis + AUTH_SECRET; OIDC yerine dev-login (yerel geliştirme senaryosu). */
 const MINIMAL = {
   DATABASE_URL: APP_URL,
@@ -28,6 +31,9 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: REDIS,
       REDIS_COMMAND_TIMEOUT_MS: 50,
+      REDIS_ALLOW_INSECURE: false,
+      DB_STATEMENT_TIMEOUT_MS: 5000,
+      DB_IDLE_IN_TX_TIMEOUT_MS: 10_000,
       RATE_LIMIT_ENABLED: true,
       RATE_LIMIT_AUTH: { perMinute: 5, burst: 5 },
       RATE_LIMIT_READ: { perMinute: 600, burst: 100 },
@@ -39,6 +45,7 @@ describe('loadConfig', () => {
       AUTH_DEV_LOGIN: true,
       API_PUBLIC_URL: 'http://localhost:4000',
       WEB_URL: 'http://localhost:3000',
+      CORS_ORIGINS: ['http://localhost:3000'],
       OIDC_REDIRECT_URI: 'http://localhost:4000/auth/oidc/callback',
       OIDC_SCOPES: 'openid email profile',
       OIDC_TRUST_EMAIL: false,
@@ -89,7 +96,8 @@ describe('loadConfig', () => {
     ).toThrow(/OIDC_ISSUER/);
     const oidc = loadConfig({
       DATABASE_URL: APP_URL,
-      REDIS_URL: REDIS,
+      REDIS_URL: SECURE_REDIS, // prod: E5 refine (parolasız redis:// reddedilir)
+      WEB_URL: PROD_WEB, // prod: CORS allowlist https + localhost dışı
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -100,6 +108,30 @@ describe('loadConfig', () => {
     expect(oidc.AUTH_COOKIE_SECURE).toBe(true); // prod varsayılanı
     expect(() => loadConfig({ ...MINIMAL, NODE_ENV: 'production' })).toThrow(/AUTH_DEV_LOGIN/);
     expect(loadConfig({ ...MINIMAL, AUTH_COOKIE_SECURE: 'true' }).AUTH_COOKIE_SECURE).toBe(true);
+  });
+
+  it('production with AUTH_DEV_LOGIN=true lists the missing OIDC_* in the same boot error', () => {
+    // dev login prod'da reddedildiğine göre tek giriş yolu OIDC'dir; operatör iki eksikliği tek turda görmeli
+    const boot = () =>
+      loadConfig({
+        ...MINIMAL,
+        NODE_ENV: 'production',
+        REDIS_URL: SECURE_REDIS,
+        WEB_URL: PROD_WEB,
+      });
+    expect(boot).toThrow(/AUTH_DEV_LOGIN.*OIDC_ISSUER.*OIDC_CLIENT_ID.*OIDC_CLIENT_SECRET/);
+    // OIDC tam verilmişse geriye yalnızca dev-login reddi kalır
+    expect(() =>
+      loadConfig({
+        ...MINIMAL,
+        NODE_ENV: 'production',
+        REDIS_URL: SECURE_REDIS,
+        WEB_URL: PROD_WEB,
+        OIDC_ISSUER: 'https://accounts.google.com',
+        OIDC_CLIENT_ID: 'cid',
+        OIDC_CLIENT_SECRET: 'csecret',
+      }),
+    ).toThrow(/^Geçersiz API yapılandırması — AUTH_DEV_LOGIN: [^;]+$/);
   });
 });
 
@@ -133,7 +165,8 @@ describe('rate limit configuration (ADR-0006 §3)', () => {
   it('RATE_LIMIT_ENABLED=false in production is a boot error; a non-boolean value is rejected', () => {
     const production = {
       DATABASE_URL: APP_URL,
-      REDIS_URL: REDIS,
+      REDIS_URL: SECURE_REDIS,
+      WEB_URL: PROD_WEB,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -188,5 +221,84 @@ describe('the API can never connect with an RLS-bypassing role (ADR-0002)', () =
       const source = readFileSync(file, 'utf8');
       expect(source, file).not.toMatch(/DATABASE_URL_MIGRATOR|orbit_migrator/);
     }
+  });
+});
+
+describe('Redis AUTH/TLS and DB timeouts (ADR-0005 E5/E6)', () => {
+  const production = {
+    DATABASE_URL: APP_URL,
+    WEB_URL: PROD_WEB,
+    AUTH_SECRET: SECRET,
+    OIDC_ISSUER: 'https://accounts.google.com',
+    OIDC_CLIENT_ID: 'cid',
+    OIDC_CLIENT_SECRET: 'csecret',
+    NODE_ENV: 'production',
+  };
+
+  it('production rejects a plain redis:// URL without a password; rediss:// or a password passes', () => {
+    expect(() => loadConfig({ ...production, REDIS_URL: 'redis://redis.internal:6379' })).toThrow(
+      /REDIS_URL.*rediss:\/\/.*parola/,
+    );
+    expect(loadConfig({ ...production, REDIS_URL: 'rediss://redis.internal:6380' }).REDIS_URL).toBe(
+      'rediss://redis.internal:6380',
+    );
+    expect(
+      loadConfig({ ...production, REDIS_URL: 'redis://:change-me@redis.internal:6379' }).REDIS_URL,
+    ).toBe('redis://:change-me@redis.internal:6379');
+  });
+
+  it('REDIS_ALLOW_INSECURE=true is the explicit escape hatch (trusted private network); non-prod never checks', () => {
+    const allowed = loadConfig({
+      ...production,
+      REDIS_URL: 'redis://redis.internal:6379',
+      REDIS_ALLOW_INSECURE: 'true',
+    });
+    expect(allowed.REDIS_ALLOW_INSECURE).toBe(true);
+    expect(loadConfig({ ...MINIMAL }).REDIS_ALLOW_INSECURE).toBe(false);
+    expect(loadConfig({ ...MINIMAL, REDIS_URL: 'redis://localhost:6379' }).REDIS_URL).toBe(
+      'redis://localhost:6379',
+    );
+    expect(() => loadConfig({ ...MINIMAL, REDIS_ALLOW_INSECURE: 'yes' })).toThrow(
+      /REDIS_ALLOW_INSECURE/,
+    );
+  });
+
+  it('production rejects the .env.example placeholder secret and http/localhost CORS origins', () => {
+    const prod = { ...production, REDIS_URL: SECURE_REDIS };
+    expect(() =>
+      loadConfig({ ...prod, AUTH_SECRET: 'change-me-change-me-change-me-change-me' }),
+    ).toThrow(/AUTH_SECRET/);
+    expect(() =>
+      loadConfig({ ...prod, AUTH_SECRET: 'placeholder-placeholder-placeholder-x' }),
+    ).toThrow(/AUTH_SECRET/);
+    expect(() => loadConfig({ ...prod, WEB_URL: 'http://localhost:3000' })).toThrow(/CORS_ORIGINS/);
+    expect(() => loadConfig({ ...prod, CORS_ORIGINS: 'http://app.orbit.example' })).toThrow(
+      /CORS_ORIGINS.*https/,
+    );
+    expect(() =>
+      loadConfig({ ...prod, CORS_ORIGINS: 'https://app.orbit.example, https://127.0.0.1:3000' }),
+    ).toThrow(/CORS_ORIGINS/);
+    expect(loadConfig({ ...prod, CORS_ORIGINS: 'https://app.orbit.example' }).CORS_ORIGINS).toEqual(
+      ['https://app.orbit.example'],
+    );
+    // prod dışı: yer tutucu ve localhost serbest (yerel geliştirme)
+    expect(
+      loadConfig({ ...MINIMAL, AUTH_SECRET: 'change-me-change-me-change-me-change-me' }).WEB_URL,
+    ).toBe('http://localhost:3000');
+  });
+
+  it('DB timeouts default to 5 s / 10 s (api) and are bounded', () => {
+    const config = loadConfig({ ...MINIMAL });
+    expect(config.DB_STATEMENT_TIMEOUT_MS).toBe(5000);
+    expect(config.DB_IDLE_IN_TX_TIMEOUT_MS).toBe(10_000);
+    expect(
+      loadConfig({ ...MINIMAL, DB_STATEMENT_TIMEOUT_MS: '250', DB_IDLE_IN_TX_TIMEOUT_MS: '60000' }),
+    ).toMatchObject({ DB_STATEMENT_TIMEOUT_MS: 250, DB_IDLE_IN_TX_TIMEOUT_MS: 60_000 });
+    expect(() => loadConfig({ ...MINIMAL, DB_STATEMENT_TIMEOUT_MS: '50' })).toThrow(
+      /DB_STATEMENT_TIMEOUT_MS/,
+    );
+    expect(() => loadConfig({ ...MINIMAL, DB_IDLE_IN_TX_TIMEOUT_MS: '9999999' })).toThrow(
+      /DB_IDLE_IN_TX_TIMEOUT_MS/,
+    );
   });
 });

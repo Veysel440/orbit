@@ -3,6 +3,8 @@ import type { IdentityModule } from '@orbit/identity';
 import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
 
+import { isPreflightPassthrough } from './hardening.js';
+
 export interface TenantContextOptions {
   identity: IdentityModule;
 }
@@ -17,9 +19,9 @@ async function tenantContextPlugin(
   options: TenantContextOptions,
 ): Promise<void> {
   app.addHook('preHandler', async (request) => {
-    if (request.is404) return;
+    if (isPreflightPassthrough(request)) return;
     const level = request.routeOptions.config.auth ?? 'member';
-    if (level !== 'member' || request.method === 'OPTIONS') return;
+    if (level !== 'member') return;
     if (!request.auth) throw new UnauthorizedError();
     request.ctx = options.identity.auth.resolveContext(request.auth, String(request.id));
   });

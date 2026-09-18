@@ -1,4 +1,12 @@
-import { isOk, loadDotEnv } from '@orbit/core';
+import {
+  REDIS_INSECURE_MESSAGE,
+  err,
+  isOk,
+  isSecureRedisUrl,
+  loadDotEnv,
+  ok,
+  type Result,
+} from '@orbit/core';
 import { APP_DATABASE_URL_MESSAGE, isAppDatabaseUrl } from '@orbit/db';
 import { z } from 'zod';
 
@@ -28,6 +36,10 @@ const limitSpec = (fallback: GroupLimit) =>
       return z.NEVER;
     });
 
+/** `.env.example` yer tutucusu (`change-me…`) ve benzerleri (security-auditor Adım 3 LOW). */
+const PLACEHOLDER_SECRET_RE = /change[-_ ]?me|replace[-_ ]?me|example|placeholder/i;
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+
 /**
  * API ortam şeması. Bilinçli olarak migrator DSN alanı (`*_MIGRATOR`) YOKTUR ve olmayacaktır:
  * uygulama yalnızca RLS'e tabi orbit_app rolüyle bağlanır (ADR-0002). Migrator/superuser adı taşıyan
@@ -48,6 +60,12 @@ export const apiEnvObject = z.object({
   REDIS_URL: z.url(),
   /** authz cache istemcisi komut zaman aşımı (fail-fast); ağdaki Redis'te ~100 ms önerilir. */
   REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().min(10).max(5000).default(50),
+  /** ADR-0005 E5: prod'da `rediss://` ya da parolasız `redis://` reddedilir; güvenilir özel ağ için bilinçli istisna. */
+  REDIS_ALLOW_INSECURE: bool('false'),
+  /** ADR-0005 E6: oturum `statement_timeout` (ms) — api 5 s. */
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(5000),
+  /** ADR-0005 E6: `idle_in_transaction_session_timeout` (ms) — 10 s. */
+  DB_IDLE_IN_TX_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(10_000),
 
   // --- rate limit (M7-P4, ADR-0006) — GCRA; Redis paylaşılan durum, kesintide instance-yerel yedek ---
   /** `false` yalnızca prod dışı (refine). */
@@ -72,6 +90,8 @@ export const apiEnvObject = z.object({
   API_PUBLIC_URL: z.url().default('http://localhost:4000'),
   /** Login sonrası dönüş origin'i (returnTo yalnızca bu origin altında). */
   WEB_URL: z.url().default('http://localhost:3000'),
+  /** CORS allowlist (ADR-0005 E2): virgüllü origin listesi, tam eşleşme; varsayılan `WEB_URL` origin'i. */
+  CORS_ORIGINS: z.string().optional(),
   OIDC_ISSUER: z.url().optional(),
   OIDC_CLIENT_ID: z.string().min(1).optional(),
   OIDC_CLIENT_SECRET: z.string().min(1).optional(),
@@ -92,13 +112,15 @@ export const apiEnvSchema = apiEnvObject
         message: 'AUTH_DEV_LOGIN production ortamında açılamaz',
       });
     }
-    if (!env.AUTH_DEV_LOGIN) {
+    // Prod'da dev login zaten reddedildiğinden tek giriş yolu OIDC'dir: eksik OIDC_* aynı boot hatasında listelenir
+    const devLoginActive = env.AUTH_DEV_LOGIN && env.NODE_ENV !== 'production';
+    if (!devLoginActive) {
       for (const key of ['OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET'] as const) {
         if (!env[key]) {
           ctx.addIssue({
             code: 'custom',
             path: [key],
-            message: `${key} zorunlu (AUTH_DEV_LOGIN kapalıyken OIDC yapılandırması şart)`,
+            message: `${key} zorunlu (AUTH_DEV_LOGIN kapalıyken ve production'da OIDC yapılandırması şart)`,
           });
         }
       }
@@ -117,16 +139,57 @@ export const apiEnvSchema = apiEnvObject
         message: 'RATE_LIMIT_ENABLED production ortamında kapatılamaz',
       });
     }
+    if (
+      env.NODE_ENV === 'production' &&
+      !env.REDIS_ALLOW_INSECURE &&
+      !isSecureRedisUrl(env.REDIS_URL)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REDIS_URL'],
+        message: REDIS_INSECURE_MESSAGE,
+      });
+    }
+    if (env.NODE_ENV === 'production') {
+      // AUTH_SECRET flow çerezi, CSRF token'ı (E1) ve cursor imzasını (ADR-0007) türetir — yer tutucu ile dağıtım yasak
+      if (PLACEHOLDER_SECRET_RE.test(env.AUTH_SECRET)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['AUTH_SECRET'],
+          message: 'AUTH_SECRET .env.example yer tutucusu olamaz (rastgele ≥ 32 bayt üretin)',
+        });
+      }
+      // CORS_ORIGINS unutulunca WEB_URL varsayılanı (http://localhost:3000) + credentials allowlist'te kalmasın
+      const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
+      for (const origin of isOk(origins) ? origins.value : []) {
+        const url = new URL(origin);
+        if (url.protocol !== 'https:' || LOCAL_HOSTNAMES.has(url.hostname)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['CORS_ORIGINS'],
+            message: `production ortamında CORS_ORIGINS/WEB_URL https ve localhost dışı olmalı: ${origin}`,
+          });
+        }
+      }
+    }
   })
-  .transform((env) => ({
-    ...env,
-    AUTH_COOKIE_SECURE: env.AUTH_COOKIE_SECURE
-      ? env.AUTH_COOKIE_SECURE === 'true'
-      : env.NODE_ENV === 'production',
-    OIDC_REDIRECT_URI:
-      env.OIDC_REDIRECT_URI ?? `${env.API_PUBLIC_URL.replace(/\/$/, '')}/auth/oidc/callback`,
-    TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
-  }));
+  .transform((env, ctx) => {
+    const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
+    if (!isOk(origins)) {
+      ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: origins.error });
+      return z.NEVER;
+    }
+    return {
+      ...env,
+      AUTH_COOKIE_SECURE: env.AUTH_COOKIE_SECURE
+        ? env.AUTH_COOKIE_SECURE === 'true'
+        : env.NODE_ENV === 'production',
+      OIDC_REDIRECT_URI:
+        env.OIDC_REDIRECT_URI ?? `${env.API_PUBLIC_URL.replace(/\/$/, '')}/auth/oidc/callback`,
+      TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
+      CORS_ORIGINS: origins.value,
+    };
+  });
 
 export type ApiConfig = z.infer<typeof apiEnvSchema>;
 
@@ -134,6 +197,31 @@ function parseTrustProxy(value: string): boolean | string[] {
   if (value === 'true') return true;
   if (value === 'false' || value.trim() === '') return false;
   return value.split(',').map((s) => s.trim());
+}
+
+/**
+ * `CORS_ORIGINS`: virgüllü liste; her öğe yalnızca origin (`scheme://host[:port]`, yol/query yok, sondaki `/` atılır),
+ * `*` ve boş öğe reddedilir (yansıtma yasak — E2). Tekilleştirilmiş, sıralı liste.
+ */
+export function parseOrigins(value: string): Result<string[], string> {
+  const origins: string[] = [];
+  for (const raw of value.split(',')) {
+    const item = raw.trim().replace(/\/$/, '');
+    if (item === '') continue;
+    if (item === '*') return err('CORS_ORIGINS "*" (yansıtma) kabul edilmez');
+    let url: URL;
+    try {
+      url = new URL(item);
+    } catch {
+      return err(`CORS_ORIGINS geçersiz origin: ${item}`);
+    }
+    if (url.origin !== item || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+      return err(`CORS_ORIGINS yalnızca origin olmalı (scheme://host[:port]): ${item}`);
+    }
+    if (!origins.includes(item)) origins.push(item);
+  }
+  if (origins.length === 0) return err('CORS_ORIGINS boş olamaz');
+  return ok(origins);
 }
 
 /** `.env` (repo kökü) + ortam değişkenlerinden doğrulanmış yapılandırma üretir. Bilinmeyen anahtarlar atılır. */

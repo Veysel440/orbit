@@ -76,13 +76,27 @@ describe('identity schemas', () => {
     ).toMatchObject({ scopes: ['read', 'write'] });
   });
 
-  it('MembersListQuery coerces limit and bounds it', () => {
+  it('MembersListQuery coerces limit and bounds it (PageQuery: 1..200, cursor ≤ 1024, strict)', () => {
     expect(MembersListQuery.parse({})).toEqual({ limit: 50 });
     expect(MembersListQuery.parse({ limit: '10', status: 'active' })).toEqual({
       limit: 10,
       status: 'active',
     });
+    expect(MembersListQuery.parse({ limit: '200', cursor: 'abc.def' })).toMatchObject({
+      limit: 200,
+    });
     expect(MembersListQuery.safeParse({ limit: '1000' }).success).toBe(false);
+    expect(MembersListQuery.safeParse({ limit: '201' }).success).toBe(false);
+    expect(MembersListQuery.safeParse({ cursor: 'a'.repeat(1025) }).success).toBe(false);
+    expect(MembersListQuery.safeParse({ offset: 10 }).success).toBe(false);
+  });
+
+  it('NameSchema rejects control characters (JSON escapes them 6× — cursor length budget, A7-1)', () => {
+    expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada' }).success).toBe(false);
+    expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada\tLovelace' }).success).toBe(
+      false,
+    );
+    expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada Ünal' }).success).toBe(true);
   });
 
   it('scopeCovers follows read ⊂ write ⊂ admin', () => {

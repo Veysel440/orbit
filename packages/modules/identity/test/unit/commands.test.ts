@@ -132,15 +132,26 @@ describe('members', () => {
     const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
     for (let i = 0; i < 5; i++) world.addUser({ email: `u${i}@acme.test`, name: `user${i}` });
     const bob = world.addUser({ email: 'bob@acme.test' });
+    const everyMember = [...world.store.members.keys()]
+      .map((key) => key.slice(world.tenantId.length + 1))
+      .sort();
     const page = await world.identity.members.list(world.ctxFor(alice), { limit: 3 });
     expect(page.items).toHaveLength(3);
-    expect(page.nextCursor).not.toBeNull();
+    expect(page.nextCursor).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/); // opak (ADR-0007), ham uuid değil
     expect(page.items[0]?.user.email).toBeDefined();
     const next = await world.identity.members.list(world.ctxFor(alice), {
       limit: 3,
       cursor: page.nextCursor!,
     });
-    expect(next.items.map((m) => m.user.id)).not.toContain(page.items[0]?.user.id);
+    const last = await world.identity.members.list(world.ctxFor(alice), {
+      limit: 3,
+      cursor: next.nextCursor!,
+    });
+    expect(last.nextCursor).toBeNull();
+    // sayfaların birleşimi = tüm üyeler (7 = 3 + 3 + 1), çift yok, sıra user_id
+    expect([...page.items, ...next.items, ...last.items].map((m) => m.user.id)).toEqual(
+      everyMember,
+    );
     const asBob = await world.identity.members.list(world.ctxFor(bob), { q: 'user1' });
     expect(asBob.items).toHaveLength(1);
     expect(asBob.items[0]?.user).not.toHaveProperty('email');
@@ -301,9 +312,9 @@ describe('api tokens', () => {
       world.clock.now(),
     );
     expect(auth.state).toMatchObject({ kind: 'api_token', userKind: 'service' });
-    expect(
-      (await world.identity.serviceAccounts.list(world.ctxFor(alice))).map((m) => m.user.id),
-    ).toEqual([svc.user.id]);
+    const accounts = await world.identity.serviceAccounts.list(world.ctxFor(alice));
+    expect(accounts.items.map((m) => m.user.id)).toEqual([svc.user.id]);
+    expect(accounts.nextCursor).toBeNull();
   });
 });
 

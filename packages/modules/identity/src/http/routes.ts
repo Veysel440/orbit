@@ -7,6 +7,7 @@ import {
   GroupMemberInput,
   InviteMemberInput,
   MembersListQuery,
+  PageQuery,
   SetGroupMembersInput,
   StartLoginQuery,
   UpdateGroupInput,
@@ -292,7 +293,10 @@ export async function registerIdentityRoutes(
 
     // ---------- groups ----------
 
-    scope.get('/groups', async (request) => withCtx(request, (ctx) => identity.groups.list(ctx)));
+    scope.get('/groups', async (request) => {
+      const query = parseOrThrow(PageQuery, request.query);
+      return withCtx(request, (ctx) => identity.groups.list(ctx, query));
+    });
 
     scope.post('/groups', LIMIT_ADMIN, async (request, reply) => {
       const body = parseOrThrow(GroupInput, request.body);
@@ -319,7 +323,8 @@ export async function registerIdentityRoutes(
 
     scope.get('/groups/:id/members', async (request) => {
       const { id } = parseOrThrow(IdParams, request.params);
-      return withCtx(request, (ctx) => identity.groups.listMembers(ctx, id));
+      const query = parseOrThrow(PageQuery, request.query);
+      return withCtx(request, (ctx) => identity.groups.listMembers(ctx, id, query));
     });
 
     scope.put('/groups/:id/members', LIMIT_ADMIN, async (request) => {
@@ -343,9 +348,10 @@ export async function registerIdentityRoutes(
 
     // ---------- service accounts ----------
 
-    scope.get('/service-accounts', async (request) =>
-      withCtx(request, (ctx) => identity.serviceAccounts.list(ctx)),
-    );
+    scope.get('/service-accounts', async (request) => {
+      const query = parseOrThrow(PageQuery, request.query);
+      return withCtx(request, (ctx) => identity.serviceAccounts.list(ctx, query));
+    });
 
     scope.post('/service-accounts', LIMIT_ADMIN, async (request, reply) => {
       const body = parseOrThrow(CreateServiceAccountInput, request.body);

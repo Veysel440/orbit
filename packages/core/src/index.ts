@@ -51,6 +51,21 @@ export {
   type GcraPolicy,
 } from './algo/gcra.js';
 
+export {
+  CURSOR_ERROR_CODES,
+  CURSOR_KEY_MAX_PARTS,
+  CURSOR_KEY_PART_MAX_LENGTH,
+  CURSOR_MAX_LENGTH,
+  CURSOR_VERSION,
+  createCursorCodec,
+  type CursorCodec,
+  type CursorError,
+  type CursorErrorCode,
+  type CursorInput,
+  type CursorScope,
+  type DecodedCursor,
+} from './algo/cursor.js';
+
 export { silentLogger, type Logger } from './logger.js';
 
 export {

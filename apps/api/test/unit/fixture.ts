@@ -20,6 +20,7 @@ import {
   createInMemoryOutbox,
   createInMemoryStore,
   createPlainFlowCookieCodec,
+  createTestCursorCodec,
   issueTestSession,
   type InMemoryIdentityStore,
 } from '@orbit/identity/testing';
@@ -86,6 +87,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
     log: silentLogger,
     oidc: createFakeOidcPort(),
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
+    cursors: createTestCursorCodec(),
     oidcSettings: {
       redirectUri: 'http://localhost:4000/auth/oidc/callback',
       scopes: 'openid email profile',

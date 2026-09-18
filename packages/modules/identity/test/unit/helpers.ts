@@ -12,6 +12,7 @@ import {
   createInMemoryOutbox,
   createInMemoryStore,
   createPlainFlowCookieCodec,
+  createTestCursorCodec,
   fakeTx,
   type FakeOidcPort,
   type InMemoryIdentityStore,
@@ -50,6 +51,7 @@ export function createWorld(options: { trustEmail?: boolean; devLogin?: boolean 
     log: silentLogger,
     oidc,
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
+    cursors: createTestCursorCodec(),
     oidcSettings: {
       redirectUri: 'http://localhost:4000/auth/oidc/callback',
       scopes: 'openid email profile',

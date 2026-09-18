@@ -11,7 +11,7 @@ import type { DbExecutor } from '@orbit/db';
 
 import { profileChanges } from '../domain/user.js';
 import type { AuthState } from './auth/types.js';
-import { assertCanWrite, type CommandCtx } from './context.js';
+import { assertCanWrite, isTenantAdmin, type CommandCtx } from './context.js';
 import { toUserDto, toUserSummary } from './dto.js';
 import { eventFrom } from './events.js';
 import type { IdentityDeps } from './ports.js';
@@ -76,7 +76,7 @@ export async function getDisplayMany(
   return users.map(toUserSummary);
 }
 
-/** M4 `assignee = "ahmet"` çözümü: ad/e-posta araması, yalnızca aktif üyeler, ≤ 20 sonuç. */
+/** M4 `assignee = "ahmet"` çözümü: ad (admin için e-posta da) araması, yalnızca aktif üyeler, ≤ 20 sonuç. */
 export async function resolveUsers(
   deps: IdentityDeps,
   ctx: CommandCtx,
@@ -84,6 +84,11 @@ export async function resolveUsers(
 ): Promise<UserSummary[]> {
   const q = query.trim();
   if (q.length === 0) return [];
-  const rows = await deps.repo.members.list(ctx.tx, { status: 'active', q, limit: 20 });
+  const rows = await deps.repo.members.list(ctx.tx, {
+    status: 'active',
+    q,
+    searchEmail: isTenantAdmin(ctx),
+    limit: 20,
+  });
   return rows.map((m) => toUserSummary(m.user));
 }

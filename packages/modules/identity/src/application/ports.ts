@@ -1,4 +1,4 @@
-import type { Clock, DomainEventInput, EventEnvelope, Logger } from '@orbit/core';
+import type { Clock, CursorCodec, DomainEventInput, EventEnvelope, Logger } from '@orbit/core';
 import type { MembershipStatus, TokenScope, UserKind } from '@orbit/contracts';
 import type { DbExecutor, TenantTx } from '@orbit/db';
 
@@ -65,13 +65,38 @@ export interface AuthLookup {
   tenant: { slug: string; deletedAt: Date | null };
 }
 
+/** Keyset liste parametreleri (ADR-0007): `after*` = cursor'dan çözülen sıralama anahtarı; `limit` = sayfa + 1. */
 export interface MembersListParams {
   status?: MembershipStatus;
-  /** ad / e-posta içinde arama (ILIKE). */
+  /** `users.kind` süzgeci (servis hesapları listesi). */
+  kind?: UserKind;
+  /** ad (ve `searchEmail` ise e-posta) içinde arama (ILIKE). */
   q?: string;
-  /** keyset: bu user_id'den sonrası. */
+  /**
+   * E-posta sütunu aramaya dahil mi — yalnızca e-postayı görebilen aktör için `true`: gizli e-posta
+   * `q` ile parça parça kurulamasın (arama kehaneti; security-auditor A7 MEDIUM).
+   */
+  searchEmail?: boolean;
+  /** keyset: bu user_id'den sonrası (`ORDER BY user_id`). */
   afterUserId?: string;
   limit: number;
+}
+
+export interface GroupsListParams {
+  /** keyset: `(lower(name), id) > (nameKey, id)`. */
+  after?: { nameKey: string; id: string };
+  limit: number;
+}
+
+export interface GroupMembersListParams {
+  afterUserId?: string;
+  limit: number;
+}
+
+/** Liste satırı: `nameKey` = DB'nin `lower(name)` değeri — cursor anahtarı WHERE ile aynı fonksiyondan gelir. */
+export interface GroupListRow extends Group {
+  memberCount: number;
+  nameKey: string;
 }
 
 export interface IdentityRepository {
@@ -128,7 +153,14 @@ export interface IdentityRepository {
   };
   groups: {
     findById(tx: TenantTx, id: string): Promise<Group | null>;
-    list(tx: TenantTx): Promise<Array<Group & { memberCount: number }>>;
+    /** `ORDER BY lower(name), id` — keyset (unique index `groups_name`). */
+    list(tx: TenantTx, params: GroupsListParams): Promise<GroupListRow[]>;
+    /** Grup üyeleri + üyelik + kullanıcı tek sorguda (N+1 yok), `ORDER BY user_id` keyset. */
+    listMembers(
+      tx: TenantTx,
+      groupId: string,
+      params: GroupMembersListParams,
+    ): Promise<MemberWithUser[]>;
     count(tx: TenantTx): Promise<number>;
     insert(tx: TenantTx, group: Group): Promise<void>;
     update(
@@ -249,6 +281,8 @@ export interface IdentityDeps {
   log: Logger;
   repo: IdentityRepository;
   outbox: OutboxPort;
+  /** Liste cursor'ları (ADR-0007): composition root `HKDF(AUTH_SECRET, 'orbit-cursor-v1')`; testte sabit anahtar. */
+  cursors: CursorCodec;
   oidc: OidcPort;
   flowCookie: FlowCookieCodec;
   provisioning: TenantProvisioningPort;

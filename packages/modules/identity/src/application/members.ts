@@ -6,6 +6,7 @@ import {
   UpdateMemberInput,
   parseOrThrow,
   type MemberDto,
+  type Page,
   type TenantMemberRemovedPayload,
 } from '@orbit/contracts';
 
@@ -20,6 +21,7 @@ import { displayNameFor, type User } from '../domain/user.js';
 import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toMemberDto } from './dto.js';
 import { eventFrom, groupMembersChangedEvent } from './events.js';
+import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps, MemberWithUser } from './ports.js';
 import { memberUpdatedPayload } from './tenants.js';
 
@@ -208,22 +210,28 @@ export async function removeMember(
   );
 }
 
+/** Keyset `ORDER BY user_id` (uuidv7 ≈ katılım sırası); cursor `k = [userId]` (ADR-0007 §5). */
 export async function listMembers(
   deps: IdentityDeps,
   ctx: CommandCtx,
   rawQuery: MembersListQuery,
-): Promise<{ items: MemberDto[]; nextCursor: string | null }> {
+): Promise<Page<MemberDto>> {
   const query = parseOrThrow(MembersListQuery, rawQuery);
   const includeEmail = isTenantAdmin(ctx);
-  const rows = await deps.repo.members.list(ctx.tx, {
-    ...(query.status !== undefined ? { status: query.status } : {}),
-    ...(query.q !== undefined && query.q.length > 0 ? { q: query.q } : {}),
-    ...(query.cursor !== undefined ? { afterUserId: query.cursor } : {}),
-    limit: query.limit + 1,
+  return listPage(deps, ctx, LIST_SORTS.members, query, {
+    fetch: (after, limit) =>
+      deps.repo.members.list(ctx.tx, {
+        ...(query.status !== undefined ? { status: query.status } : {}),
+        // e-posta yalnızca görebilene aranır (aksi hâlde `q` gizli e-posta için arama kehaneti olur)
+        ...(query.q !== undefined && query.q.length > 0
+          ? { q: query.q, searchEmail: includeEmail }
+          : {}),
+        ...(after ? { afterUserId: after[0] } : {}),
+        limit,
+      }),
+    keyOf: (m) => [m.userId],
+    toDto: (m) => toMemberDto(m, includeEmail),
   });
-  const page = rows.slice(0, query.limit);
-  const nextCursor = rows.length > query.limit ? (page[page.length - 1]?.userId ?? null) : null;
-  return { items: page.map((m) => toMemberDto(m, includeEmail)), nextCursor };
 }
 
 export async function getMember(

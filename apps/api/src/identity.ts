@@ -1,4 +1,6 @@
-import { systemClock, type Logger } from '@orbit/core';
+import { hkdfSync } from 'node:crypto';
+
+import { createCursorCodec, systemClock, type Logger } from '@orbit/core';
 import { createTenantProvisioningPort } from '@orbit/authz';
 import {
   createIdentity,
@@ -13,6 +15,13 @@ import {
 import type { ApiConfig } from './config.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** ADR-0007 §2: cursor HMAC anahtarı — flow çerezi (`orbit-auth-flow-v1`) ve CSRF türevlerinden bağımsız. */
+const CURSOR_HKDF_INFO = 'orbit-cursor-v1';
+
+/** `AUTH_SECRET`'ten amaç bağlı 32 baytlık anahtar (HKDF-SHA256; `info` amacı ayırır, tuz yok). */
+export function deriveKey(authSecret: string, info: string): Uint8Array {
+  return new Uint8Array(hkdfSync('sha256', authSecret, '', info, 32));
+}
 
 export interface IdentityWiringOptions {
   config: ApiConfig;
@@ -46,6 +55,7 @@ export function wireIdentity(options: IdentityWiringOptions): {
     log,
     oidc,
     flowCookie: createJweFlowCookieCodec(config.AUTH_SECRET),
+    cursors: createCursorCodec(deriveKey(config.AUTH_SECRET, CURSOR_HKDF_INFO)),
     oidcSettings: {
       redirectUri: config.OIDC_REDIRECT_URI,
       scopes: config.OIDC_SCOPES,

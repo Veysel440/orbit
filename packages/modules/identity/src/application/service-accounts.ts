@@ -2,8 +2,10 @@ import { uuidv7 } from '@orbit/core';
 import {
   CreateServiceAccountInput,
   IDENTITY_EVENTS,
+  PageQuery,
   parseOrThrow,
   type MemberDto,
+  type Page,
 } from '@orbit/contracts';
 
 import type { Membership } from '../domain/membership.js';
@@ -12,6 +14,7 @@ import { assertTenantAdmin, type CommandCtx } from './context.js';
 import { toMemberDto } from './dto.js';
 import { eventFrom } from './events.js';
 import { removeMember } from './members.js';
+import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps } from './ports.js';
 
 /**
@@ -77,13 +80,24 @@ export async function createServiceAccount(
   return toMemberDto({ ...membership, user }, true);
 }
 
+/** Keyset `ORDER BY user_id`, `kind='service'` süzgeci repo'da (eski `limit: 1000` hilesi kalktı — ADR-0007 §5). */
 export async function listServiceAccounts(
   deps: IdentityDeps,
   ctx: CommandCtx,
-): Promise<MemberDto[]> {
+  rawQuery: PageQuery = {},
+): Promise<Page<MemberDto>> {
   assertTenantAdmin(ctx);
-  const rows = await deps.repo.members.list(ctx.tx, { limit: 1000 });
-  return rows.filter((m) => m.user.kind === 'service').map((m) => toMemberDto(m, true));
+  const query = parseOrThrow(PageQuery, rawQuery);
+  return listPage(deps, ctx, LIST_SORTS.serviceAccounts, query, {
+    fetch: (after, limit) =>
+      deps.repo.members.list(ctx.tx, {
+        kind: 'service',
+        ...(after ? { afterUserId: after[0] } : {}),
+        limit,
+      }),
+    keyOf: (m) => [m.userId],
+    toDto: (m) => toMemberDto(m, true),
+  });
 }
 
 export async function removeServiceAccount(

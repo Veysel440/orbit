@@ -65,6 +65,20 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+/** Kod birimi sırası (`<`); `localeCompare` değil — keyset süzgeci ile sıralama aynı karşılaştırmayı kullanmalı. */
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Sözlük (lexicographic) tuple karşılaştırması: PG `(a, b) > (x, y)` satır karşılaştırmasının karşılığı. */
+function compareTuples(a: readonly string[], b: readonly string[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const c = compareStrings(a[i]!, b[i]!);
+    if (c !== 0) return c;
+  }
+  return a.length - b.length;
+}
+
 export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): IdentityRepository {
   const lookupFor = (tenantId: string, userId: string) => {
     const member = store.members.get(`${tenantId}:${userId}`);
@@ -203,10 +217,14 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
           .filter((m) => (params.status ? m.status === params.status : true))
           .filter((m) => (params.afterUserId ? m.userId > params.afterUserId : true))
           .map((m) => ({ ...m, user: store.users.get(m.userId)! }))
+          .filter((m) => (params.kind ? m.user.kind === params.kind : true))
           .filter((m) =>
-            q ? m.user.name.toLowerCase().includes(q) || (m.user.email ?? '').includes(q) : true,
+            q
+              ? m.user.name.toLowerCase().includes(q) ||
+                (params.searchEmail === true && (m.user.email ?? '').includes(q))
+              : true,
           )
-          .sort((a, b) => (a.userId < b.userId ? -1 : 1))
+          .sort((a, b) => compareStrings(a.userId, b.userId))
           .slice(0, params.limit);
         return clone(rows);
       },
@@ -237,16 +255,37 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
         const group = store.groups.get(id);
         return group && group.tenantId === tenantOf(tx) ? clone(group) : null;
       },
-      async list(tx) {
+      // keyset: (nameKey, id) tuple sırası ve süzgeci — Drizzle repo ile aynı semantik (kod birimi sırası)
+      async list(tx, params) {
         const tenantId = tenantOf(tx);
+        const after = params.after;
         return [...store.groups.values()]
           .filter((g) => g.tenantId === tenantId)
-          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((g) => ({ ...clone(g), nameKey: g.name.toLowerCase() }))
+          .filter((g) =>
+            after ? compareTuples([g.nameKey, g.id], [after.nameKey, after.id]) > 0 : true,
+          )
+          .sort((a, b) => compareTuples([a.nameKey, a.id], [b.nameKey, b.id]))
+          .slice(0, params.limit)
           .map((g) => ({
-            ...clone(g),
+            ...g,
             memberCount: [...store.groupMembers.values()].filter((gm) => gm.groupId === g.id)
               .length,
           }));
+      },
+      async listMembers(tx, groupId, params) {
+        const tenantId = tenantOf(tx);
+        const rows: MemberWithUser[] = [...store.groupMembers.values()]
+          .filter((gm) => gm.tenantId === tenantId && gm.groupId === groupId)
+          .filter((gm) => (params.afterUserId ? gm.userId > params.afterUserId : true))
+          .flatMap((gm) => {
+            const member = store.members.get(`${tenantId}:${gm.userId}`);
+            const user = store.users.get(gm.userId);
+            return member && user ? [{ ...member, user }] : [];
+          })
+          .sort((a, b) => compareStrings(a.userId, b.userId))
+          .slice(0, params.limit);
+        return clone(rows);
       },
       async count(tx) {
         const tenantId = tenantOf(tx);

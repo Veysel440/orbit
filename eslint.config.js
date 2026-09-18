@@ -55,6 +55,32 @@ export default [
     },
   },
   {
+    // Test yardımcıları (sabit cursor anahtarı, sahte port'lar, in-memory repo) üretim koduna giremez.
+    // Yalnızca `**/…/**` desenleri: anchored ya da tek `*` segmentli desenler (`apps/*/src/**`) Windows'ta
+    // non-ASCII kök yolunda eşleşmiyor (yukarıdaki ignores notu; `--print-config` ile doğrulandı).
+    files: ['**/src/**/*.ts'],
+    ignores: ['**/src/testing/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@orbit/*/src/*', '@orbit/*/dist/*', '**/packages/modules/*/src/*'],
+              message:
+                'Modüllere yalnızca public API üzerinden erişilir: `@orbit/<paket>` (src/index.ts). Derin import yasak (ADR-0001).',
+            },
+            {
+              group: ['@orbit/*/testing', '**/testing/index.js', '**/testing/index.ts'],
+              message:
+                'Test yardımcıları (`@orbit/<paket>/testing`: sabit anahtar, sahte port) üretim koduna giremez.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['apps/web/**/*.{ts,tsx}'],
     languageOptions: { globals: { ...globals.browser } },
   },

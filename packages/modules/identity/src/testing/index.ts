@@ -5,12 +5,20 @@
  *  - in-process mock IdP (integration; gerçek openid-client adaptörüyle)
  *  - issueTestSession: oturum satırını doğrudan yazar, çerez değeri döner (e2e/integration; HTTP yüzeyi yok)
  */
-import { uuidv7 } from '@orbit/core';
+import { createCursorCodec, uuidv7, type CursorCodec } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 
 import type { IdentityDeps } from '../application/ports.js';
 import { encodeSessionCookie, generateSecret, hashSecret } from '../domain/credentials.js';
 import { sessionExpiry } from '../domain/session.js';
+
+/** Sabit cursor anahtarı (ADR-0007): testler cursor üretip kurcalayabilsin; `createTestCursorCodec()` ile aynı. */
+export const TEST_CURSOR_KEY: Uint8Array = new Uint8Array(32).fill(7);
+export function createTestCursorCodec(): CursorCodec {
+  return createCursorCodec(TEST_CURSOR_KEY);
+}
+/** Liste kataloğu (cursor `s` + arity) — yalnızca testlerin "yabancı cursor" üretmesi için; üretimde identity içi. */
+export { LIST_SORTS, type ListSort, type ListSpec } from '../application/pagination.js';
 
 export {
   createInMemoryDb,

@@ -1,6 +1,6 @@
 // @orbit/identity — PUBLIC API (ADR-0001: diğer modüller yalnızca buradan import eder)
 
-import type { Clock, Logger } from '@orbit/core';
+import type { Clock, CursorCodec, Logger } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 
 import { createApiToken, listApiTokens, revokeApiToken } from './application/api-tokens.js';
@@ -67,6 +67,8 @@ export interface CreateIdentityOptions {
   log: Logger;
   oidc: OidcPort;
   flowCookie: FlowCookieCodec;
+  /** Liste cursor'ları (ADR-0007): `createCursorCodec(HKDF(AUTH_SECRET, 'orbit-cursor-v1'))`; testte sabit anahtar. */
+  cursors: CursorCodec;
   oidcSettings: OidcSettings;
   webUrl: string;
   /** authz.provisionTenantDefaults (M7-P3); verilmezse no-op + warn. */
@@ -84,6 +86,7 @@ export function createIdentity(options: CreateIdentityOptions) {
     log: options.log,
     repo: options.repo ?? createDrizzleIdentityRepository(),
     outbox: options.outbox ?? createOutboxAdapter(options.clock),
+    cursors: options.cursors,
     oidc: options.oidc,
     flowCookie: options.flowCookie,
     provisioning: options.provisioning ?? noopProvisioning(options.log),
@@ -174,9 +177,13 @@ export type {
   AuthLookup,
   FlowCookieCodec,
   FlowState,
+  GroupListRow,
+  GroupMembersListParams,
+  GroupsListParams,
   IdentityDeps,
   IdentityRepository,
   MemberWithUser,
+  MembersListParams,
   OidcPort,
   OidcSettings,
   OutboxPort,

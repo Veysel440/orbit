@@ -136,7 +136,37 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       url: `/groups/${groupId}/members`,
       cookies: { orbit_sid: cookie },
     });
-    expect(members.json()).toHaveLength(2);
+    expect(members.json().items).toHaveLength(2);
+    expect(members.json().nextCursor).toBeNull();
+    // keyset (ADR-0007): limit=1 → imzalı cursor → ikinci sayfa; kurcalanmış cursor 422 CURSOR_INVALID
+    const firstPage = await app.inject({
+      method: 'GET',
+      url: `/groups/${groupId}/members?limit=1`,
+      cookies: { orbit_sid: cookie },
+    });
+    expect(firstPage.json().items).toHaveLength(1);
+    const nextCursor = firstPage.json().nextCursor as string;
+    expect(nextCursor).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+    const secondPage = await app.inject({
+      method: 'GET',
+      url: `/groups/${groupId}/members?limit=1&cursor=${encodeURIComponent(nextCursor)}`,
+      cookies: { orbit_sid: cookie },
+    });
+    expect(secondPage.json().items).toHaveLength(1);
+    expect(secondPage.json().nextCursor).toBeNull();
+    expect([firstPage.json().items[0].user.id, secondPage.json().items[0].user.id].sort()).toEqual(
+      [adminId, bobId].sort(),
+    );
+    const tampered = await app.inject({
+      method: 'GET',
+      url: `/groups/${groupId}/members?cursor=${encodeURIComponent(`${nextCursor.slice(0, -1)}${nextCursor.endsWith('x') ? 'y' : 'x'}`)}`,
+      cookies: { orbit_sid: cookie },
+    });
+    expect(tampered.statusCode).toBe(422);
+    expect(tampered.json().error.details).toMatchObject({
+      reason: 'CURSOR_INVALID',
+      code: 'BAD_SIGNATURE',
+    });
 
     // bob (davetli) dev-login → aktif; admin değil → invite 403; /members e-postasız
     const bobLogin = await app.inject({

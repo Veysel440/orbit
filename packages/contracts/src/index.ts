@@ -3,6 +3,19 @@
 export { parseOrThrow, zodIssues } from './validation.js';
 
 export {
+  PAGE_LIMIT_DEFAULT,
+  PAGE_LIMIT_MAX,
+  PageQuery,
+  cursorInvalidError,
+  decodeCursorOrThrow,
+  mapPage,
+  pageOf,
+  type CursorInvalidDetails,
+  type Page,
+  type ParsedPageQuery,
+} from './pagination.js';
+
+export {
   RATE_LIMIT_GROUPS,
   RATE_LIMIT_SCOPES,
   type RateLimitGroup,

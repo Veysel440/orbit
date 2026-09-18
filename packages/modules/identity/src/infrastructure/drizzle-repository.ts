@@ -286,14 +286,25 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .returning({ userId: tenantMembers.userId });
         return rows.length === 1;
       },
+      // keyset (ADR-0007): PK (tenant_id, user_id) / tenant_members_by_status (tenant_id, status, user_id)
       async list(tx, params) {
         const conditions = [];
         if (params.status) conditions.push(eq(tenantMembers.status, params.status));
+        if (params.kind) conditions.push(eq(users.kind, params.kind));
         if (params.q) {
           const pattern = likePattern(params.q);
-          conditions.push(or(ilike(users.name, pattern), ilike(users.email, pattern)));
+          conditions.push(
+            params.searchEmail
+              ? or(ilike(users.name, pattern), ilike(users.email, pattern))
+              : ilike(users.name, pattern),
+          );
         }
-        if (params.afterUserId) conditions.push(gt(tenantMembers.userId, params.afterUserId));
+        if (params.afterUserId) {
+          conditions.push(gt(tenantMembers.userId, params.afterUserId));
+          // Aynı sınır join sütununa da yazılır: planner eşitlik sınıfından `>` türetmez; merge join seçerse
+          // users_pkey'i global baştan cursor'a kadar yürürdü (db-specialist ölçümü: 25k satır/460 buffer → ~51/15).
+          conditions.push(gt(users.id, params.afterUserId));
+        }
         const rows = await tx
           .select({ member: tenantMembers, user: users })
           .from(tenantMembers)
@@ -338,15 +349,53 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         const [row] = await tx.select().from(groups).where(eq(groups.id, id)).limit(1);
         return row ? toGroup(row) : null;
       },
-      async list(tx) {
+      // keyset (ADR-0007): `(lower(name), id) > ($1, $2)` satır karşılaştırması; sıra `groups_name (tenant_id, lower(name))`.
+      // `nameKey` = DB'nin lower(name)'i — cursor anahtarı WHERE ile aynı fonksiyondan (JS toLowerCase ≠ PG lower).
+      async list(tx, params) {
         const rows = await tx
           .select({
             group: groups,
+            nameKey: sql<string>`lower(${groups.name})`,
             memberCount: sql<number>`(SELECT count(*)::int FROM ${groupMembers} gm WHERE gm.tenant_id = ${groups.tenantId} AND gm.group_id = ${groups.id})`,
           })
           .from(groups)
-          .orderBy(asc(groups.name));
-        return rows.map((row) => ({ ...toGroup(row.group), memberCount: row.memberCount }));
+          .where(
+            params.after
+              ? sql`(lower(${groups.name}), ${groups.id}) > (${params.after.nameKey}, ${params.after.id}::uuid)`
+              : undefined,
+          )
+          .orderBy(sql`lower(${groups.name})`, asc(groups.id))
+          .limit(params.limit);
+        return rows.map((row) => ({
+          ...toGroup(row.group),
+          memberCount: row.memberCount,
+          nameKey: row.nameKey,
+        }));
+      },
+      // tek sorgu: group_members ⋈ tenant_members ⋈ users (N+1 yok); PK (tenant_id, group_id, user_id) keyset
+      async listMembers(tx, groupId, params) {
+        const conditions = [eq(groupMembers.groupId, groupId)];
+        if (params.afterUserId) {
+          // üç tarama da cursor'dan başlasın (bkz. members.list notu): gm PK, tm PK, users PK
+          conditions.push(gt(groupMembers.userId, params.afterUserId));
+          conditions.push(gt(tenantMembers.userId, params.afterUserId));
+          conditions.push(gt(users.id, params.afterUserId));
+        }
+        const rows = await tx
+          .select({ member: tenantMembers, user: users })
+          .from(groupMembers)
+          .innerJoin(
+            tenantMembers,
+            and(
+              eq(tenantMembers.tenantId, groupMembers.tenantId),
+              eq(tenantMembers.userId, groupMembers.userId),
+            ),
+          )
+          .innerJoin(users, eq(users.id, groupMembers.userId))
+          .where(and(...conditions))
+          .orderBy(asc(groupMembers.userId))
+          .limit(params.limit);
+        return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
       },
       async count(tx) {
         const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(groups);

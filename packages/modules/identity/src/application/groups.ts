@@ -2,12 +2,14 @@ import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/co
 import {
   GroupInput,
   IDENTITY_EVENTS,
+  PageQuery,
   SetGroupMembersInput,
   UpdateGroupInput,
   parseOrThrow,
   type GroupDeletedPayload,
   type GroupDto,
   type MemberDto,
+  type Page,
 } from '@orbit/contracts';
 
 import {
@@ -19,6 +21,7 @@ import {
 import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toGroupDto, toMemberDto } from './dto.js';
 import { capUserList, eventFrom, groupMembersChangedEvent } from './events.js';
+import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps } from './ports.js';
 
 async function requireGroup(deps: IdentityDeps, ctx: CommandCtx, groupId: string): Promise<Group> {
@@ -123,9 +126,22 @@ export async function deleteGroup(
   );
 }
 
-export async function listGroups(deps: IdentityDeps, ctx: CommandCtx): Promise<GroupDto[]> {
-  const rows = await deps.repo.groups.list(ctx.tx);
-  return rows.map(toGroupDto);
+/** Keyset `ORDER BY lower(name), id`; cursor `k = [lower(name), id]` — `nameKey` DB'den gelir (ADR-0007 §5). */
+export async function listGroups(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  rawQuery: PageQuery = {},
+): Promise<Page<GroupDto>> {
+  const query = parseOrThrow(PageQuery, rawQuery);
+  return listPage(deps, ctx, LIST_SORTS.groups, query, {
+    fetch: (after, limit) =>
+      deps.repo.groups.list(ctx.tx, {
+        ...(after ? { after: { nameKey: after[0], id: after[1] } } : {}),
+        limit,
+      }),
+    keyOf: (g) => [g.nameKey, g.id],
+    toDto: (g) => toGroupDto(g), // `Row` = GroupListRow (nameKey DTO'ya girmez)
+  });
 }
 
 export async function getGroup(
@@ -138,20 +154,27 @@ export async function getGroup(
   return toGroupDto({ ...group, memberCount });
 }
 
+/** Tek join'li keyset (`ORDER BY user_id`); üye başına `find` yok (N+1 kalktı — ADR-0007 §5). */
 export async function listGroupMembers(
   deps: IdentityDeps,
   ctx: CommandCtx,
   groupId: string,
-): Promise<MemberDto[]> {
-  await requireGroup(deps, ctx, groupId);
-  const ids = await deps.repo.groups.memberIds(ctx.tx, groupId);
+  rawQuery: PageQuery = {},
+): Promise<Page<MemberDto>> {
+  const query = parseOrThrow(PageQuery, rawQuery);
   const includeEmail = isTenantAdmin(ctx);
-  const members: MemberDto[] = [];
-  for (const userId of ids) {
-    const member = await deps.repo.members.find(ctx.tx, userId);
-    if (member) members.push(toMemberDto(member, includeEmail));
-  }
-  return members;
+  // cursor (saf girdi) grup aramasından ÖNCE doğrulanır: geçersiz cursor + var olmayan grup → 422 (404 değil)
+  return listPage(deps, ctx, LIST_SORTS.groupMembers, query, {
+    fetch: async (after, limit) => {
+      await requireGroup(deps, ctx, groupId);
+      return deps.repo.groups.listMembers(ctx.tx, groupId, {
+        ...(after ? { afterUserId: after[0] } : {}),
+        limit,
+      });
+    },
+    keyOf: (m) => [m.userId],
+    toDto: (m) => toMemberDto(m, includeEmail),
+  });
 }
 
 /** Üye adayları `invited`/`active` üye olmalı; `suspended` eklenemez (mevcut olan kalır). */

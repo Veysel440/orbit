@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { PageQuery, type PageQuery as PageQueryInput } from './pagination.js';
 import {
   type ACTOR_KINDS,
   MEMBERSHIP_STATUSES,
@@ -39,7 +40,13 @@ export const SlugSchema = z
     message: 'Slug 3-40 karakter, küçük harf/rakam/tire; tire ile başlayıp bitemez',
   });
 
-export const NameSchema = z.string().trim().min(1).max(100);
+/** Kontrol karakteri yok: ad hiçbir zaman içermez; JSON'da 6 karaktere kaçar ve cursor uzunluk hesabını (A7-1) şişirir. */
+export const NameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine((value) => !/\p{Cc}/u.test(value), { message: 'Ad kontrol karakteri içeremez' });
 export const DescriptionSchema = z.string().trim().max(1000);
 export const TENANT_PLANS = ['free', 'team', 'enterprise'] as const;
 export type TenantPlan = (typeof TENANT_PLANS)[number];
@@ -101,15 +108,15 @@ export const UpdateMemberInput = z
   });
 export type UpdateMemberInput = z.infer<typeof UpdateMemberInput>;
 
-export const MembersListQuery = z
-  .object({
-    status: z.enum(MEMBERSHIP_STATUSES).optional(),
-    q: z.string().trim().max(100).optional(),
-    cursor: z.string().max(200).optional(),
-    limit: z.coerce.number().int().min(1).max(100).default(50),
-  })
-  .strict();
-export type MembersListQuery = z.input<typeof MembersListQuery>;
+/** `GET /members` — keyset sayfalı (ADR-0007): `PageQuery` + süzgeçler. */
+export const MembersListQuery = PageQuery.extend({
+  status: z.enum(MEMBERSHIP_STATUSES).optional(),
+  q: z.string().trim().max(100).optional(),
+}).strict();
+export interface MembersListQuery extends PageQueryInput {
+  status?: MembershipStatus;
+  q?: string;
+}
 
 export const UpdateProfileInput = z
   .object({

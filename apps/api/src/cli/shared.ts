@@ -1,4 +1,6 @@
-import { loadDotEnv, systemClock, type Logger } from '@orbit/core';
+import { randomBytes } from 'node:crypto';
+
+import { createCursorCodec, loadDotEnv, systemClock, type Logger } from '@orbit/core';
 import { createTenantProvisioningPort } from '@orbit/authz';
 import { APP_DATABASE_URL_MESSAGE, createDb, isAppDatabaseUrl, type DbConnection } from '@orbit/db';
 import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
@@ -57,6 +59,8 @@ export function createCliContext(provisioning?: TenantProvisioningPort): CliCont
       },
       open: async () => null,
     },
+    // CLI liste sayfalamaz; AUTH_SECRET dar şemada yok → süreç ömürlü rastgele anahtar (cursor üretilse de dışarı çıkmaz)
+    cursors: createCursorCodec(randomBytes(32)),
     oidcSettings: { redirectUri: 'http://localhost/unused', scopes: 'openid', trustEmail: false },
     webUrl: 'http://localhost:3000',
     provisioning: provisioning ?? createTenantProvisioningPort({ clock: systemClock, log: cliLog }),

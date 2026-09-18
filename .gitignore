@@ -41,3 +41,5 @@ Thumbs.db
 
 # claude code local overrides
 .claude/settings.local.json
+.codebase-memory/
+.mcp.json

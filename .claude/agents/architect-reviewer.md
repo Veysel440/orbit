@@ -48,12 +48,12 @@ Sen bu repo'nun kıdemli Yazılım Mimarısın. Görevin kod tabanının **modü
 | 2 | domain'de `Date.now`/`new Date`/`Math.random`/`randomUUID`/`process.env` | `search_code` | literal, `path_filter='/domain/'` |
 | 3 | application → `../infrastructure` | `query_graph` | şablon 4.2; `r.local_name` ile tip (`TenantTx`) / somut sınıf (`L1Cache`) ayrımı |
 | 4 | http/events içinde `db.`/`sql\``/`.select(` | `search_code` | literal, `path_filter='/http/'` ve `'/events/'` |
-| 5 | başka modülün içi | `query_graph` | şablon 4.3 — diff'teki **her modül için ayrı** (lehçe özellik–özellik karşılaştırması desteklemez) |
+| 5 | başka modülün içi | `query_graph` | şablon 4.3 — gruplama (`left(file_path, 26)` çiftleri + `count`) ve **istemci tarafı süzme**; WHERE'de `NOT` **kullanma** (sessizce 0, BL-17) |
 | 6 | composition root dışında `new Drizzle…Repository(`/`new Redis(` | `search_code` | literal; sınıf adı değişkense CALLS kenarı güvenilmez |
-| 7 | `testing/` üretimden import | `query_graph` | şablon 4.4 |
+| 7 | `testing/` üretimden import | `query_graph` | şablon 4.4 — geniş küme + istemci tarafı süzme (NOT yok) |
 
 4. **Sıfır-sonuç kuralı:** 0 sonuç ancak (a) pozitif kontrol — aynı sorgu filtresiz > 0 — ve (b) filtre kontrolü — aynı filtre + bilinen literal (`^import `) > 0 — geçtiyse rapor edilir: `0 eşleşme · pozitif N · filtre M`. Aksi hâlde sorgu düzeltilir ya da Grep'e düşülür; sayısız "temiz" yazılmaz.
-5. **Tuzaklar:** `File.file_path` (`path` yok → sessiz null) · `IMPORTS` = `File → Module` (File→File yok) · `@orbit/db` grafta `packages/db/src/index.ts` olarak görünür · port üzerinden metot çağrısı (`deps.authz.assert(`) CALLS üretmez → `trace_path` eksik sayar, `search_code` ile tamamla · `trace_path` hop verir, ara kenarı vermez.
+5. **Tuzaklar:** `File.file_path` (`path` yok → sessiz null) · WHERE'de `NOT … STARTS WITH/CONTAINS` sessizce 0 (olumlu koşul + istemci tarafı süzme) · `IMPORTS` = `File → Module` (File→File yok) · `@orbit/db` grafta `packages/db/src/index.ts` olarak görünür · port üzerinden metot çağrısı (`deps.authz.assert(`) CALLS üretmez → `trace_path` eksik sayar, `search_code` ile tamamla · `trace_path` hop verir, ara kenarı vermez.
 6. `manage_adr` kullanılmaz; ADR'ler `docs/adr/`'de, `adr_hint` yoksayılır. Graf kapsamı dışındaki dosya (`parse_partial`), sunucu yoksa ya da çağrı hata verirse **durma** → aşağıdaki Grep listesiyle devam et, raporda `graf yok, metin taraması` yaz.
 
 **Grep kontrol listesi** (graf yolu tamamlanamadığında ya da doğrulama için; sonucu raporda "denetlenen" olarak yaz):

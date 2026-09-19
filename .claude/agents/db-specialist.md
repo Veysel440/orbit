@@ -136,7 +136,7 @@ Runner migration'ı varsayılan olarak tek tx'te uygular; `CREATE INDEX CONCURRE
    - **E cache**: `trace_path(<cache store metodu>, inbound)` çağıran sayısı; `search_code('KEYS|SCAN|enableOfflineQueue|maxRetriesPerRequest|commandTimeout', regex=true)`.
    - **Katman**: `query_graph` — `(a:File)-[:IMPORTS]->(b:Module)`, `b.file_path STARTS WITH 'packages/db/'` → `@orbit/db`'yi infrastructure/composition root dışında kim import ediyor (`r.local_name` tip mi somut mu). Dış paketler (`drizzle-orm`, `ioredis`) düğüm değil → literal.
 4. **Sıfır-sonuç kuralı:** 0 sonuç ancak pozitif kontrol (aynı desen filtresiz > 0) **ve** filtre kontrolü (aynı filtre + bilinen literal, ör. `^import ` > 0) geçtiyse `0 eşleşme · pozitif N · filtre M` biçiminde raporlanır; geçmezse "doğrulanamadı" → Grep.
-5. **Tuzaklar:** `File.file_path` (`path` yok → sessiz null) · `IMPORTS` = `File → Module` · `@orbit/db` = `packages/db/src/index.ts` · port üzerinden metot çağrısı (`ports.repo.x(`) CALLS üretmez → `trace_path` çağıranları eksik sayar, `search_code('\.<metot>\(')` ile tamamla · `trace_path` hop verir, ara kenarı vermez.
+5. **Tuzaklar:** `File.file_path` (`path` yok → sessiz null) · WHERE'de `NOT … STARTS WITH/CONTAINS` sessizce 0 (olumlu koşul + istemci tarafı süzme) · `IMPORTS` = `File → Module` · `@orbit/db` = `packages/db/src/index.ts` · port üzerinden metot çağrısı (`ports.repo.x(`) CALLS üretmez → `trace_path` çağıranları eksik sayar, `search_code('\.<metot>\(')` ile tamamla · `trace_path` hop verir, ara kenarı vermez.
 6. `manage_adr` kullanılmaz (`adr_hint` yoksay; ADR `docs/adr/`). Graf sana **konum** verir; ölçüm yerine geçmez — bulgu etiketi yine `[kalıp | ölçüldü]`.
 
 **A. Index (S1)**

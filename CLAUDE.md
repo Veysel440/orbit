@@ -53,7 +53,8 @@ spesifikasyonları: docs/modules/.
   db-specialist ve /review bu yolu kullanır.
 - Sıfır sonuç kanıt değildir: pozitif kontrol (aynı sorgu filtresiz > 0) + filtre kontrolü (aynı
   filtre + bilinen literal > 0) geçmeden "temiz" yazılmaz; rapor `0 eşleşme · pozitif N · filtre M`.
-- Tuzaklar: `File` düğümünde `file_path` (`path` yok → sessiz null); `IMPORTS` = `File → Module`;
+- Tuzaklar: `File` düğümünde `file_path` (`path` yok → sessiz null); WHERE'de `NOT … STARTS WITH` sessizce 0
+  (olumlu koşul + istemci tarafı süzme); `IMPORTS` = `File → Module`;
   dış paketler (`drizzle-orm`, `ioredis`, `fastify`) ve port üzerinden metot çağrıları (`x.assert(`)
   grafta yok → literal için `search_code`; `@orbit/db` grafta `packages/db/src/index.ts`.
 - `manage_adr` kullanılmaz; ADR'ler `docs/adr/`'de yaşar. `index_repository`/`delete_project`

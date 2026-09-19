@@ -152,7 +152,7 @@ Test: HTTP — "500'de gövdede stack/SQL yok"; unit — "logger çağrılarınd
    - **Katman/import** (migrator DSN'i app'e sızdı mı, `@orbit/db` beklenmedik yerde mi): `query_graph` — `(a:File)-[:IMPORTS]->(b:Module)`, `b.file_path STARTS WITH 'packages/db/'`; dış paketler (`ioredis`, `jose`, `openid-client`) düğüm **değil** → literal.
    - **Fan-in**: `trace_path(<doğrulama fonksiyonu>, inbound, include_tests=true)` — `timingSafeEqual` gibi dış fonksiyonlar düğüm değildir → `search_code`.
 4. **Sıfır-sonuç kuralı:** 0 sonuç ancak pozitif kontrol (aynı desen filtresiz > 0) **ve** filtre kontrolü (aynı filtre + bilinen literal > 0) geçtiyse `0 eşleşme · pozitif N · filtre M` biçiminde rapor edilir; geçmezse "doğrulanamadı" → Grep. "0 beklenir" maddelerinde bu kural özellikle zorunludur — sessiz null'dan gelen sıfır CRITICAL'i gizler.
-5. **Tuzaklar:** `File.file_path` (`path` yok) · `IMPORTS` = `File → Module` · `@orbit/db` = `packages/db/src/index.ts` · `search_code` satır bazlı (çok satırlı tx bloğu yakalanmaz) · `trace_path` varsayılan test hariç, ad çakışmasında `qualified_name` iste.
+5. **Tuzaklar:** `File.file_path` (`path` yok) · WHERE'de `NOT … STARTS WITH/CONTAINS` sessizce 0 (olumlu koşul + istemci tarafı süzme) · `IMPORTS` = `File → Module` · `@orbit/db` = `packages/db/src/index.ts` · `search_code` satır bazlı (çok satırlı tx bloğu yakalanmaz) · `trace_path` varsayılan test hariç, ad çakışmasında `qualified_name` iste.
 6. `manage_adr` kullanılmaz (`adr_hint` yoksay; ADR `docs/adr/`). CBM yoksa, kapsam dışıysa ya da çağrı hata verirse **durma**: aşağıdaki Grep listesiyle devam et, raporda `graf yok, metin taraması` yaz.
 
 **A. Tenant izolasyonu (CRITICAL)**

@@ -2,6 +2,7 @@ import { ValidationError } from '@orbit/core';
 import { describe, expect, it } from 'vitest';
 
 import {
+  AvatarUrlSchema,
   CreateApiTokenInput,
   CreateTenantInput,
   EmailSchema,
@@ -9,9 +10,26 @@ import {
   MembersListQuery,
   SlugSchema,
   UpdateMemberInput,
+  UpdateProfileInput,
   parseOrThrow,
   scopeCovers,
 } from '../../src/index.js';
+
+/** Tam 2048 karakter (sınır) ve 2049 (sınır + 1) https URL'leri. */
+const HTTPS_PREFIX = 'https://cdn.example/';
+const URL_AT_MAX = `${HTTPS_PREFIX}${'a'.repeat(2048 - HTTPS_PREFIX.length)}`;
+const URL_OVER_MAX = `${URL_AT_MAX}a`;
+
+/** BL-07/BL-44 ret vektörleri: protokol (XSS/phishing), şema-göreli, kimlik bilgisi, uzunluk, biçim. */
+const AVATAR_URL_REJECTED: Array<[string, string]> = [
+  ['javascript: scheme (stored XSS)', 'javascript:alert(1)'],
+  ['data:text/html scheme (stored XSS)', 'data:text/html,<script>alert(1)</script>'],
+  ['ftp scheme (not http/https)', 'ftp://x/y'],
+  ['scheme-relative //host (no protocol)', '//evil.example/x'],
+  ['userinfo (username:password@) in URL', 'https://u:p@cdn.example/a.png'],
+  ['2049 chars (max + 1)', URL_OVER_MAX],
+  ['not a url at all', 'not a url'],
+];
 
 describe('parseOrThrow', () => {
   it('returns parsed data or throws ValidationError with dotted issue paths', () => {
@@ -92,7 +110,7 @@ describe('identity schemas', () => {
   });
 
   it('NameSchema rejects control characters (JSON escapes them 6× — cursor length budget, A7-1)', () => {
-    expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada' }).success).toBe(false);
+    expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada\u0001' }).success).toBe(false);
     expect(InviteMemberInput.safeParse({ email: 'a@b.co', name: 'Ada\tLovelace' }).success).toBe(
       false,
     );
@@ -106,4 +124,43 @@ describe('identity schemas', () => {
     expect(scopeCovers(['admin'], 'write')).toBe(true);
     expect(scopeCovers([], 'read')).toBe(false);
   });
+});
+
+// BL-07 + BL-44: tek `AvatarUrlSchema` — `PATCH /me` gövdesi ve IdP `picture` claim'i aynı sözleşmeden geçer.
+// `avatarUrl` `UserSummary` ile tenant'ın tüm üyelerine döner; `javascript:`/`data:` saklanırsa stored XSS.
+describe('AvatarUrlSchema (BL-07/BL-44)', () => {
+  it.each([
+    ['https URL', 'https://cdn.example/a.png'],
+    ['http URL', 'http://cdn.example/a.png'],
+    ['https URL of exactly 2048 chars (max)', URL_AT_MAX],
+  ])('accepts %s', (_, input) => {
+    expect(AvatarUrlSchema.safeParse(input).success).toBe(true);
+  });
+
+  it.each(AVATAR_URL_REJECTED)('rejects %s', (_, input) => {
+    expect(AvatarUrlSchema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe('UpdateProfileInput.avatarUrl (BL-07)', () => {
+  it.each([
+    ['https URL', 'https://cdn.example/a.png'],
+    ['http URL', 'http://cdn.example/a.png'],
+    ['https URL of exactly 2048 chars (max)', URL_AT_MAX],
+    ['null (clears the avatar)', null],
+  ])('accepts %s', (_, avatarUrl) => {
+    expect(UpdateProfileInput.safeParse({ avatarUrl }).success).toBe(true);
+  });
+
+  it.each(AVATAR_URL_REJECTED)(
+    'rejects %s with a validation issue on avatarUrl',
+    (_, avatarUrl) => {
+      // Arrange / Act
+      const result = UpdateProfileInput.safeParse({ avatarUrl });
+      // Assert — reddedilir ve hata alanı `avatarUrl` (başka bir alan değil)
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.issues.map((i) => i.path.join('.'))).toContain('avatarUrl');
+    },
+  );
 });

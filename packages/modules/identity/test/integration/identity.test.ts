@@ -182,6 +182,38 @@ describe('identity — real Postgres + mock IdP', () => {
     expect(mismatch).toMatchObject({ ok: false, error: { reason: 'FLOW_INVALID' } });
   });
 
+  it('#13 BL-44: the IdP `picture` claim is normalized end to end (real openid-client adapter) — javascript: lands as NULL in users.avatar_url, a later https picture is stored', async () => {
+    // Arrange — davet placeholder'ı (avatar_url NULL); ilk IdP girişi profili claim'lerle senkronlar (K15)
+    const t = await h.createTenant();
+    const sub = `pic-admin-${t.slug}`;
+
+    // Act — id_token + userinfo `picture: javascript:alert(1)`
+    const poisoned = await oidcLogin(h, t.slug, {
+      sub,
+      email: t.adminEmail,
+      name: 'Admin',
+      picture: 'javascript:alert(1)',
+    });
+
+    // Assert — giriş başarılı, avatar düşürüldü (UserSummary ile tüm üyelere dönerdi)
+    expect(poisoned.ok).toBe(true);
+    const [afterPoison] = await h.truth`SELECT avatar_url FROM users WHERE id = ${t.adminUserId}`;
+    expect(afterPoison?.avatar_url).toBeNull();
+
+    // Act — aynı subject ikinci giriş (linked): geçerli https picture saklanır
+    const valid = await oidcLogin(h, t.slug, {
+      sub,
+      email: t.adminEmail,
+      name: 'Admin',
+      picture: 'https://cdn.example/p.png',
+    });
+
+    // Assert
+    expect(valid.ok).toBe(true);
+    const [afterValid] = await h.truth`SELECT avatar_url FROM users WHERE id = ${t.adminUserId}`;
+    expect(afterValid?.avatar_url).toBe('https://cdn.example/p.png');
+  });
+
   it('#3/#4/#5 session + token lookups: wrong tenant prefix → null; suspension → 403 on next request (session kept); removal → cascade → null', async () => {
     const t = await h.createTenant();
     const other = await h.createTenant();

@@ -22,7 +22,7 @@ import {
   countsAsActiveAdmin,
 } from '../../src/domain/membership.js';
 import { decideLink, isEmailVerified } from '../../src/domain/oidc-claims.js';
-import { sanitizeReturnTo } from '../../src/domain/return-to.js';
+import { joinWebUrl, sanitizeReturnTo } from '../../src/domain/return-to.js';
 import {
   DEFAULT_SESSION_POLICY,
   cookieMaxAgeSeconds,
@@ -274,11 +274,84 @@ describe('returnTo sanitizer', () => {
     ['/\\evil.example', '/'],
     ['https://evil.example/x', '/'],
     ['boards', '/'],
-    ['/a b', '/'],
+    ['/a\u0000b', '/'],
     ['/' + 'a'.repeat(600), '/'],
   ])('%j → %j', (input, expected) => {
     expect(sanitizeReturnTo(input, web)).toBe(expected);
   });
+
+  // BL-43 (CWE-601): the raw `//` / `/\` pre-checks pass, but WHATWG dot-segment normalization collapses
+  // the path to `//evil.example`; the origin check still sees WEB_URL, and a second `new URL(path, base)`
+  // (joinWebUrl) resolves that as scheme-relative → off-origin redirect after login.
+  it.each([
+    '/..//evil.example',
+    '/.//evil.example',
+    '/%2e%2e//evil.example',
+    '/a/..//evil.example',
+    '/..\\\\evil.example',
+    '/./..//evil.example',
+  ])('BL-43: dot-segment collapse into a scheme-relative path %j is rejected → "/"', (input) => {
+    expect(sanitizeReturnTo(input, web)).toBe('/');
+  });
+
+  it.each([
+    ['/boards/../x?y=1#z', '/x?y=1#z'],
+    ['/a/./b', '/a/b'],
+  ])('keeps WHATWG normalization for same-origin paths: %j → %j', (input, expected) => {
+    expect(sanitizeReturnTo(input, web)).toBe(expected);
+  });
+
+  it('property (BL-43): whatever the input, joinWebUrl(WEB_URL, sanitizeReturnTo(input)) stays on the WEB_URL origin', () => {
+    const origin = new URL(web).origin;
+    // Adversarial grammar: dot segments (raw + percent-encoded), empty segments, `/` and `\` separators.
+    const hostilePath = fc
+      .tuple(
+        fc.array(fc.constantFrom('', '.', '..', '%2e%2e', '%2e', 'a', 'evil.example'), {
+          minLength: 1,
+          maxLength: 6,
+        }),
+        fc.constantFrom('/', '//', '\\', '\\\\'),
+        fc.constantFrom('', '?y=1', '#z', '?y=1#z'),
+      )
+      .map(([segments, sep, tail]) => `/${segments.join(sep)}${tail}`);
+    fc.assert(
+      fc.property(hostilePath, (input) => {
+        const joined = joinWebUrl(web, sanitizeReturnTo(input, web));
+        expect(new URL(joined).origin).toBe(origin);
+      }),
+      // seed sabit: kırmızı/yeşil sonucu koşudan koşuya değişmesin (bulunan karşı örnek raporlanır).
+      { numRuns: 100, seed: 43 },
+    );
+  });
+});
+
+describe('joinWebUrl', () => {
+  const web = 'http://localhost:3000';
+
+  // BL-43: routes.ts:151/156 redirect to joinWebUrl(...); the result must never leave the WEB_URL origin.
+  it.each([
+    '//evil.example',
+    '/..//evil.example',
+    '/\\evil.example',
+    'https://evil.example/x',
+    '/login?error=FLOW_INVALID',
+  ])('BL-43: joinWebUrl(WEB_URL, %j) resolves to the WEB_URL origin', (path) => {
+    expect(new URL(joinWebUrl(web, path)).origin).toBe(new URL(web).origin);
+  });
+
+  it.each([
+    [
+      'http://localhost:3000',
+      '/login?error=FLOW_INVALID',
+      'http://localhost:3000/login?error=FLOW_INVALID',
+    ],
+    ['http://localhost:3000/', '/', 'http://localhost:3000/'],
+  ])(
+    'joinWebUrl(%j, %j) → %j (verbatim path/query on the web origin)',
+    (webUrl, path, expected) => {
+      expect(joinWebUrl(webUrl, path)).toBe(expected);
+    },
+  );
 });
 
 describe('diffIds', () => {

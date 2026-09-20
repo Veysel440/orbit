@@ -48,6 +48,26 @@ export const NameSchema = z
   .max(100)
   .refine((value) => !/\p{Cc}/u.test(value), { message: 'Ad kontrol karakteri içeremez' });
 export const DescriptionSchema = z.string().trim().max(1000);
+
+/**
+ * Avatar URL'si — hem `PATCH /me` hem IdP `picture` claim'i için tek şema (BL-07/BL-44): yalnızca http(s),
+ * ≤ 2048, URL içinde kullanıcı adı/parola yok. `UserSummary.avatarUrl` tenant'ın tüm üyelerine döner;
+ * `javascript:`/`data:` burada durur (stored XSS/phishing).
+ */
+export const AVATAR_URL_MAX = 2048;
+export const AvatarUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .max(AVATAR_URL_MAX)
+  .refine((value) => !hasUrlCredentials(value), {
+    message: 'Avatar URL kullanıcı adı/parola içeremez',
+  });
+
+/** `z.url` başarısız olsa da refine koşar → parse edilemeyen değer "kimlik bilgisi yok" sayılır (asıl red URL kontrolünden gelir). */
+function hasUrlCredentials(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.username !== '' || url.password !== '';
+}
 export const TENANT_PLANS = ['free', 'team', 'enterprise'] as const;
 export type TenantPlan = (typeof TENANT_PLANS)[number];
 
@@ -76,10 +96,13 @@ export const UpdateTenantInput = z
   .strict();
 export type UpdateTenantInput = z.infer<typeof UpdateTenantInput>;
 
+/** Login sonrası dönüş yolu üst sınırı — `StartLoginQuery` ve identity `sanitizeReturnTo` aynı sabiti kullanır. */
+export const RETURN_TO_MAX = 512;
+
 export const StartLoginQuery = z
   .object({
     tenant: SlugSchema,
-    returnTo: z.string().max(512).optional(),
+    returnTo: z.string().max(RETURN_TO_MAX).optional(),
   })
   .strict();
 
@@ -121,7 +144,7 @@ export interface MembersListQuery extends PageQueryInput {
 export const UpdateProfileInput = z
   .object({
     name: NameSchema.optional(),
-    avatarUrl: z.url().max(2048).nullable().optional(),
+    avatarUrl: AvatarUrlSchema.nullable().optional(),
     locale: z.string().trim().min(2).max(16).nullable().optional(),
     timezone: z.string().trim().min(1).max(64).nullable().optional(),
   })

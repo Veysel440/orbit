@@ -46,6 +46,8 @@ export {
 
 export {
   API_TOKEN_MAX_TTL_MS,
+  AVATAR_URL_MAX,
+  AvatarUrlSchema,
   CreateApiTokenInput,
   CreateServiceAccountInput,
   CreateTenantInput,
@@ -60,6 +62,7 @@ export {
   InviteMemberInput,
   MembersListQuery,
   NameSchema,
+  RETURN_TO_MAX,
   SLUG_RE,
   SetGroupMembersInput,
   SlugSchema,

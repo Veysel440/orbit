@@ -2,20 +2,29 @@ import { uuidv7 } from '@orbit/core';
 import { IDENTITY_EVENTS } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { OidcExchangeError } from '../../src/application/ports.js';
 import { parseSessionCookie } from '../../src/domain/credentials.js';
-import { createWorld } from './helpers.js';
+import { createRecordingLogger, createWorld } from './helpers.js';
 
 const claimsFor = (
   email: string,
-  extra: Partial<{ emailVerified: boolean | null; name: string | null }> = {},
+  extra: Partial<{
+    emailVerified: boolean | null;
+    name: string | null;
+    avatarUrl: string | null;
+  }> = {},
 ) => ({
   issuer: 'https://idp.test',
   subject: `sub-${email}`,
   email,
   emailVerified: extra.emailVerified === undefined ? true : extra.emailVerified,
   name: extra.name === undefined ? 'From IdP' : extra.name,
-  avatarUrl: null,
+  avatarUrl: extra.avatarUrl === undefined ? null : extra.avatarUrl,
 });
+
+/** Global `users` tablosunda e-postayla bulur (yeni yaratılan kullanıcının id'si `finalizeLogin` içinde üretilir). */
+const userByEmail = (world: ReturnType<typeof createWorld>, email: string) =>
+  [...world.store.users.values()].find((u) => u.email === email);
 
 /** start → (fake IdP code) → complete; callback query IdP'nin döndüreceği gibi kurulur. */
 async function loginVia(
@@ -267,4 +276,204 @@ describe('completeLogin', () => {
     });
     expect(result).toMatchObject({ ok: false, error: { reason: 'TENANT_NOT_FOUND' } });
   });
+});
+
+// BL-71: `completeLogin` IdP hata nesnesini (`err: cause`) loglamaz — oauth4webapi hatalarının `cause`'u yanıt
+// gövdesini (`id_token`, claims: e-posta/ad/sub) taşır. Log'a yalnızca sınıflandırma alanları gider:
+// `{ tenantId, name, code?, error? }` (alan yoksa hiç yazılmaz).
+describe('completeLogin IdP failure logging (BL-71)', () => {
+  const VICTIM = 'victim@acme.test';
+  /** oauth4webapi `ResponseBodyError` şekli: `cause` yanıt gövdesi/claims taşır. */
+  const responseBodyError = () =>
+    new OidcExchangeError(
+      'authorization code exchange failed',
+      Object.assign(new Error('unexpected response body'), {
+        name: 'ResponseBodyError',
+        code: 'OAUTH_RESPONSE_BODY_ERROR',
+        status: 400,
+        error: 'invalid_grant',
+        error_description: 'code expired',
+        cause: {
+          claims: { email: VICTIM, name: 'Victim', sub: 'sub-1' },
+          id_token: 'eyJ-header.payload.sig',
+        },
+      }),
+    );
+
+  it('BL-71: an OidcExchangeError from the IdP port yields IDP_ERROR and exactly one warn carrying only { tenantId, name, code, error } — no err object, no claims/id_token/description', async () => {
+    // Arrange
+    const recorder = createRecordingLogger();
+    const world = createWorld({
+      log: recorder.log,
+      oidc: (fake) => ({
+        ...fake,
+        exchangeCode: async () => {
+          throw responseBodyError();
+        },
+      }),
+    });
+    world.addUser({ email: VICTIM });
+    // Act
+    const result = await loginVia(world, claimsFor(VICTIM));
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'IDP_ERROR' } });
+    const warns = recorder.at('warn');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.msg).toBe('oidc code exchange failed');
+    expect(warns[0]?.obj).toEqual({
+      tenantId: world.tenantId,
+      name: 'ResponseBodyError',
+      code: 'OAUTH_RESPONSE_BODY_ERROR',
+      error: 'invalid_grant',
+    });
+    const text = JSON.stringify(recorder.entries);
+    for (const leak of [VICTIM, 'eyJ', 'claims', 'id_token', 'code expired', 'sub-1']) {
+      expect(text).not.toContain(leak);
+    }
+    expect(world.store.sessions.size).toBe(0);
+  });
+
+  it('BL-71: a raw non-OidcExchangeError from the IdP port (TypeError: fetch failed) logs only { tenantId, name } — absent code/error fields are not written', async () => {
+    // Arrange
+    const recorder = createRecordingLogger();
+    const world = createWorld({
+      log: recorder.log,
+      oidc: (fake) => ({
+        ...fake,
+        exchangeCode: async () => {
+          throw new TypeError('fetch failed');
+        },
+      }),
+    });
+    world.addUser({ email: 'bob@acme.test' });
+    // Act
+    const result = await loginVia(world, claimsFor('bob@acme.test'));
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'IDP_ERROR' } });
+    const warns = recorder.at('warn');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.obj).toEqual({ tenantId: world.tenantId, name: 'TypeError' });
+  });
+});
+
+// BL-44: IdP `picture`/`name` claim'leri `finalizeLogin`'de sözleşmeye (AvatarUrlSchema / NameSchema) göre
+// normalize edilmeli. Fake OIDC portu claim'leri olduğu gibi döndürür → burada sınanan yol gerçek adaptörle aynı
+// (`toLoginClaims` `picture`'ı string olduğu sürece geçirir). `avatarUrl` `UserSummary` ile tüm üyelere döner.
+describe('finalizeLogin claim normalization (BL-44)', () => {
+  // Yeni kullanıcı yolu (`create` dalı, finalize-login.ts:93-103): üye olmayan IdP kullanıcısı için satır
+  // yazılır, sonra NOT_A_MEMBER (red tx'i commit eder — `auth.login_failed` outbox'ta kalsın diye);
+  // kullanıcı global `users`'ta e-postayla bulunur. `addUser` ile önce üye yaratmak `link_by_email` dalına
+  // düşerdi (ayrı satır: 233), o yol aşağıda "existing user" testlerinde.
+  const NEW_EMAIL = 'newbie@example.com';
+
+  it.each([
+    ['javascript: scheme', 'javascript:alert(1)'],
+    ['data:text/html scheme', 'data:text/html,<script>alert(1)</script>'],
+    ['an https URL longer than 2048 chars', `https://${'a'.repeat(5000)}`],
+  ])(
+    'BL-44: a user created from IdP claims stores a picture with %s as null (AvatarUrlSchema)',
+    async (_, avatarUrl) => {
+      // Arrange
+      const world = createWorld();
+      // Act
+      const result = await loginVia(world, claimsFor(NEW_EMAIL, { avatarUrl }));
+      // Assert — `create` dalından geçildi (kullanıcı var, üye değil) ve avatar düşürüldü
+      expect(result).toMatchObject({ ok: false, error: { reason: 'NOT_A_MEMBER' } });
+      const created = userByEmail(world, NEW_EMAIL);
+      expect(created).toBeDefined();
+      expect(created?.avatarUrl).toBeNull();
+    },
+  );
+
+  it('a user created from IdP claims keeps a valid https picture verbatim', async () => {
+    // Arrange
+    const world = createWorld();
+    // Act
+    const result = await loginVia(
+      world,
+      claimsFor(NEW_EMAIL, { avatarUrl: 'https://cdn.example/p.png' }),
+    );
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'NOT_A_MEMBER' } });
+    expect(userByEmail(world, NEW_EMAIL)?.avatarUrl).toBe('https://cdn.example/p.png');
+  });
+
+  it('BL-44: an invalid picture claim on login leaves the existing avatar untouched and publishes no user.updated', async () => {
+    // Arrange — mevcut üye, avatarı var; ad claim'i mevcut adla aynı → tek olası değişiklik avatar
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+    world.store.users.get(bob)!.avatarUrl = 'https://cdn.example/old.png';
+    // Act
+    const result = await loginVia(
+      world,
+      claimsFor('bob@acme.test', { name: 'Bob', avatarUrl: 'javascript:alert(1)' }),
+    );
+    // Assert
+    expect(result.ok && result.value.userId).toBe(bob);
+    expect(world.store.users.get(bob)?.avatarUrl).toBe('https://cdn.example/old.png');
+    expect(world.outbox.ofType(IDENTITY_EVENTS.userUpdated)).toEqual([]);
+  });
+
+  it('a valid https picture claim on login updates the avatar and publishes user.updated with the avatarUrl change', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+    // Act
+    const result = await loginVia(
+      world,
+      claimsFor('bob@acme.test', { name: 'Bob', avatarUrl: 'https://cdn.example/new.png' }),
+    );
+    // Assert
+    expect(result.ok && result.value.userId).toBe(bob);
+    expect(world.store.users.get(bob)?.avatarUrl).toBe('https://cdn.example/new.png');
+    const updated = world.outbox.ofType(IDENTITY_EVENTS.userUpdated);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.payload).toEqual({
+      userId: bob,
+      changes: [{ field: 'avatarUrl', from: null, to: 'https://cdn.example/new.png' }],
+    });
+  });
+
+  it.each([
+    ['a control character (NameSchema: no \\p{Cc})', 'Bob\u0007'],
+    ['101 characters (NameSchema max 100 — dropped, not truncated to 100)', 'B'.repeat(101)],
+  ])(
+    'BL-44: a new user whose IdP name has %s gets the e-mail local part as display name',
+    async (_, name) => {
+      // Arrange
+      const world = createWorld();
+      // Act
+      const result = await loginVia(world, claimsFor(NEW_EMAIL, { name }));
+      // Assert — displayNameFor(null, email) = e-postanın yerel kısmı
+      expect(result).toMatchObject({ ok: false, error: { reason: 'NOT_A_MEMBER' } });
+      expect(userByEmail(world, NEW_EMAIL)?.name).toBe('newbie');
+    },
+  );
+
+  it('a new user whose IdP name is padded with whitespace gets it trimmed (NameSchema trim)', async () => {
+    // Arrange
+    const world = createWorld();
+    // Act
+    const result = await loginVia(world, claimsFor(NEW_EMAIL, { name: '  Bob  ' }));
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'NOT_A_MEMBER' } });
+    expect(userByEmail(world, NEW_EMAIL)?.name).toBe('Bob');
+  });
+
+  it.each([
+    ['a control character', 'Erin\u0007Real'],
+    ['101 characters', 'E'.repeat(101)],
+  ])(
+    'BL-44: an invalid IdP name (%s) does not overwrite the invited placeholder name (K15 sync skipped)',
+    async (_, name) => {
+      // Arrange — davet placeholder'ı: ilk bağlantıda ad claim'den üzerine yazılır (link_by_email, overwriteName)
+      const world = createWorld();
+      const erin = world.addUser({ email: 'erin@acme.test', status: 'invited', name: 'erin' });
+      // Act
+      const result = await loginVia(world, claimsFor('erin@acme.test', { name }));
+      // Assert — geçersiz claim değişiklik yaratmaz: eski ad korunur
+      expect(result.ok && result.value.userId).toBe(erin);
+      expect(world.store.users.get(erin)?.name).toBe('erin');
+    },
+  );
 });

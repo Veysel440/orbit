@@ -1,7 +1,7 @@
-import { FixedClock, silentLogger, uuidv7 } from '@orbit/core';
+import { FixedClock, silentLogger, uuidv7, type Logger } from '@orbit/core';
 import type { MembershipStatus, UserKind } from '@orbit/contracts';
 
-import type { IdentityDeps } from '../../src/application/ports.js';
+import type { IdentityDeps, OidcPort } from '../../src/application/ports.js';
 import type { CommandCtx } from '../../src/application/context.js';
 import { DEFAULT_SESSION_POLICY } from '../../src/domain/session.js';
 import { createIdentity, type IdentityModule } from '../../src/index.js';
@@ -41,7 +41,54 @@ export interface World {
   ctxFor(userId: string, overrides?: Partial<CommandCtx>): CommandCtx;
 }
 
-export function createWorld(options: { trustEmail?: boolean; devLogin?: boolean } = {}): World {
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface LogEntry {
+  level: LogLevel;
+  obj: object;
+  msg: string | undefined;
+}
+
+export interface RecordingLogger {
+  log: Logger;
+  entries: LogEntry[];
+  /** Verilen seviyedeki kayıtlar (sıralı). */
+  at(level: LogLevel): LogEntry[];
+}
+
+/** Kayıt tutan logger: `obj`/`msg` olduğu gibi saklanır — "log'a ne verildi" iddiaları için (BL-71). */
+export function createRecordingLogger(): RecordingLogger {
+  const entries: LogEntry[] = [];
+  const record =
+    (level: LogLevel) =>
+    (obj: object, msg?: string): void => {
+      entries.push({ level, obj, msg });
+    };
+  return {
+    entries,
+    log: {
+      debug: record('debug'),
+      info: record('info'),
+      warn: record('warn'),
+      error: record('error'),
+    },
+    at: (level) => entries.filter((e) => e.level === level),
+  };
+}
+
+export interface CreateWorldOptions {
+  trustEmail?: boolean;
+  devLogin?: boolean;
+  /** Varsayılan `silentLogger`; `createRecordingLogger().log` ile log iddiası. */
+  log?: Logger;
+  /**
+   * OIDC portunu sarar: `(fake) => ({ ...fake, exchangeCode: async () => { throw … } })` gibi. Fake'in
+   * `buildAuthorizationUrl`/`issueCode`'u ve `world.oidc.lastRequest` çalışmaya devam eder (kapanış aynı nesne).
+   */
+  oidc?: (fake: FakeOidcPort) => OidcPort;
+}
+
+export function createWorld(options: CreateWorldOptions = {}): World {
   const store = createInMemoryStore();
   const outbox = createInMemoryOutbox();
   const oidc = createFakeOidcPort();
@@ -49,8 +96,8 @@ export function createWorld(options: { trustEmail?: boolean; devLogin?: boolean 
   const db = createInMemoryDb();
   const identity = createIdentity({
     clock,
-    log: silentLogger,
-    oidc,
+    log: options.log ?? silentLogger,
+    oidc: options.oidc ? options.oidc(oidc) : oidc,
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
     cursors: createTestCursorCodec(),
     csrfKey: TEST_CSRF_KEY,

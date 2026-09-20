@@ -100,11 +100,14 @@ export async function createHarness(
   };
 }
 
-/** Bir kullanıcıyı OIDC ile (mock IdP) tam yığından geçirir; callback query IdP'nin döndürdüğüdür. */
+/**
+ * Bir kullanıcıyı OIDC ile (mock IdP) tam yığından geçirir; callback query IdP'nin döndürdüğüdür.
+ * `picture` id_token + userinfo'ya girer → gerçek `openid-client` adaptörü `avatarUrl` olarak taşır (BL-44).
+ */
 export async function oidcLogin(
   h: Harness,
   tenantSlug: string,
-  user: { sub: string; email: string; email_verified?: boolean; name?: string },
+  user: { sub: string; email: string; email_verified?: boolean; name?: string; picture?: string },
   extras: { existingSessionCookie?: string; returnTo?: string } = {},
 ) {
   h.idp.setUser({ email_verified: true, ...user });

@@ -9,6 +9,7 @@ import type { Tenant } from '../../domain/tenant.js';
 import { displayNameFor, normalizeEmail, profileChanges, type User } from '../../domain/user.js';
 import { eventFrom } from '../events.js';
 import type { IdentityDeps, SessionRecord } from '../ports.js';
+import { normalizeLoginClaims } from './login-claims.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
 export interface FinalizeLoginInput {
@@ -33,7 +34,9 @@ export async function finalizeLogin(
 ): Promise<Result<LoginSuccess, LoginRejection>> {
   const { repo, clock } = deps;
   const now = clock.now();
-  const { tenant, claims } = input;
+  const { tenant } = input;
+  // IdP claim'leri dış girdi: profil alanları sözleşmeye vurulur (BL-44), uymayan alan yok sayılır
+  const claims = normalizeLoginClaims(input.claims);
 
   const reject = async (
     reason: LoginRejection['reason'],
@@ -227,9 +230,9 @@ async function syncProfileFromClaims(
   now: Date,
   overwriteName = false,
 ): Promise<User> {
+  // claims normalize edilmiş (NameSchema/AvatarUrlSchema; `normalizeLoginClaims`) — kırpma/temizleme burada yok
   const patch: { name?: string; avatarUrl?: string | null; email?: string } = {};
-  const claimName = claims.name?.trim();
-  if (claimName && (overwriteName || user.name !== claimName)) patch.name = claimName.slice(0, 100);
+  if (claims.name && (overwriteName || user.name !== claims.name)) patch.name = claims.name;
   if (claims.avatarUrl && claims.avatarUrl !== user.avatarUrl) patch.avatarUrl = claims.avatarUrl;
   if (
     normalizedEmail &&

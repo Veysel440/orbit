@@ -5,6 +5,7 @@ import { hashSecret, parseSessionCookie } from '../../domain/credentials.js';
 import { isTenantActive } from '../../domain/tenant.js';
 import { OidcExchangeError, type IdentityDeps } from '../ports.js';
 import { finalizeLogin } from './finalize-login.js';
+import { idpFailureFields } from './idp-failure.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
 export interface CompleteLoginInput {
@@ -54,8 +55,10 @@ export async function completeLogin(
       expectedNonce: flow.nonce,
     });
   } catch (error) {
-    const cause = error instanceof OidcExchangeError ? error.cause : error;
-    deps.log.warn({ err: cause, tenantId: tenant.id }, 'oidc code exchange failed');
+    // BL-71: IdP hata nesnesi loglanmaz — oauth4webapi `cause`'u yanıt gövdesi/claims (id_token, e-posta, ad,
+    // sub) taşır. Yalnızca sınıflandırma alanları: ad, kütüphane kodu, OAuth `error` kodu.
+    const cause = error instanceof OidcExchangeError ? (error.cause ?? error) : error;
+    deps.log.warn({ tenantId: tenant.id, ...idpFailureFields(cause) }, 'oidc code exchange failed');
     return err({ reason: 'IDP_ERROR', message: 'Kimlik sağlayıcı yanıtı doğrulanamadı' });
   }
 

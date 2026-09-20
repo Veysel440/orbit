@@ -2,6 +2,7 @@ import type { Logger } from '@orbit/core';
 import * as client from 'openid-client';
 
 import type { LoginClaims } from '../domain/oidc-claims.js';
+import { idpFailureFields } from '../application/auth/idp-failure.js';
 import { OidcExchangeError, type OidcPort } from '../application/ports.js';
 
 export interface OpenIdClientAdapterOptions {
@@ -85,7 +86,11 @@ export function createOpenIdClientAdapter(options: OpenIdClientAdapterOptions): 
             unknown
           >;
         } catch (error) {
-          options.log?.debug({ err: error }, 'oidc userinfo unavailable; using id_token claims');
+          // oauth4webapi hatası `cause.body` ile tam userinfo (PII) taşır → yalnızca sınıflandırma (BL-71)
+          options.log?.debug(
+            { issuer: options.issuer, ...idpFailureFields(error) },
+            'oidc userinfo unavailable; using id_token claims',
+          );
         }
         const merged: Record<string, unknown> = { ...idToken, ...info };
         return toLoginClaims(String(idToken.iss), String(idToken.sub), merged);
@@ -97,6 +102,11 @@ export function createOpenIdClientAdapter(options: OpenIdClientAdapterOptions): 
   };
 }
 
+/**
+ * Claim adı eşlemesi (`picture` → avatarUrl, `preferred_username` → ad yedeği); yalnızca tip süzer.
+ * Değer doğrulaması (protokol/uzunluk/kontrol karakteri) application'da `normalizeLoginClaims` ile —
+ * fake port ve dev-login de aynı noktadan geçer (BL-44).
+ */
 function toLoginClaims(issuer: string, subject: string, c: Record<string, unknown>): LoginClaims {
   const email = typeof c['email'] === 'string' ? c['email'] : null;
   const verified = c['email_verified'];

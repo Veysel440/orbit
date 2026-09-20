@@ -1,4 +1,5 @@
 import { uuidv7 } from '@orbit/core';
+import type { FakeOidcPort } from '@orbit/identity/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createFixture, type Fixture } from './fixture.js';
@@ -250,6 +251,49 @@ describe('request pipeline: authenticate → tenantContext → routes', () => {
     });
     expect(res.statusCode).toBe(404);
   });
+
+  it('BL-07: PATCH /me with avatarUrl "javascript:alert(1)" answers 422 VALIDATION and GET /me still shows avatarUrl null (stored XSS via UserSummary)', async () => {
+    // Arrange
+    const ava = f.addUser({ email: 'ava-xss@acme.test' });
+    const session = await f.sessionFor(ava);
+
+    // Act
+    const patched = await f.app.inject({
+      method: 'PATCH',
+      url: '/me',
+      cookies: session.cookies,
+      headers: session.csrf,
+      payload: { avatarUrl: 'javascript:alert(1)' },
+    });
+
+    // Assert — sözleşme reddi (AvatarUrlSchema: yalnızca http/https) ve hiçbir şey saklanmadı
+    expect(patched.statusCode).toBe(422);
+    expect(patched.json().error.code).toBe('VALIDATION');
+    const me = await f.app.inject({ method: 'GET', url: '/me', cookies: session.cookies });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().user.avatarUrl).toBeNull();
+  });
+
+  it('PATCH /me with an https avatarUrl answers 200 and GET /me echoes it', async () => {
+    // Arrange
+    const ava = f.addUser({ email: 'ava-ok@acme.test' });
+    const session = await f.sessionFor(ava);
+
+    // Act
+    const patched = await f.app.inject({
+      method: 'PATCH',
+      url: '/me',
+      cookies: session.cookies,
+      headers: session.csrf,
+      payload: { avatarUrl: 'https://cdn.example/a.png' },
+    });
+
+    // Assert
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json()).toMatchObject({ id: ava, avatarUrl: 'https://cdn.example/a.png' });
+    const me = await f.app.inject({ method: 'GET', url: '/me', cookies: session.cookies });
+    expect(me.json().user.avatarUrl).toBe('https://cdn.example/a.png');
+  });
 });
 
 describe('dev login + cookie attributes', () => {
@@ -313,5 +357,50 @@ describe('dev login + cookie attributes', () => {
       'http://localhost:3000/login?error=FLOW_INVALID',
     );
     await f.app.close();
+  });
+
+  it('BL-43: OIDC callback success redirect stays on WEB_URL when returnTo is "/..//evil.example" (open redirect, CWE-601)', async () => {
+    // Arrange — start: returnTo geçer (ham `//` ön kontrolü tetiklenmez), flow çerezi kurulur
+    const f = await createFixture();
+    try {
+      f.addUser({ email: 'redir@acme.test' });
+      const fake = f.identity.deps.oidc as FakeOidcPort;
+      const start = await f.app.inject({
+        method: 'GET',
+        url: '/auth/oidc/start?tenant=acme&returnTo=/..//evil.example',
+      });
+      expect(start.statusCode).toBe(302);
+      const flowCookie = String(start.headers['set-cookie']).split(';')[0]!;
+      expect(flowCookie).toMatch(/^orbit_auth=.+/);
+      const flowValue = flowCookie.slice('orbit_auth='.length);
+      const state = fake.lastRequest!.state;
+      const code = fake.issueCode(
+        {
+          issuer: 'https://idp.test',
+          subject: 'sub-redir',
+          email: 'redir@acme.test',
+          emailVerified: true,
+          name: 'Redir',
+          avatarUrl: null,
+        },
+        state,
+      );
+
+      // Act — IdP callback
+      const callback = await f.app.inject({
+        method: 'GET',
+        url: `/auth/oidc/callback?code=${code}&state=${encodeURIComponent(state)}`,
+        cookies: { orbit_auth: flowValue },
+      });
+
+      // Assert — login gerçekten başarılı (oturum çerezi kuruldu), yönlendirme WEB_URL origin'inde
+      expect(callback.statusCode).toBe(302);
+      expect(String(callback.headers['set-cookie'])).toMatch(/orbit_sid=[^;]+;/);
+      const location = String(callback.headers.location);
+      expect(new URL(location).origin).toBe('http://localhost:3000');
+      expect(location).toBe('http://localhost:3000/');
+    } finally {
+      await f.app.close();
+    }
   });
 });

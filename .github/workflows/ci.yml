@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   ci:
-    name: install → typecheck → lint → test → migrate → check-rls → test:int
+    name: install → audit → typecheck → lint → test → migrate → check-rls → test:int
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -56,6 +56,13 @@ jobs:
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      # Üretim bağımlılıklarında high/critical advisory kapı (BL-142; `pnpm.overrides` kök package.json'da).
+      # Dev bağımlılıkları bilgi amaçlı, kapı değil (BL-143).
+      - name: Dependency audit (prod = gate, dev = info)
+        run: |
+          pnpm audit --prod --audit-level=high
+          pnpm audit --dev || echo "::warning::pnpm audit --dev advisory buldu (kapı değil; bkz. docs/audits)"
 
       - name: Typecheck
         run: pnpm typecheck

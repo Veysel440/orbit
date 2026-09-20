@@ -1,6 +1,12 @@
 import { hostname } from 'node:os';
 
-import { consumerAccepts, type Clock, type EventEnvelope, type Logger } from '@orbit/core';
+import {
+  consumerAccepts,
+  describeError,
+  type Clock,
+  type EventEnvelope,
+  type Logger,
+} from '@orbit/core';
 import { markProcessed, type DbConnection } from '@orbit/db';
 
 import { registerConsumers, type WorkerConsumer } from './registry.js';
@@ -124,7 +130,8 @@ export function createConsumerRunner(options: ConsumerRunnerOptions): ConsumerRu
     try {
       envelope = fieldsToEnvelope(message.fields);
     } catch (error) {
-      const reason = error instanceof EnvelopeParseError ? error.message : String(error);
+      // zod `reason` metni güvenli; beklenmeyen hata için yalnızca sınıflandırma (DLQ `error` = describeError kuralı)
+      const reason = error instanceof EnvelopeParseError ? error.message : describeError(error);
       log.error({ consumer: consumer.name, streamId: message.id, reason }, 'poison message → DLQ');
       await stream.toDeadLetter({
         reason: 'parse_error',
@@ -154,7 +161,8 @@ export function createConsumerRunner(options: ConsumerRunnerOptions): ConsumerRu
         else s.processed += 1;
         return outcome;
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        // DLQ `error` alanı ve `lastError` pino dışı sink: sürücü metni/bağlı değer yerine güvenli tanım (BL-20)
+        const errorMessage = describeError(error);
         s.lastError = errorMessage;
         if (attempt < retry.maxAttempts) {
           s.retries += 1;
@@ -259,7 +267,7 @@ export function createConsumerRunner(options: ConsumerRunnerOptions): ConsumerRu
           await processBatch(stream, consumer, fresh);
         } catch (error) {
           if (!running) break;
-          statsOf(consumer.name).lastError = error instanceof Error ? error.message : String(error);
+          statsOf(consumer.name).lastError = describeError(error);
           log.error({ consumer: consumer.name, err: error }, 'consumer loop error');
           await abortableSleep(blockMs, abort.signal);
         }

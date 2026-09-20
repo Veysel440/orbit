@@ -4,6 +4,7 @@ import { createCursorCodec, loadDotEnv, systemClock, type Logger } from '@orbit/
 import { createTenantProvisioningPort } from '@orbit/authz';
 import { APP_DATABASE_URL_MESSAGE, createDb, isAppDatabaseUrl, type DbConnection } from '@orbit/db';
 import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
+import { serializeError } from '@orbit/logging';
 import { z } from 'zod';
 
 /**
@@ -25,11 +26,17 @@ export function loadCliEnv(env: NodeJS.ProcessEnv = process.env): z.infer<typeof
   return result.data;
 }
 
+/** `err` alanı pino ile aynı maskeden geçer (sürücü `params`, iç içe sırlar — BL-01); diğer alanlar olduğu gibi. */
+function cliFields(obj: object): object | '' {
+  if (Object.keys(obj).length === 0) return '';
+  return 'err' in obj ? { ...obj, err: serializeError(obj.err) } : obj;
+}
+
 export const cliLog: Logger = {
   debug: () => undefined,
-  info: (obj, msg) => console.log(`[api] ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
-  warn: (obj, msg) => console.warn(`[api] UYARI ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
-  error: (obj, msg) => console.error(`[api] HATA ${msg ?? ''}`, Object.keys(obj).length ? obj : ''),
+  info: (obj, msg) => console.log(`[api] ${msg ?? ''}`, cliFields(obj)),
+  warn: (obj, msg) => console.warn(`[api] UYARI ${msg ?? ''}`, cliFields(obj)),
+  error: (obj, msg) => console.error(`[api] HATA ${msg ?? ''}`, cliFields(obj)),
 };
 
 export interface CliContext {

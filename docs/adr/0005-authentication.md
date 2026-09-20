@@ -161,6 +161,14 @@ pino `redact.paths`: `req.headers.authorization`, `req.headers.cookie`, `res.hea
 `*.code` **redact edilmez** (hata kodu alanı). Kaynak taraması testi: `log.*({...})` çağrılarında yasak anahtar yok
 (security-auditor E maddesi normal denetime girer).
 
+**Kapsam notu (G1-a, 2026-09-20 — BL-01/BL-04/BL-21):** redact yolları üst düzey + 1 seviye (`k`, `*.k`) ve ham
+başlık nesneleri için `*.headers["k"]`; **2+ seviye iç içe sır yalnızca `err` alanı altında** (`@orbit/logging`
+`serializeError`: SECRET/PARAM/Postgres alanları her derinlikte, büyük/küçük harf duyarsız, `params: …` satırı
+maskeli) sansürlenir. Bu yüzden log çağrılarında **dinamik nesne verilmez** (`log.info({ upstream: response })`
+yasak) — ilk argüman nesne literalidir, sır taşıyan kütüphane nesneleri yalnızca `err` altında ya da
+`describeError`/`idpFailureFields` gibi özetlerle loglanır; kaynak taraması (`no-secret-log-keys.test.ts`,
+iç içe literaller dahil) birinci savunmadır, redaction ikinci.
+
 ### E5 · Redis AUTH / TLS
 
 `NODE_ENV=production` iken `REDIS_URL` `rediss://` **ya da** parola içermeli; aksi hâlde boot hatası. Bilinçli

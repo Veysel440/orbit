@@ -1,39 +1,27 @@
-import { Writable } from 'node:stream';
-
 import { describe, expect, it } from 'vitest';
 
 import {
   REDACT_CENSOR,
   REDACT_PATHS,
   SECRET_KEYS,
-  createLogger,
   loggerOptions,
   sanitizeUrl,
   serializeRequest,
 } from '../../src/index.js';
+import { capture } from './capture.js';
 
-type Logger = ReturnType<typeof createLogger>;
+/** Başlık anahtarları: `*.headers["<k>"]` yolu ile 2 seviye (ör. `upstream.headers.cookie`) korunur (BL-04). */
+const HEADER_KEYS = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-csrf-token',
+];
 
-/** Satırları toplayan senkron hedef: her `log.*` çağrısı hemen JSON satırına dönüşür. */
-function capture(): { lines: () => Array<Record<string, unknown>>; log: Logger } {
-  const chunks: string[] = [];
-  const destination = new Writable({
-    write(chunk: Buffer | string, _encoding, callback) {
-      chunks.push(String(chunk));
-      callback();
-    },
-  });
-  const log = createLogger({ level: 'trace', name: 'test', destination });
-  return {
-    log,
-    lines: () =>
-      chunks
-        .join('')
-        .split('\n')
-        .filter((l) => l.length > 0)
-        .map((l) => JSON.parse(l) as Record<string, unknown>),
-  };
-}
+/** pino/@pinojs/redact yol biçimi: tireli anahtar köşeli parantezle yazılır (`["x-csrf-token"]`, `*["x-csrf-token"]`). */
+const topPath = (key: string): string => (key.includes('-') ? `["${key}"]` : key);
+const oneLevelPath = (key: string): string => (key.includes('-') ? `*["${key}"]` : `*.${key}`);
 
 describe('@orbit/logging redaction (ADR-0005 E4)', () => {
   it.each(SECRET_KEYS)('%s is censored at the top level, one and two levels deep', (key) => {
@@ -72,6 +60,91 @@ describe('@orbit/logging redaction (ADR-0005 E4)', () => {
     expect(upstream['cookie']).toBe(REDACT_CENSOR);
     expect(upstream['x-request-id']).toBe('r1');
     expect(JSON.stringify(line)).not.toMatch(/Bearer x|orbit_sid=/);
+  });
+
+  it('raw header objects under other keys: proxy-authorization / set-cookie / x-csrf-token are censored two levels deep (*.headers[k])', () => {
+    // Arrange
+    const { log, lines, text } = capture();
+    // Act
+    log.info(
+      {
+        upstream: {
+          headers: {
+            'proxy-authorization': 'Basic proxy-cred',
+            'set-cookie': 'orbit_sid=set-cookie-value; Path=/',
+            'x-csrf-token': 'csrf-header-value',
+            'x-request-id': 'r2',
+          },
+        },
+      },
+      'headers',
+    );
+    // Assert
+    const upstream = (lines()[0]!['upstream'] as { headers: Record<string, string> }).headers;
+    expect(upstream['proxy-authorization']).toBe(REDACT_CENSOR);
+    expect(upstream['set-cookie']).toBe(REDACT_CENSOR);
+    expect(upstream['x-csrf-token']).toBe(REDACT_CENSOR);
+    expect(upstream['x-request-id']).toBe('r2');
+    expect(text()).not.toMatch(/proxy-cred|set-cookie-value|csrf-header-value/);
+  });
+
+  it('BL-21: SECRET_KEYS also lists the header/identifier names found in the audit (proxy-authorization, set-cookie, x-csrf-token, sessionSecret, rawToken, apiToken, apiKey) next to the E4 list', () => {
+    expect(SECRET_KEYS).toEqual(
+      expect.arrayContaining([
+        // mevcut E4 + OAuth/OIDC listesi korunur
+        'authorization',
+        'cookie',
+        'token',
+        'secret',
+        'password',
+        'accessToken',
+        'refreshToken',
+        'idToken',
+        'client_secret',
+        'clientSecret',
+        'csrfToken',
+        'access_token',
+        'refresh_token',
+        'id_token',
+        'code_verifier',
+        'codeVerifier',
+        // BL-21 eklemeleri
+        'proxy-authorization',
+        'set-cookie',
+        'x-csrf-token',
+        'sessionSecret',
+        'rawToken',
+        'apiToken',
+        'apiKey',
+      ]),
+    );
+    expect(new Set(SECRET_KEYS).size).toBe(SECRET_KEYS.length); // tekrar yok
+  });
+
+  it('BL-04: REDACT_PATHS has no `*.*.` wildcard (per-line object walk); every secret key has a top-level and a one-level `*.` path (hyphenated keys in brackets)', () => {
+    expect(REDACT_PATHS.some((p) => p.startsWith('*.*.'))).toBe(false);
+    for (const key of SECRET_KEYS) {
+      expect(REDACT_PATHS).toContain(topPath(key));
+      expect(REDACT_PATHS).toContain(oneLevelPath(key));
+    }
+    expect(REDACT_PATHS).not.toContain('*.code');
+  });
+
+  it('BL-04: header names keep a `*.headers["<k>"]` path (2 levels for raw header objects) and the fixed req/res/err paths stay', () => {
+    for (const header of HEADER_KEYS) {
+      expect(REDACT_PATHS).toContain(`*.headers["${header}"]`);
+      expect(SECRET_KEYS).toContain(header); // başlık anahtarları SECRET_KEYS'in alt kümesi (serializer aynı listeyi kullanır)
+    }
+    expect(REDACT_PATHS).toEqual(
+      expect.arrayContaining([
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'res.headers["set-cookie"]',
+        'err.detail',
+        'err.internal_query',
+        'err.where',
+      ]),
+    );
   });
 
   it('Postgres error fields carrying row values (detail / internal_query / where) are censored under err', () => {

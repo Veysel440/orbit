@@ -1,4 +1,4 @@
-import type { Clock, EventEnvelope, Logger } from '@orbit/core';
+import { describeError, type Clock, type EventEnvelope, type Logger } from '@orbit/core';
 import {
   claimUnpublished,
   markPublished,
@@ -158,7 +158,7 @@ export function createRelay(options: RelayOptions): Relay {
           stats.leader = await tryBecomeLeader();
         } catch (error) {
           stats.failures += 1;
-          stats.lastError = error instanceof Error ? error.message : String(error);
+          stats.lastError = describeError(error);
           log.error({ err: error }, 'relay: leader lock attempt failed');
         }
         if (!stats.leader) {
@@ -173,7 +173,7 @@ export function createRelay(options: RelayOptions): Relay {
         if (result.claimed < batchSize) await abortableSleep(intervalMs, abort.signal);
       } catch (error) {
         stats.failures += 1;
-        stats.lastError = error instanceof Error ? error.message : String(error);
+        stats.lastError = describeError(error);
         log.error({ err: error }, 'relay: tick failed');
         await abortableSleep(intervalMs, abort.signal);
       }

@@ -44,10 +44,14 @@ describe('consumer runner (real Postgres + Redis)', () => {
       ...overrides,
     });
 
-  /** Handler: probe tablosuna not yazar (iş yazımı) ve çağrıları kaydeder. */
+  /**
+   * Handler: probe tablosuna not yazar (iş yazımı) ve çağrıları kaydeder.
+   * `failTimes`: ilk N deneme `Error('handler failure #n')` fırlatır · `failWith`: HER deneme verilen hatayı fırlatır
+   * (sürücü hatası simülasyonu; BL-20 DLQ `error` alanı sözleşmesi).
+   */
   const recording = (
     name: string,
-    opts: { failTimes?: number; eventTypes?: WorkerConsumer['eventTypes'] } = {},
+    opts: { failTimes?: number; failWith?: Error; eventTypes?: WorkerConsumer['eventTypes'] } = {},
   ) => {
     const calls: { eventId: string; attempt: number; occurredAt: string; aggregateId: string }[] =
       [];
@@ -67,6 +71,7 @@ describe('consumer runner (real Postgres + Redis)', () => {
           tenantId: event.tenantId,
           note: `${name}:${event.eventId}:${ctx.attempt}`,
         });
+        if (opts.failWith) throw opts.failWith;
         if (failures < (opts.failTimes ?? 0)) {
           failures += 1;
           throw new Error(`handler failure #${failures}`);
@@ -135,7 +140,8 @@ describe('consumer runner (real Postgres + Redis)', () => {
     const event = await h.publish(tenant, {});
     await relay().tick();
 
-    const [result] = await runner([consumer]).drain();
+    const r = runner([consumer]);
+    const [result] = await r.drain();
 
     expect(result?.outcomes).toEqual(['dead-lettered']);
     expect(calls.map((c) => c.attempt)).toEqual([1, 2, 3]);
@@ -145,17 +151,62 @@ describe('consumer runner (real Postgres + Redis)', () => {
     // Orijinal mesaj ACK'lendi (sonsuz döngü yok), DLQ'da tam kayıt var
     expect(await h.stream.pendingCount('audit')).toBe(0);
     const [letter] = await h.stream.deadLetters();
+    // BL-20: DLQ `error` = describeError(err) — ham mesaj değil (sürücü metni/bağlı değer DLQ'ya ve stats'a sızmaz)
     expect(letter?.fields).toMatchObject({
       reason: 'handler_error',
       consumer: 'audit',
       attempts: '3',
-      error: 'handler failure #3',
+      error: 'INTERNAL (Error)',
     });
     expect(JSON.parse(letter!.fields['fields']!)).toMatchObject({
       eventId: event.eventId,
       tenantId: tenant,
     });
-    expect(runner([consumer]).stats()['audit']).toBeDefined();
+    expect(r.stats()['audit']).toMatchObject({ deadLettered: 1, retries: 2 });
+    expect(r.stats()['audit']?.lastError).toBe('INTERNAL (Error)');
+  });
+
+  it('BL-20: a handler failing with a Drizzle-like driver error dead-letters with a value-free description; neither DLQ error nor stats.lastError carries params or query text', async () => {
+    // Arrange — drizzle-orm/errors.js ile birebir şekil (name atanmaz; params/cause enumerable)
+    class DrizzleQueryError extends Error {
+      query: string;
+      params: unknown[];
+      constructor(query: string, params: unknown[], cause?: unknown) {
+        super(`Failed query: ${query}\nparams: ${params}`);
+        this.query = query;
+        this.params = params;
+        this.cause = cause;
+      }
+    }
+    class PostgresError extends Error {
+      code?: string;
+    }
+    const driverError = new DrizzleQueryError(
+      'update sessions set last_seen_at = $1 where secret_hash = $2',
+      ['2026-09-13T12:00:00.000Z', 'secret-hash-value'],
+      Object.assign(new PostgresError('canceling statement due to statement timeout'), {
+        code: '57014',
+      }),
+    );
+    const { consumer, calls } = recording('audit', { failWith: driverError });
+    await h.publish(tenant, {});
+    await relay().tick();
+
+    // Act
+    const r = runner([consumer]);
+    const [result] = await r.drain();
+
+    // Assert — yalnızca `error` alanı ve `lastError`: `fields.fields` orijinal payload'ı taşır (tasarım gereği)
+    expect(result?.outcomes).toEqual(['dead-lettered']);
+    expect(calls.map((c) => c.attempt)).toEqual([1, 2, 3]);
+    const [letter] = await h.stream.deadLetters();
+    expect(letter?.fields['error']).toBe('INTERNAL (DrizzleQueryError ← PostgresError 57014)');
+    expect(letter?.fields['error']).not.toContain('secret-hash-value');
+    expect(letter?.fields['error']).not.toContain('Failed query');
+    const lastError = r.stats()['audit']?.lastError;
+    expect(lastError).toBe('INTERNAL (DrizzleQueryError ← PostgresError 57014)');
+    expect(lastError).not.toContain('secret-hash-value');
+    expect(lastError).not.toContain('Failed query');
   });
 
   it('(transient failure) attempt 1 fails, attempt 2 succeeds → exactly one business write, no DLQ', async () => {

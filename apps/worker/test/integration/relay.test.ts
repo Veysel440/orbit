@@ -235,7 +235,8 @@ describe('outbox relay (real Postgres + Redis)', () => {
       await h.publish(tenant, { payload: { n: 1 } });
       await waitFor(() => relay.stats().published === 1);
       expect(relay.stats().failures).toBe(1);
-      expect(relay.stats().lastError).toContain('transient redis blip');
+      // BL-20: stats.lastError = describeError(err) — ham mesaj (sürücü metni/bağlı değer taşıyabilir) değil
+      expect(relay.stats().lastError).toBe('INTERNAL (Error)');
       expect(await h.stream.length()).toBe(1);
     } finally {
       await relay.stop();

@@ -2,12 +2,12 @@
 
 Tüm paketlerin paylaştığı, bağımlılıksız çekirdek. **DB, HTTP, Redis bilmez.**
 
-| Modül       | İçerik                                                                                                                                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `errors.ts` | `AppError` (abstract) + `NotFoundError` 404, `UnauthorizedError` 401, `ForbiddenError` 403, `ValidationError` 422 (issues[]), `ConflictError` 409, `InternalError` 500; `isAppError`, `toAppError` |
-| `result.ts` | `Result<T, E>` (`ok`/`err`), `map`, `mapErr`, `andThen`, `all`, `unwrap`, `unwrapOr`, `fromThrowable`, `fromPromise`                                                                               |
-| `ids.ts`    | `uuidv7()` — RFC 9562, process içi monoton sayaç; `isUuid`, `isUuidV7`, `uuidv7Timestamp`                                                                                                          |
-| `clock.ts`  | `Clock` arayüzü, `systemClock`, `FixedClock` (test), `toIsoUtc`                                                                                                                                    |
+| Modül       | İçerik                                                                                                                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `errors.ts` | `AppError` (abstract; `toJSON` 5xx'te maskeler) + 404/401/403/422/409/429/503/500 alt sınıfları; `isAppError`, `toAppError` (ham hata yalnızca `cause`), `describeError` (log/DLQ-güvenli özet) |
+| `result.ts` | `Result<T, E>` (`ok`/`err`), `map`, `mapErr`, `andThen`, `all`, `unwrap`, `unwrapOr`, `fromThrowable`, `fromPromise`                                                                            |
+| `ids.ts`    | `uuidv7()` — RFC 9562, process içi monoton sayaç; `isUuid`, `isUuidV7`, `uuidv7Timestamp`                                                                                                       |
+| `clock.ts`  | `Clock` arayüzü, `systemClock`, `FixedClock` (test), `toIsoUtc`                                                                                                                                 |
 
 Kurallar:
 

@@ -29,6 +29,9 @@ export interface SerializedAppError {
   details?: unknown;
 }
 
+/** 5xx serileştirmesinde mesaj yerine yazılan sabit (BL-20): iç hata metni hiçbir taşımaya sızmaz. */
+export const INTERNAL_ERROR_MESSAGE = 'Internal error';
+
 export abstract class AppError extends Error {
   abstract readonly code: ErrorCode;
   abstract readonly httpStatus: number;
@@ -40,7 +43,17 @@ export abstract class AppError extends Error {
     this.details = options.details;
   }
 
+  /**
+   * `message`/`details` sürece dışına (HTTP gövdesi, DLQ, WS) çıkabilir mi? 4xx evet (istemciye dönmesi
+   * güvenli); 5xx hayır — sürücü metni, kısıt adı, bağlı değerler yalnızca `cause`'ta ve logda kalır (BL-20).
+   * Sabit mesajlı 5xx sınıfları (`UnavailableError`) override eder.
+   */
+  get exposesMessage(): boolean {
+    return this.httpStatus < 500;
+  }
+
   toJSON(): SerializedAppError {
+    if (!this.exposesMessage) return { code: this.code, message: INTERNAL_ERROR_MESSAGE };
     const out: SerializedAppError = { code: this.code, message: this.message };
     if (this.details !== undefined) out.details = this.details;
     return out;
@@ -145,14 +158,19 @@ export class UnavailableError extends AppError {
     });
     this.retryAfterSeconds = options.retryAfterSeconds ?? (reason === 'TIMEOUT' ? 1 : 2);
   }
+
+  /** Mesaj ve `details.reason` sabit sözcük dağarcığı (sürücü metni yok) → 503 gövdesinde kalır. */
+  override get exposesMessage(): boolean {
+    return true;
+  }
 }
 
-/** Beklenmeyen iç hata; mesajı istemciye sızdırılmaz. */
+/** Beklenmeyen iç hata; mesajı istemciye sızdırılmaz (`toJSON` sabit mesaj döner). */
 export class InternalError extends AppError {
   readonly code = 'INTERNAL' as const;
   readonly httpStatus = 500;
 
-  constructor(message = 'Internal error', options?: AppErrorOptions) {
+  constructor(message = INTERNAL_ERROR_MESSAGE, options?: AppErrorOptions) {
     super(message, options);
   }
 }
@@ -161,9 +179,41 @@ export function isAppError(value: unknown): value is AppError {
   return value instanceof AppError;
 }
 
-/** Bilinmeyen bir throw değerini AppError'a sarar (consumer/handler sınırlarında kullan). */
+/**
+ * Bilinmeyen bir throw değerini AppError'a sarar (consumer/handler sınırlarında kullan). Ham değer yalnızca
+ * `cause`'ta: sürücü metni (`Failed query … params: …`) `message`'a KOPYALANMAZ (BL-20) — log `err`
+ * serializer'ı zinciri kendisi maskeler, taşıma katmanları `toJSON`/`describeError` kullanır.
+ */
 export function toAppError(value: unknown): AppError {
   if (isAppError(value)) return value;
-  if (value instanceof Error) return new InternalError(value.message, { cause: value });
-  return new InternalError(typeof value === 'string' ? value : 'Unknown error', { cause: value });
+  return new InternalError(INTERNAL_ERROR_MESSAGE, { cause: value });
+}
+
+const DESCRIBE_CHAIN_MAX = 8;
+
+/**
+ * Loga/DLQ'ya güvenle yazılabilir tek satırlık tanım (BL-20): `<CODE>` (+ `: <message>` yalnızca mesaj ifşa
+ * edilebiliyorsa) ve `cause` zincirindeki sınıf adları + string `code`'lar (`SQLSTATE`, `ECONNRESET`…) — hiçbir
+ * zaman mesaj metni ya da bağlı değer taşımaz. Ör. `INTERNAL (DrizzleQueryError ← PostgresError 57014)`.
+ */
+export function describeError(value: unknown): string {
+  const app = toAppError(value);
+  const head = app.exposesMessage ? `${app.code}: ${app.message}` : app.code;
+  const chain: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = app.cause;
+  while (current instanceof Error && chain.length < DESCRIBE_CHAIN_MAX && !seen.has(current)) {
+    seen.add(current);
+    const code = (current as { code?: unknown }).code;
+    const name = errorClassName(current);
+    chain.push(typeof code === 'string' ? `${name} ${code}` : name);
+    current = current.cause;
+  }
+  return chain.length > 0 ? `${head} (${chain.join(' ← ')})` : head;
+}
+
+function errorClassName(error: Error): string {
+  const ctor = (error as { constructor?: unknown }).constructor;
+  const ctorName = typeof ctor === 'function' ? ctor.name : '';
+  return ctorName !== '' ? ctorName : error.name;
 }

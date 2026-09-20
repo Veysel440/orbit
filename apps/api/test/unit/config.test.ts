@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { type ApiConfig, apiEnvObject, loadConfig } from '../../src/config.js';
+import { type ApiConfig, apiEnvObject, isTrustProxyValue, loadConfig } from '../../src/config.js';
 
 const APP_URL = 'postgresql://orbit_app:orbit_app@localhost:5433/orbit_dev';
 const MIGRATOR_URL = 'postgresql://orbit_migrator:orbit_migrator@localhost:5433/orbit_dev';
@@ -95,6 +95,75 @@ describe('loadConfig', () => {
       '10.0.0.0/8',
     ]);
     expect(loadConfig({ ...production }).TRUST_PROXY).toBe(false);
+  });
+
+  describe('TRUST_PROXY: a /0 CIDR prefix means "trust every hop" — the same as `true` (BL-125)', () => {
+    const production = {
+      DATABASE_URL: APP_URL,
+      REDIS_URL: SECURE_REDIS,
+      WEB_URL: PROD_WEB,
+      AUTH_SECRET: SECRET,
+      OIDC_ISSUER: 'https://accounts.google.com',
+      OIDC_CLIENT_ID: 'cid',
+      OIDC_CLIENT_SECRET: 'csecret',
+      NODE_ENV: 'production',
+    };
+    /** Prefix 0 (her biçimde) ve IPv6 üst sınır +1; `/33` (IPv4 üst sınır +1) yukarıdaki listede. */
+    const ZERO_PREFIX = [
+      ['IPv4 /0', '0.0.0.0/0'],
+      ['IPv6 /0', '::/0'],
+      ['/0 after a valid entry', '10.0.0.0/8, 0.0.0.0/0'],
+      ['/0 before a valid entry', '::/0, 10.0.0.0/8'],
+      ['/00 (leading zero, still prefix 0)', '0.0.0.0/00'],
+      ['IPv6 prefix above 128', '::/129'],
+    ] as const;
+    /** Prefix sınırı 1 ve 32/128 dahil; prefix'siz ip; ad kısayolu. */
+    const ACCEPTED = [
+      '0.0.0.0/1',
+      '::/1',
+      '10.0.0.0/8',
+      '::1',
+      '10.0.0.1',
+      'loopback',
+      '10.0.0.0/32',
+      '::/128',
+    ] as const;
+
+    it.each(ZERO_PREFIX)(
+      'rejects %s (%s) outside production, naming the variable — `true` exists for "trust every hop"',
+      (_, value) => {
+        expect(() => loadConfig({ ...MINIMAL, TRUST_PROXY: value })).toThrow(/TRUST_PROXY/);
+      },
+    );
+
+    it.each(ZERO_PREFIX)('rejects %s (%s) in production, naming the variable', (_, value) => {
+      expect(() => loadConfig({ ...production, TRUST_PROXY: value })).toThrow(/TRUST_PROXY/);
+    });
+
+    it('production still accepts a real proxy CIDR next to the /0 rejection (control)', () => {
+      expect(() => loadConfig({ ...production, TRUST_PROXY: '0.0.0.0/0' })).toThrow(/TRUST_PROXY/);
+      expect(loadConfig({ ...production, TRUST_PROXY: '10.0.0.0/8' }).TRUST_PROXY).toEqual([
+        '10.0.0.0/8',
+      ]);
+    });
+
+    it.each(ACCEPTED)(
+      'accepts %s (prefix ≥ 1, bare ip or preset) as a single-item list',
+      (value) => {
+        expect(loadConfig({ ...MINIMAL, TRUST_PROXY: value }).TRUST_PROXY).toEqual([value]);
+      },
+    );
+
+    it.each(ZERO_PREFIX)('isTrustProxyValue: %s (%s) is false', (_, value) => {
+      expect(isTrustProxyValue(value)).toBe(false);
+    });
+
+    it.each([...ACCEPTED, 'true', 'false', '', ' 10.0.0.0/8 , loopback '])(
+      'isTrustProxyValue: %j is true',
+      (value) => {
+        expect(isTrustProxyValue(value)).toBe(true);
+      },
+    );
   });
 
   it('AUTH_COOKIE_SECURE=false is a boot error in production (Secure/__Host- cookie + HSTS); allowed outside', () => {

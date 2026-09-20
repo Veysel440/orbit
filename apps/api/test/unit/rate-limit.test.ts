@@ -654,6 +654,26 @@ describe('E1 TRUST_PROXY: X-Forwarded-For handling for the IP key', () => {
       await f.app.close();
     }
   });
+
+  // BL-125 belgeleyici: `/0` CIDR'ı `trustProxy: true` gibi "her hop güvenilir" DEĞİL — Fastify 5 / @fastify/proxy-addr 5
+  // `parseipNotation` `range <= 0` için boot'ta TypeError fırlatır (`fastify()` yapıcısı, `buildApp` `Fastify({...})`).
+  // Yani config `/0`'ı kabul edince sonuç XFF atlatması değil, config'in kendi sözleşmesinin ("proxy-addr TypeError'ı
+  // yerine okunur hata", config.ts `isTrustProxyValue`) dışında okunmaz bir boot çökmesidir; `/0` config'de reddedilmeli.
+  it.each(['0.0.0.0/0', '::/0'])(
+    'trustProxy: ["%s"] does NOT behave like `true` — Fastify refuses to boot (TypeError "invalid range on address"), which is why config must reject a /0 prefix itself (BL-125)',
+    async (cidr) => {
+      // Arrange + Act — `trustProxy: true` senaryosunun aynısı (leftmost XFF kovası) hiç koşamaz: uygulama kurulamaz
+      const boot = createFixture({
+        devLogin: true,
+        trustProxy: [cidr],
+        rateLimit: { policy: { auth: { perMinute: 60, burst: 3 } } },
+      });
+
+      // Assert
+      await expect(boot).rejects.toBeInstanceOf(TypeError);
+      await expect(boot).rejects.toThrow(`invalid range on address: ${cidr}`);
+    },
+  );
 });
 
 describe('rate-limit plugin: limiter failure (Redis down) — fail-open with fallback, fail-closed for auth', () => {

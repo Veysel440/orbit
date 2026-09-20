@@ -36,7 +36,8 @@ Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group
 (politika ×0.5) ile çalışmaya devam eder. Kimlik bilgisi geçersiz istekler (401) rate limit'e ulaşmadan
 reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket); proxy arkasında proxy
 ip/CIDR **listesi** verilir (IP = proxy'nin gördüğü istemci). `TRUST_PROXY=true` tüm hop'lara güvenir → IP istemci
-seçimli olur (auth kovası atlatılır); production config'i reddeder.
+seçimli olur (auth kovası atlatılır); production config'i reddeder. `/0` önekli CIDR (`0.0.0.0/0`, `::/0`) `true`
+ile aynı anlama geldiği için her ortamda reddedilir (BL-125).
 
 ## Sayfalama (M7-P4, [ADR-0007](../adr/0007-cursor-pagination.md))
 

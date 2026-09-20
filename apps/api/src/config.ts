@@ -63,7 +63,7 @@ export const apiEnvObject = z.object({
    */
   TRUST_PROXY: z.string().default('false').refine(isTrustProxyValue, {
     message:
-      'TRUST_PROXY: true | false | virgüllü proxy ip/cidr listesi (ya da loopback/linklocal/uniquelocal) olmalı',
+      'TRUST_PROXY: true | false | virgüllü proxy ip/cidr listesi (ya da loopback/linklocal/uniquelocal) olmalı; cidr öneki ≥ 1 (/0 = true, kabul edilmez)',
   }),
   DATABASE_URL: z.url().refine(isAppDatabaseUrl, { message: APP_DATABASE_URL_MESSAGE }),
   /** authz etkin izin cache'i (L2) — M7-P3 ile zorunlu; istemci fail-fast (server.ts), Redis düşerse DB fallback. */
@@ -231,14 +231,18 @@ export type ApiConfig = z.infer<typeof apiEnvSchema>;
 /** `@fastify/proxy-addr` ad kısayolları. */
 const TRUST_PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
 
-/** Tek öğe: ad kısayolu, IPv4/IPv6 ya da `ip/önek` CIDR. */
+/**
+ * Tek öğe: ad kısayolu, IPv4/IPv6 ya da `ip/önek` CIDR. Önek 1..32 / 1..128: `/0` (`0.0.0.0/0`, `::/0`) "her hop
+ * güvenilir" = `true` demektir (BL-125) — prod guard'ı `true`'yu reddederken `/0` sızmasın; ayrıca proxy-addr
+ * `/0`'ı boot'ta okunmaz `TypeError` ile reddeder ("tüm hop'lar" için `true` kullanılır).
+ */
 function isTrustProxyItem(item: string): boolean {
   if (TRUST_PROXY_PRESETS.has(item)) return true;
   const [ip, prefix, ...rest] = item.split('/');
   if (rest.length > 0 || !ip || isIP(ip) === 0) return false;
   if (prefix === undefined) return true;
   const bits = Number(prefix);
-  return /^\d+$/.test(prefix) && bits <= (isIP(ip) === 4 ? 32 : 128);
+  return /^\d+$/.test(prefix) && bits >= 1 && bits <= (isIP(ip) === 4 ? 32 : 128);
 }
 
 /** `true` | `false` | boş | virgüllü liste (her öğe `isTrustProxyItem`). Boot'ta proxy-addr'ın TypeError'ı yerine okunur hata. */

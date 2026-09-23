@@ -9,10 +9,10 @@ import { DEFAULT_SKIP_DIRS, readSources } from '../../src/testing/index.js';
  * (`\x00`, `\x01`, `\x07`…) bulunmaz — ripgrep/CBM dosyayı ikili sayar (Grep tabanlı denetimler kör kalır) ve
  * editör/format karakteri düşürürse "kontrol karakteri reddedilir" testleri sessizce hiçbir şey sınamaz.
  * Kontrol karakteri gerektiren test verisi kaçışlı yazılır (`'\x01'`, `/[\x00-\x1f\x7f]/`).
- */
-/**
- * Kontrol baytları + Trojan Source (CVE-2021-42574) bidi denetim karakterleri (U+202A–202E, U+2066–2069) +
- * görünmez biçim karakterleri (ZWSP U+200B, LRM/RLM U+200E/F, BOM U+FEFF). ZWJ/ZWNJ (emoji, Farsça) serbest.
+ *
+ * Tarama ayrıca Trojan Source (CVE-2021-42574) bidi denetim karakterlerini (U+202A–202E, U+2066–2069) ve
+ * görünmez biçim karakterlerini (ZWSP U+200B, LRM/RLM U+200E/F, BOM U+FEFF) yakalar; ZWJ/ZWNJ serbest
+ * (emoji dizileri, Farsça).
  */
 const CONTROL_BYTE_RE =
   // eslint-disable-next-line no-control-regex

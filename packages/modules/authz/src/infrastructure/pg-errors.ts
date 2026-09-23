@@ -13,6 +13,7 @@ export const PG = {
   uniqueViolation: '23505',
   foreignKeyViolation: '23503',
   checkViolation: '23514',
+  programLimitExceeded: '54000',
   deadlockDetected: '40P01',
   serializationFailure: '40001',
 } as const;
@@ -50,6 +51,15 @@ export async function translatePgErrors<T>(
       throw new ValidationError(mapping.foreignKey ?? 'İlişkili kayıt bulunamadı', [], {
         cause: error,
       });
+    }
+    // 54000 (program_limit_exceeded): girdi bir DB sınırını aşıyor (ör. btree index girdisi) — sunucu hatası
+    // değil, girdi hatası; sürücü metni istemciye sızmasın diye sabit mesaj (BL-03).
+    if (code === PG.programLimitExceeded) {
+      throw new ValidationError('Girdi bu işlem için fazla büyük', [], { cause: error });
+    }
+    // 23514 (check_violation): DB kısıtı reddetti (ör. koşul boyutu son hattı, BL-168). Kısıt adı GÖVDEYE yazılmaz.
+    if (code === PG.checkViolation) {
+      throw new ValidationError('Girdi bu işlem için geçersiz', [], { cause: error });
     }
     if (code === PG.deadlockDetected || code === PG.serializationFailure) {
       throw new ConflictError('Eşzamanlı değişiklik; lütfen tekrar deneyin', {

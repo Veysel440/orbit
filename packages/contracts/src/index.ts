@@ -1,6 +1,6 @@
 // @orbit/contracts — PUBLIC API: modüller arası paylaşılan zod şemaları ve tipler.
 
-export { parseOrThrow, zodIssues } from './validation.js';
+export { parseOrThrow, zodIssues, type ValidationReason } from './validation.js';
 
 export {
   PAGE_LIMIT_DEFAULT,
@@ -105,8 +105,11 @@ export {
   CLEANUP_CAUSES,
   CONDITION_FIELDS,
   CONDITION_FIELD_RE,
+  CONDITION_MAX_BYTES,
   CONDITION_MAX_CLAUSES,
+  CONDITION_MAX_DEPTH,
   CONDITION_MAX_VALUES,
+  CONDITION_TOO_LARGE,
   DECISION_REASONS,
   DYNAMIC_GRANTEE_TYPES,
   GRANTEE_TYPES,

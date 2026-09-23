@@ -232,6 +232,11 @@ export interface GroupDto {
   createdAt: string;
 }
 
+/**
+ * API token görünümü. `revokedAt` YOK (BL-170): liste yalnızca aktif token'ları döner (BL-48) ve iptal 204 ile
+ * yanıtlanır → alan her zaman `null` olurdu. İptal izi `api_token.revoked` event'inde ve satırın `revoked_at`
+ * sütununda durur.
+ */
 export interface ApiTokenDto {
   id: string;
   name: string;
@@ -240,7 +245,6 @@ export interface ApiTokenDto {
   createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string | null;
-  revokedAt: string | null;
 }
 
 export interface SessionDto {

@@ -454,6 +454,8 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
               tenantId: ctx.tenantId,
             })),
           )
+          // hedef `condition` DEĞİL `condition_hash`: UNIQUE 0004 ile hash'e taşındı (BL-03); `condition`
+          // hedefi bu index'e uymaz → 42P10 (ölçüldü)
           .onConflictDoNothing({
             target: [
               permissionGrants.tenantId,
@@ -461,7 +463,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
               permissionGrants.permission,
               permissionGrants.granteeType,
               permissionGrants.granteeId,
-              permissionGrants.condition,
+              permissionGrants.conditionHash,
             ],
           })
           .returning({ id: permissionGrants.id });

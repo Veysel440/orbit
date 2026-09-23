@@ -121,13 +121,57 @@ export const GrantConditionSchema = z
   })
   .strict();
 
+/**
+ * Koşulun serileştirilmiş üst sınırı (BL-168). Klausül/değer sayıları tek başına ~49 KB'lık bir zarfa izin
+ * veriyordu; 0004'ten önce btree'nin 2 704 B girdi sınırı bunu KAZARA kapatıyordu (54000 → 500). Artık tavan
+ * açık: koşul authz L1/L2 cache'ine (L2 Redis rate limiter ile paylaşımlı) kural başına kopyalanarak akıyor.
+ */
+export const CONDITION_MAX_BYTES = 16 * 1024;
+/** Savunma katmanı: bugünkü şema yapısal olarak derinlik 3 üretir (dizi → nesne → dizi → dize). */
+export const CONDITION_MAX_DEPTH = 4;
+/** `details.reason` (emsal: `CURSOR_INVALID`) — istemci "koşulu küçült" mesajını kod üzerinden ayırt eder. */
+export const CONDITION_TOO_LARGE = 'CONDITION_TOO_LARGE';
+
 /** `[]` = koşulsuz. Klausüller VE ile bağlanır; alanlar tekil. Sıra domain'de normalize edilir. */
 export const GrantConditionsSchema = z
   .array(GrantConditionSchema)
   .max(CONDITION_MAX_CLAUSES)
   .refine((clauses) => new Set(clauses.map((c) => c.field)).size === clauses.length, {
     message: 'Aynı koşul alanı birden çok kez verilemez',
+  })
+  .superRefine((clauses, ctx) => {
+    // `TextEncoder` (Node + tarayıcı) — `Buffer` bu paketi Node'a bağlardı; contracts ileride `apps/web`
+    // paketine giriyor (`next.config.ts` `transpilePackages` notu).
+    const bytes = new TextEncoder().encode(JSON.stringify(clauses)).length;
+    if (bytes > CONDITION_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Koşul en çok ${CONDITION_MAX_BYTES} bayt olabilir (${bytes})`,
+        params: { reason: CONDITION_TOO_LARGE },
+      });
+    }
+    if (jsonDepth(clauses) > CONDITION_MAX_DEPTH) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Koşul en çok ${CONDITION_MAX_DEPTH} seviye derinlikte olabilir`,
+        params: { reason: CONDITION_TOO_LARGE },
+      });
+    }
   });
+
+/** Dizi/nesne iç içe geçme derinliği; ilkel değer 1. */
+function jsonDepth(value: unknown, depth = 1): number {
+  if (Array.isArray(value)) {
+    return value.reduce<number>((max, item) => Math.max(max, jsonDepth(item, depth + 1)), depth);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value).reduce<number>(
+      (max, item) => Math.max(max, jsonDepth(item, depth + 1)),
+      depth,
+    );
+  }
+  return depth;
+}
 
 export interface GrantCondition {
   field: ConditionField;

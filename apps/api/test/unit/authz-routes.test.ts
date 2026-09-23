@@ -10,6 +10,27 @@ import { createFixture, type Fixture } from './fixture.js';
  * içinde; invalidation consumer'ı unit'te yok, bu yüzden her senaryo kendi (kullanıcı, proje) çiftini kullanır.
  */
 
+/**
+ * BL-168 koşul zarfı: `GrantConditionsSchema` klausül (5) / değer (50) / karakter (200) limitleri tek
+ * başına grant başına ~49 KB'a izin veriyor; bayt tavanı olmadan bu yük authz cache'ine akar.
+ * Sınır ±1 testleri sözleşme katmanında (`packages/contracts/test/unit/authz-schemas.test.ts`);
+ * burada yalnızca HTTP kodu ve gövde şekli doğrulanır.
+ */
+const CONDITION_FIELDS_FOR_TEST = [
+  'priority',
+  'issue_type',
+  'status',
+  'labels',
+  'cf:01920000-0000-7000-8000-0000000000ff',
+] as const;
+
+function bigCondition(clauseCount: number): Array<{ field: string; in: string[] }> {
+  return CONDITION_FIELDS_FOR_TEST.slice(0, clauseCount).map((field) => ({
+    field,
+    in: Array.from({ length: 50 }, (_, i) => `${'a'.repeat(200 - String(i).length)}${i}`),
+  }));
+}
+
 function client(f: Fixture) {
   return {
     get: (url: string, cookie: string) =>
@@ -178,6 +199,62 @@ describe('authz routes', () => {
         })
       ).statusCode,
     ).toBe(403);
+  });
+
+  /** Kendi scratch scheme'i: dosyadaki diğer testler Default scheme'i ve scheme listesini sayıyor. */
+  describe('condition size cap (BL-168)', () => {
+    let url: string;
+    let schemeId: string;
+
+    beforeAll(async () => {
+      const scheme = await c.send('POST', '/permission-schemes', aliceCookie, {
+        name: 'BL-168 scratch',
+      });
+      schemeId = scheme.json().id;
+      url = `/permission-schemes/${schemeId}/grants`;
+    });
+
+    afterAll(async () => {
+      await c.send('DELETE', `/permission-schemes/${schemeId}`, aliceCookie);
+    });
+
+    it('an oversized condition (~49 KB) → 422 VALIDATION + details.reason CONDITION_TOO_LARGE', async () => {
+      // Arrange: klausül/değer limitlerinin tek başına izin verdiği en büyük zarf (5 × 50 × 200 karakter)
+      const oversized = bigCondition(CONDITION_FIELDS_FOR_TEST.length);
+
+      // Act
+      const res = await c.send('POST', url, aliceCookie, {
+        permission: 'issue.transition',
+        granteeType: 'assignee',
+        condition: oversized,
+      });
+
+      // Assert
+      expect(Buffer.byteLength(JSON.stringify(oversized), 'utf8')).toBeGreaterThan(48 * 1024);
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toMatchObject({
+        code: 'VALIDATION',
+        details: { reason: 'CONDITION_TOO_LARGE' },
+        requestId: expect.any(String),
+      });
+    });
+
+    it('a ~10 KB condition stays under the cap and is accepted (201)', async () => {
+      // Arrange
+      const condition = bigCondition(1);
+
+      // Act
+      const res = await c.send('POST', url, aliceCookie, {
+        permission: 'issue.transition',
+        granteeType: 'reporter',
+        condition,
+      });
+
+      // Assert
+      expect(Buffer.byteLength(JSON.stringify(condition), 'utf8')).toBeLessThan(16 * 1024);
+      expect(res.statusCode).toBe(201);
+      expect(res.json().condition).toHaveLength(1);
+    });
   });
 
   it('project routes: uuid accepted as-is (no existence check), unknown key → 404, non-browser → 404, admin sees inherited default', async () => {

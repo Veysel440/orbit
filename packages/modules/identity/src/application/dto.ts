@@ -69,6 +69,5 @@ export function toApiTokenDto(token: ApiTokenRecord): ApiTokenDto {
     createdAt: token.createdAt.toISOString(),
     lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
     expiresAt: token.expiresAt?.toISOString() ?? null,
-    revokedAt: token.revokedAt?.toISOString() ?? null,
   };
 }

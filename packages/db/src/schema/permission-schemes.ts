@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import {
   boolean,
   check,
+  customType,
   foreignKey,
   index,
   jsonb,
@@ -46,6 +47,9 @@ export const permissionSchemes = pgTable(
 export type PermissionSchemeRow = typeof permissionSchemes.$inferSelect;
 export type PermissionSchemeInsert = typeof permissionSchemes.$inferInsert;
 
+/** PG `bytea` (Drizzle'da yerleşik tip yok): `condition_hash` 32 baytlık sha256 özeti (bkz. migrations/0004). */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
 export type GranteeTypeColumn =
   'anyone_logged_in' | 'user' | 'group' | 'project_role' | 'project_lead' | 'assignee' | 'reporter';
 
@@ -69,6 +73,14 @@ export const permissionGrants = pgTable(
     granteeType: text('grantee_type').notNull().$type<GranteeTypeColumn>(),
     granteeId: uuid('grantee_id'),
     condition: jsonb('condition').notNull().default([]).$type<GrantConditionColumn[]>(),
+    /**
+     * `permission_grants_unique`in anahtarı (migrations/0004, BL-03/BL-169): jsonb `condition` btree'nin 2 704 B
+     * girdi sınırını sözleşme zarfı içinde aşıyordu (54000 → 500). GENERATED ALWAYS — uygulama yazmaz,
+     * `ON CONFLICT` hedefi budur (`condition` hedefi 42P10 verir).
+     */
+    conditionHash: bytea('condition_hash')
+      .notNull()
+      .generatedAlwaysAs(sql`sha256(replace(condition::text, chr(92), chr(92) || chr(92))::bytea)`),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid('created_by'),
   },
@@ -79,7 +91,7 @@ export const permissionGrants = pgTable(
       name: 'permission_grants_tenant_id_scheme_id_fkey',
     }).onDelete('cascade'),
     unique('permission_grants_unique')
-      .on(t.tenantId, t.schemeId, t.permission, t.granteeType, t.granteeId, t.condition)
+      .on(t.tenantId, t.schemeId, t.permission, t.granteeType, t.granteeId, t.conditionHash)
       .nullsNotDistinct(),
     index('permission_grants_by_grantee')
       .on(t.tenantId, t.granteeType, t.granteeId)
@@ -92,6 +104,11 @@ export const permissionGrants = pgTable(
       t.schemeId,
     ),
     check('permission_grants_condition_check', sql`jsonb_typeof(${t.condition}) = 'array'`),
+    // kaba son hat (BL-168); hassas tavan contracts'ta (CONDITION_MAX_BYTES 16 KiB) — bkz. migrations/0004
+    check(
+      'permission_grants_condition_size_check',
+      sql`octet_length(${t.condition}::text) <= 24576`,
+    ),
     check(
       'permission_grants_grantee_type_check',
       sql`${t.granteeType} IN ('anyone_logged_in', 'user', 'group', 'project_role', 'project_lead', 'assignee', 'reporter')`,

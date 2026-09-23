@@ -8,11 +8,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MigrationPlanError } from '../../src/migrations/parse.js';
 import {
   appliedVersions,
+  loadMigrations,
   migrateDown,
   migrateUp,
   migrationStatus,
 } from '../../src/migrations/runner.js';
-import { resolveTestDbUrls } from './env.js';
+import { MIGRATIONS_DIR } from '../../src/paths.js';
+import { createTestDatabase, resolveTestDbUrls } from './env.js';
 
 /**
  * Runner testleri kendi veritabanında (orbit_test_runner) çalışır: schema_migrations tablosunu
@@ -117,5 +119,91 @@ describe('migration runner (real Postgres)', () => {
     } finally {
       write('0002_second.sql', '-- up\nCREATE TABLE t2 (id int);\n-- down\nDROP TABLE t2;\n');
     }
+  });
+});
+
+/**
+ * BL-26: gerçek `migrations/` klasörünün down bölümleri hiç koşmadı. Kendi DB'sinde (orbit_test_roundtrip,
+ * sentetik runner DB'sinden ayrı — versiyon numaraları çakışmasın) up → down(hepsi) → up. Migration sayısı
+ * dizinden okunur (sabit yazılmaz): 0004+ eklendiğinde test kendiliğinden kapsar.
+ */
+describe('real migrations round-trip (up → down(all) → up)', () => {
+  const urls = resolveTestDbUrls('orbit_test_roundtrip');
+  const dir = MIGRATIONS_DIR;
+  let sql: Sql;
+  /** Dizindeki migration versiyonları (artan). */
+  let versions: number[];
+
+  /** public şemadaki tablo → sütun listesi; şema kimliğinin serileştirilmiş hali. */
+  const schemaSnapshot = async () => {
+    const rows = await sql<{ table_name: string; column_name: string }[]>`
+      SELECT table_name, column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+      ORDER BY table_name, column_name`;
+    return rows.map((r) => `${r.table_name}.${r.column_name}`);
+  };
+  const publicTables = async () => {
+    const rows = await sql<{ relname: string }[]>`
+      SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY c.relname`;
+    return rows.map((r) => r.relname);
+  };
+  const publicFunctions = async () => {
+    const rows = await sql<{ proname: string }[]>`
+      SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' ORDER BY p.proname`;
+    return rows.map((r) => r.proname);
+  };
+
+  beforeAll(async () => {
+    await createTestDatabase(urls.dbName, { migrate: false });
+    sql = postgres(urls.migrator, { max: 1, onnotice: () => undefined });
+    versions = (await loadMigrations(dir)).map((m) => m.version);
+  });
+
+  afterAll(() => sql.end({ timeout: 5 }));
+
+  it('every real migration survives up → down(all) → up: same versions, same schema, nothing left behind', async () => {
+    // Arrange (beforeAll: boş DB)
+    expect(versions.length).toBeGreaterThanOrEqual(3);
+
+    // Act 1: up
+    const firstUp = await migrateUp(sql, { dir });
+    const firstSchema = await schemaSnapshot();
+    const tablesAfterUp = await publicTables();
+
+    // Act 2: down (tüm adımlar, yeniden eskiye)
+    const reverted = await migrateDown(sql, { dir, steps: versions.length });
+    const versionsAfterDown = await appliedVersions(sql);
+    const tablesAfterDown = await publicTables();
+    const functionsAfterDown = await publicFunctions();
+
+    // Act 3: tekrar up
+    const secondUp = await migrateUp(sql, { dir });
+
+    // Assert
+    expect({
+      firstUp: firstUp.map((m) => m.version),
+      tablesAfterUp:
+        tablesAfterUp.includes('permission_grants') && tablesAfterUp.includes('sessions'),
+      reverted: reverted.map((m) => m.version),
+      versionsAfterDown,
+      tablesAfterDown,
+      functionsAfterDown,
+      secondUp: secondUp.map((m) => m.version),
+      versionsAfterSecondUp: await appliedVersions(sql),
+      schemaAfterSecondUp: await schemaSnapshot(),
+    }).toEqual({
+      firstUp: versions,
+      tablesAfterUp: true,
+      reverted: [...versions].reverse(),
+      versionsAfterDown: [],
+      tablesAfterDown: ['schema_migrations'],
+      functionsAfterDown: [],
+      secondUp: versions,
+      versionsAfterSecondUp: versions,
+      schemaAfterSecondUp: firstSchema,
+    });
   });
 });

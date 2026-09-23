@@ -44,6 +44,10 @@ export const sessions = pgTable(
       .on(t.tenantId, t.userId, t.expiresAt)
       .where(sql`revoked_at IS NULL`),
     index('sessions_by_expiry').on(t.tenantId, t.expiresAt),
+    // purge'ün iptal dalı (migrations/0006, BL-49); partial: iptal oranı ~%1 → 32 kB @200k satır
+    index('sessions_by_revoked')
+      .on(t.tenantId, t.revokedAt)
+      .where(sql`revoked_at IS NOT NULL`),
     check('sessions_method_check', sql`${t.method} IN ('oidc', 'dev')`),
   ],
 );

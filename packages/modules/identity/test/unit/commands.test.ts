@@ -226,7 +226,11 @@ describe('api tokens', () => {
     expect(created.token.startsWith('orbt_')).toBe(true);
     expect(created.dto.prefix).toBe(created.token.slice(0, 12));
     const stored = [...world.store.apiTokens.values()][0]!;
-    expect(stored.secretHash).not.toContain(created.token.split('_')[2]);
+    // secret base64url'dür ve `_` içerebilir → `split('_')[2]` gövdenin yalnızca ilk parçasını verir; tek harfe
+    // düştüğünde 64 karakterlik hash'te neredeyse kesin bulunur ve test ~%2 olasılıkla kırmızıya döner (flaky).
+    const secret = created.token.split('_').slice(2).join('_');
+    expect(secret).toHaveLength(43);
+    expect(stored.secretHash).not.toContain(secret);
     expect(world.outbox.ofType(IDENTITY_EVENTS.apiTokenCreated)).toHaveLength(1);
 
     const auth = await world.identity.auth.authenticate(
@@ -322,6 +326,28 @@ describe('api tokens', () => {
     const accounts = await world.identity.serviceAccounts.list(world.ctxFor(alice));
     expect(accounts.items.map((m) => m.user.id)).toEqual([svc.user.id]);
     expect(accounts.nextCursor).toBeNull();
+  });
+
+  // BL-48: iptal edilen token listeden düşer (aktif token index'i + sınırsız büyüyen liste)
+  it('list returns only active tokens: a revoked token disappears from the listing', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const kept = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'kept',
+      scopes: ['read'],
+    });
+    const revoked = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'revoked',
+      scopes: ['read'],
+    });
+
+    // Act
+    await world.identity.apiTokens.revoke(world.ctxFor(bob), revoked.dto.id);
+    const listed = await world.identity.apiTokens.list(world.ctxFor(bob), bob);
+
+    // Assert
+    expect(listed.map((token) => token.id)).toEqual([kept.dto.id]);
   });
 });
 

@@ -1,3 +1,5 @@
+import { ValidationError } from '@orbit/core';
+
 /**
  * Oturum politikası (ADR-0005 karar 2): absolute TTL + kayan idle; kullanıcı×tenant canlı oturum sınırı.
  * Saf hesaplar; DB bilmez.
@@ -24,6 +26,24 @@ export const DEFAULT_SESSION_POLICY: SessionPolicy = {
   maxPerUser: 20,
   tokenTouchIntervalMs: 60 * 1000,
 };
+
+/**
+ * Oturum temizliği (BL-49): DELETE ifadesi başına üst sınır ve tenant başına tur tavanı. Ölçüm (200k satır):
+ * 5 000'de ifade başına ≤ 25 ms; tur tavanı 1 000 × 5 000 = 5M satır/koşu — fazlası sonraki koşuya kalır (job
+ * idempotent). Döngü job katmanındadır: her tur kendi tx'inde, böylece kilitler ve xmin ufku tur başına serbest kalır.
+ */
+export const SESSION_PURGE_BATCH_SIZE = 5000;
+export const SESSION_PURGE_MAX_ROUNDS = 1000;
+
+/**
+ * `purgeBatch` limiti: tam sayı ve en az 1. `0` verilirse DELETE hiçbir satırı etkilemez ve "bitti" koşulu asla
+ * sağlanmaz (job döngüsü sonsuza döner) — iki repository implementasyonu da bunu çağırır (aynı sözleşme).
+ */
+export function assertPurgeBatchSize(batchSize: number): void {
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new ValidationError('batchSize tam sayı ve en az 1 olmalı');
+  }
+}
 
 export interface SessionLike {
   expiresAt: Date;

@@ -1,7 +1,9 @@
+import { InternalError } from '@orbit/core';
 import type { TokenScope } from '@orbit/contracts';
 import { schema, type DbExecutor, type TenantTx } from '@orbit/db';
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 
+import { assertPurgeBatchSize } from '../domain/session.js';
 import type { Group } from '../domain/group.js';
 import type { Membership } from '../domain/membership.js';
 import type { Tenant } from '../domain/tenant.js';
@@ -119,6 +121,18 @@ function toApiToken(row: ApiTokenRow): ApiTokenRecord {
     expiresAt: row.expiresAt,
     revokedAt: row.revokedAt,
   };
+}
+
+/**
+ * postgres.js sonucu etkilenen satır sayısını `count` ile taşır (DELETE'te `returning` yok). Sürücü sonucunun
+ * şekli değişirse sessizce 0 dönmek kısmi purge'ü gizlerdi (döngü ilk turda kırılır) → yüksek sesle başarısız ol.
+ */
+function rowCountOf(result: unknown): number {
+  const count = (result as { count?: unknown }).count;
+  if (typeof count !== 'number') {
+    throw new InternalError('DELETE sonucu satır sayısı taşımıyor (sürücü sözleşmesi değişti)');
+  }
+  return count;
 }
 
 /** ILIKE deseninde `%`/`_` kaçışı. */
@@ -535,17 +549,28 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .orderBy(desc(sessions.lastSeenAt));
         return rows.map(toSession);
       },
-      async purge(tx, before) {
-        const rows = await tx
-          .delete(sessions)
-          .where(
-            or(
-              lt(sessions.expiresAt, before),
-              and(sql`${sessions.revokedAt} IS NOT NULL`, lt(sessions.revokedAt, before)),
-            ),
-          )
-          .returning({ id: sessions.id });
-        return rows.length;
+      async purgeBatch(tx, before, limit) {
+        assertPurgeBatchSize(limit);
+        // İki AYRI ifade: tek `OR` sorgusu iptal dalında index kullanamıyordu (BL-49). `ctid IN (… LIMIT n)`
+        // ifade başına işi ve WAL'i sınırlar (`statement_timeout` koruması); sayım sürücünün rowCount'undan
+        // gelir (`returning` ile id taşınmaz). Dallar çakışsa bile satır bir kez silinir/sayılır.
+        const branches = [
+          sql`${lt(sessions.expiresAt, before)}`,
+          sql`(${sessions.revokedAt} IS NOT NULL AND ${lt(sessions.revokedAt, before)})`,
+        ];
+        let deleted = 0;
+        let done = true;
+        for (const branch of branches) {
+          const result = await tx.execute(
+            sql`DELETE FROM ${sessions} WHERE ctid IN (
+                  SELECT ctid FROM ${sessions} WHERE ${branch} LIMIT ${limit})`,
+          );
+          const count = rowCountOf(result);
+          deleted += count;
+          // limit doldu → bu dalda daha fazlası olabilir; çağıran bir tur daha döner
+          if (count >= limit) done = false;
+        }
+        return { deleted, done };
       },
     },
 
@@ -598,10 +623,12 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         return row ? toApiToken(row) : null;
       },
       async listForUser(tx, userId) {
+        // yalnızca aktif token'lar: iptal edilenler hiç silinmediği için süzgeçsiz liste sınırsız büyüyordu ve
+        // `api_tokens_by_user` partial index'i kullanılamıyordu (BL-48; ölçüm 515 → 4 buffer)
         const rows = await tx
           .select()
           .from(apiTokens)
-          .where(eq(apiTokens.userId, userId))
+          .where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
           .orderBy(desc(apiTokens.createdAt));
         return rows.map(toApiToken);
       },

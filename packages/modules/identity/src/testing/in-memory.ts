@@ -11,6 +11,7 @@ import type {
   OutboxPort,
   SessionRecord,
 } from '../application/ports.js';
+import { assertPurgeBatchSize } from '../domain/session.js';
 import type { Group } from '../domain/group.js';
 import type { Membership } from '../domain/membership.js';
 import type { Tenant } from '../domain/tenant.js';
@@ -404,19 +405,28 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
           ),
         );
       },
-      async purge(tx, before) {
+      // Drizzle ile aynı sözleşme (BL-47): iki dal, dal başına en çok `limit` satır, `done` = iki dalda da
+      // limit dolmadı. Bellekte batch'lemenin maliyeti yok ama davranış birebir aynı olmalı.
+      async purgeBatch(tx, before, limit) {
+        assertPurgeBatchSize(limit);
         const tenantId = tenantOf(tx);
-        let count = 0;
-        for (const [id, s] of store.sessions) {
-          if (
-            s.tenantId === tenantId &&
-            (s.expiresAt < before || (s.revokedAt !== null && s.revokedAt < before))
-          ) {
-            store.sessions.delete(id);
-            count++;
-          }
+        const mine = (s: SessionRecord) => s.tenantId === tenantId;
+        const branches = [
+          (s: SessionRecord) => s.expiresAt < before,
+          (s: SessionRecord) => s.revokedAt !== null && s.revokedAt < before,
+        ];
+        let deleted = 0;
+        let done = true;
+        for (const matches of branches) {
+          const ids = [...store.sessions.values()]
+            .filter((s) => mine(s) && matches(s))
+            .slice(0, limit)
+            .map((s) => s.id);
+          for (const id of ids) store.sessions.delete(id);
+          deleted += ids.length;
+          if (ids.length >= limit) done = false;
         }
-        return count;
+        return { deleted, done };
       },
     },
     apiTokens: {
@@ -456,9 +466,10 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
       },
       async listForUser(tx, userId) {
         const tenantId = tenantOf(tx);
+        // Drizzle ile aynı sözleşme: yalnızca aktif token'lar (BL-48)
         return clone(
           [...store.apiTokens.values()]
-            .filter((t) => t.tenantId === tenantId && t.userId === userId)
+            .filter((t) => t.tenantId === tenantId && t.userId === userId && t.revokedAt === null)
             .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
         );
       },

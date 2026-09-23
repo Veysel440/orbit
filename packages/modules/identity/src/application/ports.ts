@@ -99,6 +99,13 @@ export interface GroupListRow extends Group {
   nameKey: string;
 }
 
+/** `purgeBatch` sonucu: bu turda silinen satır sayısı ve "elverişli satır kalmadı" bilgisi. */
+export interface SessionPurgeBatch {
+  deleted: number;
+  /** İki dalda da limitten az satır silindi → tenant için temizlik bitti. */
+  done: boolean;
+}
+
 export interface IdentityRepository {
   tenants: {
     /** Global okuma: tenant bağlamı gerekmez (login öncesi). */
@@ -200,8 +207,14 @@ export interface IdentityRepository {
     ): Promise<string[]>;
     /** revoked_at IS NULL AND expires_at > now — idle süzgeci uygulamada. */
     listUnrevokedForUser(tx: TenantTx, userId: string, now: Date): Promise<SessionRecord[]>;
-    /** Süresi geçmiş ya da iptal edilmiş ve `before`'dan eski satırları siler; sayı döner. */
-    purge(tx: TenantTx, before: Date): Promise<number>;
+    /**
+     * Süresi geçmiş (`expires_at < before`) ve iptal edilmiş (`revoked_at < before`) oturumların EN ÇOK `limit`
+     * satırlık bir turunu siler. İki dal AYRI ifadelerdir: tek `OR` sorgusu iptal dalında index kullanamıyordu
+     * (BL-49; `sessions_by_expiry` + `sessions_by_revoked`). Döngü ÇAĞIRANDA (`jobs/purge-sessions.ts`) ve her
+     * tur kendi tx'inde → kilitler ve xmin ufku tur başına serbest kalır, yarıda kesilen temizlik sonraki
+     * koşuda kaldığı yerden devam eder.
+     */
+    purgeBatch(tx: TenantTx, before: Date, limit: number): Promise<SessionPurgeBatch>;
   };
   apiTokens: {
     insert(tx: TenantTx, token: ApiTokenRecord): Promise<void>;

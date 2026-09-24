@@ -450,6 +450,12 @@ export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzR
       },
       async insertIfAbsent(ctx, grants) {
         const tenantId = t(ctx);
+        // tek çok-satırlı INSERT gibi: bilinmeyen scheme (FK) önce, hiçbir satır yazılmadan (Drizzle 23503 → 422)
+        for (const grant of grants) {
+          const scheme = store.schemes.get(grant.schemeId);
+          if (!scheme || scheme.tenantId !== tenantId)
+            throw new ValidationError('Scheme bulunamadı');
+        }
         let inserted = 0;
         for (const grant of grants) {
           if (grantConflicts(tenantId, grant)) continue;

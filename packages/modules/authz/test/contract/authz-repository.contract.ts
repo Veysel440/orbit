@@ -577,5 +577,21 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
           left: await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id)),
         }).toEqual({ removed: sortById([g1, g2]), left: [sameIdGroup, otherUser] });
       },
+
+    'grants.insertIfAbsent with an unknown scheme → ValidationError and nothing is written (A2 review)':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme();
+        await seed(env, { schemes: [scheme] });
+        const known = makeGrant(scheme.id, { permission: 'project.browse' });
+        const orphan = makeGrant('00000000-0000-7000-8000-00000000dead');
+
+        // Act
+        const attempt = run(env, (ctx) => env.repo.grants.insertIfAbsent(ctx, [known, orphan]));
+
+        // Assert — Drizzle ham 23503 sızdırmaz; tek INSERT atomik (bilinen grant da yazılmaz)
+        await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+        expect(await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id))).toEqual([]);
+      },
   },
 );

@@ -488,29 +488,35 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
       },
       async insertIfAbsent(ctx, grants) {
         if (grants.length === 0) return 0;
-        const rows = await drizzleTx(ctx.tx)
-          .insert(permissionGrants)
-          .values(
-            grants.map((grant) => ({
-              ...grant,
-              condition: toConditionColumn(grant),
-              tenantId: ctx.tx.tenantId,
-            })),
-          )
-          // hedef `condition` DEĞİL `condition_hash`: UNIQUE 0004 ile hash'e taşındı (BL-03); `condition`
-          // hedefi bu index'e uymaz → 42P10 (ölçüldü)
-          .onConflictDoNothing({
-            target: [
-              permissionGrants.tenantId,
-              permissionGrants.schemeId,
-              permissionGrants.permission,
-              permissionGrants.granteeType,
-              permissionGrants.granteeId,
-              permissionGrants.conditionHash,
-            ],
-          })
-          .returning({ id: permissionGrants.id });
-        return rows.length;
+        // bilinmeyen scheme (23503) ham PG hatası sızmasın → ValidationError (A2 sözleşme testi)
+        return translatePgErrors(
+          async () => {
+            const rows = await drizzleTx(ctx.tx)
+              .insert(permissionGrants)
+              .values(
+                grants.map((grant) => ({
+                  ...grant,
+                  condition: toConditionColumn(grant),
+                  tenantId: ctx.tx.tenantId,
+                })),
+              )
+              // hedef `condition` DEĞİL `condition_hash`: UNIQUE 0004 ile hash'e taşındı (BL-03); `condition`
+              // hedefi bu index'e uymaz → 42P10 (ölçüldü)
+              .onConflictDoNothing({
+                target: [
+                  permissionGrants.tenantId,
+                  permissionGrants.schemeId,
+                  permissionGrants.permission,
+                  permissionGrants.granteeType,
+                  permissionGrants.granteeId,
+                  permissionGrants.conditionHash,
+                ],
+              })
+              .returning({ id: permissionGrants.id });
+            return rows.length;
+          },
+          { foreignKey: 'Scheme bulunamadı' },
+        );
       },
       async findById(ctx, schemeId, grantId) {
         const [row] = await drizzleTx(ctx.tx)

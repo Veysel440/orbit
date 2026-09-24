@@ -1,0 +1,792 @@
+/**
+ * IdentityRepository sözleşme takımı (BL-47) — in-memory fake ile Drizzle repository AYNI senaryoları geçmeli.
+ *
+ * Koşucular:
+ *   test/unit/identity-repository.contract.test.ts         in-memory (senaryo başına taze store)
+ *   test/integration/identity-repository.contract.test.ts  Postgres (senaryo başına yeni tenant) + postgres-only blok
+ *
+ * Kurallar:
+ *  - Tohumlama YALNIZCA repo'nun kendi yazma metotlarıyla (`tenants.insert`, `users.insert`, `members.insert`…) ve
+ *    `env.inTenant` içinde yapılır → iki implementasyonda aynı kod, implementasyona özgü seed yok.
+ *  - Her yazma çağrısı kendi `inTenant`'ında: Postgres'te patlayan ifade tx'i düşürür, sonraki okuma yeni tx ister.
+ *  - Global tablolar (tenants/users) paylaşımlıdır: slug/e-posta `contractNamespace(env.tenantId)` altında üretilir;
+ *    Postgres koşucusu teardown'da bu isim alanını temizler.
+ *  - Hata iddiası tiple (`ValidationError`/`ConflictError`), mesaj metniyle değil.
+ */
+import { ConflictError, FixedClock, ValidationError, uuidv7 } from '@orbit/core';
+import type { GlobalExecutor } from '@orbit/db';
+import { defineRepositoryContract, type ContractEnvBase } from '@orbit/db/testing/contract';
+import { expect } from 'vitest';
+
+import type {
+  ApiTokenRecord,
+  IdentityLink,
+  IdentityRepository,
+  SessionRecord,
+} from '../../src/application/ports.js';
+import type { Group } from '../../src/domain/group.js';
+import type { Membership } from '../../src/domain/membership.js';
+import type { Tenant } from '../../src/domain/tenant.js';
+import type { User } from '../../src/domain/user.js';
+
+export interface IdentityContractEnv extends ContractEnvBase<IdentityRepository> {
+  /** Global tablo okumaları (tenants/users/user_identities): in-memory'de `noopExecutor`, Postgres'te `db.db`. */
+  global: GlobalExecutor;
+}
+
+// ---------- sabit zaman ----------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const clock = new FixedClock('2026-09-15T10:00:00.000Z');
+export const NOW = clock.now();
+const LATER = new Date(NOW.getTime() + 60 * 60 * 1000);
+/** purge sınırı ve çevresi (eski `in-memory-repo.test.ts` / `sessions-and-tokens.test.ts` ile aynı). */
+const BEFORE = new Date(NOW.getTime() - 30 * DAY_MS);
+const OLDER = new Date(BEFORE.getTime() - DAY_MS);
+const NEWER = new Date(BEFORE.getTime() + DAY_MS);
+const FUTURE = new Date(NOW.getTime() + 30 * DAY_MS);
+
+// ---------- isim alanı + fabrikalar ----------
+
+/**
+ * Senaryonun global isim alanı: slug `<ns>-<etiket>`, e-posta `<etiket>@<ns>.test`. Postgres'te tenants/users
+ * global ve paylaşımlı; teardown bu alanı siler. `tenants.slug` CHECK'i: küçük harf, 3..40.
+ */
+export function contractNamespace(tenantId: string): string {
+  return `c${tenantId.replace(/-/g, '').slice(-12)}`;
+}
+
+export function tenantRecord(ns: string, id: string, label: string): Tenant {
+  return {
+    id,
+    slug: `${ns}-${label}`,
+    name: `Tenant ${label}`,
+    plan: 'free',
+    settings: {},
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+  };
+}
+
+export function userRecord(ns: string, label: string): User {
+  return {
+    id: uuidv7(),
+    kind: 'user',
+    email: `${label}@${ns}.test`,
+    name: `User ${label}`,
+    avatarUrl: null,
+    locale: 'tr-TR',
+    timezone: 'Europe/Istanbul',
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+}
+
+export function membershipRecord(
+  tenantId: string,
+  userId: string,
+  overrides: Partial<Membership> = {},
+): Membership {
+  return {
+    tenantId,
+    userId,
+    status: 'active',
+    isTenantAdmin: false,
+    invitedBy: null,
+    invitedAt: NOW,
+    joinedAt: NOW,
+    suspendedAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+export function groupRecord(tenantId: string, name: string): Group {
+  return {
+    id: uuidv7(),
+    tenantId,
+    name,
+    description: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+}
+
+export function sessionRecord(
+  tenantId: string,
+  userId: string,
+  overrides: Partial<SessionRecord> = {},
+): SessionRecord {
+  return {
+    id: uuidv7(),
+    tenantId,
+    userId,
+    secretHash: `hash-${uuidv7()}`,
+    method: 'dev',
+    ip: null,
+    userAgent: 'vitest',
+    createdAt: OLDER,
+    lastSeenAt: OLDER,
+    expiresAt: FUTURE,
+    revokedAt: null,
+    revokeReason: null,
+    ...overrides,
+  };
+}
+
+export function apiTokenRecord(
+  tenantId: string,
+  userId: string,
+  overrides: Partial<ApiTokenRecord> = {},
+): ApiTokenRecord {
+  return {
+    id: uuidv7(),
+    tenantId,
+    userId,
+    name: 'token',
+    secretHash: `hash-${uuidv7()}`,
+    tokenPrefix: 'orbt_0000000',
+    scopes: ['read'],
+    createdBy: userId,
+    createdAt: NOW,
+    lastUsedAt: null,
+    expiresAt: null,
+    revokedAt: null,
+    ...overrides,
+  };
+}
+
+// ---------- tohumlama (repo yazma metotlarıyla) ----------
+
+/** Tenant satırı; `tenantId` verilmezse senaryonun tenant'ı (`label` slug son eki). */
+export async function seedTenant(
+  env: IdentityContractEnv,
+  tenantId: string = env.tenantId,
+  label = 'a',
+): Promise<Tenant> {
+  const tenant = tenantRecord(contractNamespace(env.tenantId), tenantId, label);
+  await env.inTenant((tx) => env.repo.tenants.insert(tx, tenant), tenantId);
+  return tenant;
+}
+
+/** Üyeliği OLMAYAN global kullanıcı. */
+export async function seedUser(env: IdentityContractEnv, label: string): Promise<User> {
+  const user = userRecord(contractNamespace(env.tenantId), label);
+  await env.inTenant((tx) => env.repo.users.insert(tx, user));
+  return user;
+}
+
+export async function seedMembership(
+  env: IdentityContractEnv,
+  user: User,
+  tenantId: string = env.tenantId,
+  overrides: Partial<Membership> = {},
+): Promise<Membership> {
+  const membership = membershipRecord(tenantId, user.id, overrides);
+  await env.inTenant((tx) => env.repo.members.insert(tx, membership), tenantId);
+  return membership;
+}
+
+/** Kullanıcı + senaryo tenant'ında aktif üyelik. */
+export async function seedMember(
+  env: IdentityContractEnv,
+  label: string,
+  tenantId: string = env.tenantId,
+): Promise<User> {
+  const user = await seedUser(env, label);
+  await seedMembership(env, user, tenantId);
+  return user;
+}
+
+export async function seedGroup(
+  env: IdentityContractEnv,
+  name: string,
+  tenantId: string = env.tenantId,
+): Promise<Group> {
+  const group = groupRecord(tenantId, name);
+  await env.inTenant((tx) => env.repo.groups.insert(tx, group), tenantId);
+  return group;
+}
+
+export async function seedSessions(
+  env: IdentityContractEnv,
+  rows: readonly SessionRecord[],
+  tenantId: string = env.tenantId,
+): Promise<void> {
+  await env.inTenant(async (tx) => {
+    for (const row of rows) await env.repo.sessions.insert(tx, row);
+  }, tenantId);
+}
+
+export async function seedApiTokens(
+  env: IdentityContractEnv,
+  rows: readonly ApiTokenRecord[],
+  tenantId: string = env.tenantId,
+): Promise<void> {
+  await env.inTenant(async (tx) => {
+    for (const row of rows) await env.repo.apiTokens.insert(tx, row);
+  }, tenantId);
+}
+
+/** Verilen oturum id'lerinden hâlâ okunabilenler (sıra korunur). */
+async function survivingSessionIds(
+  env: IdentityContractEnv,
+  ids: readonly string[],
+  tenantId: string = env.tenantId,
+): Promise<string[]> {
+  return env.inTenant(async (tx) => {
+    const alive: string[] = [];
+    for (const id of ids) {
+      if (await env.repo.sessions.findById(tx, id)) alive.push(id);
+    }
+    return alive;
+  }, tenantId);
+}
+
+// ---------- senaryolar ----------
+
+const INVALID_PURGE_LIMITS = [0, -1, 1.5] as const;
+
+export const identityRepositoryContract = defineRepositoryContract<IdentityContractEnv>(
+  'identity repository',
+  {
+    // ===== gidiş-dönüş: insert → find aynı şekil =====
+
+    'tenants: insert then findBySlug and findById return the same tenant': async (env) => {
+      // Arrange + Act
+      const tenant = await seedTenant(env);
+
+      // Assert
+      expect({
+        bySlug: await env.repo.tenants.findBySlug(env.global, tenant.slug),
+        byId: await env.repo.tenants.findById(env.global, tenant.id),
+      }).toEqual({ bySlug: tenant, byId: tenant });
+    },
+
+    'users: insert then findById returns the same user': async (env) => {
+      // Arrange
+      await seedTenant(env);
+
+      // Act
+      const user = await seedUser(env, 'alice');
+
+      // Assert
+      expect(await env.repo.users.findById(env.global, user.id)).toEqual(user);
+    },
+
+    'users: findByEmail matches a mixed-case query against the stored lower-case email': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const user = await seedUser(env, 'alice');
+
+      // Act
+      const found = await env.repo.users.findByEmail(env.global, user.email!.toUpperCase());
+
+      // Assert
+      expect(found).toEqual(user);
+    },
+
+    'users: insertLink then findLink returns the same identity link': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const user = await seedUser(env, 'alice');
+      const ns = contractNamespace(env.tenantId);
+      const link: IdentityLink = {
+        id: uuidv7(),
+        userId: user.id,
+        issuer: `https://idp.${ns}.test`,
+        subject: `sub-${ns}`,
+        email: user.email,
+        lastLoginAt: NOW,
+        createdAt: NOW,
+      };
+
+      // Act
+      await env.inTenant((tx) => env.repo.users.insertLink(tx, link));
+
+      // Assert
+      expect(await env.repo.users.findLink(env.global, link.issuer, link.subject)).toEqual(link);
+    },
+
+    'members: insert then find returns the membership joined with its user': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const user = await seedUser(env, 'alice');
+
+      // Act
+      const membership = await seedMembership(env, user, env.tenantId, { isTenantAdmin: true });
+
+      // Assert
+      expect(await env.inTenant((tx) => env.repo.members.find(tx, user.id))).toEqual({
+        ...membership,
+        user,
+      });
+    },
+
+    'groups: insert then findById returns the same group': async (env) => {
+      // Arrange
+      await seedTenant(env);
+
+      // Act
+      const group = await seedGroup(env, 'Backend');
+
+      // Assert
+      expect(await env.inTenant((tx) => env.repo.groups.findById(tx, group.id))).toEqual(group);
+    },
+
+    'sessions: insert then findForAuth returns the session with its auth lookup': async (env) => {
+      // Arrange
+      const tenant = await seedTenant(env);
+      const user = await seedMember(env, 'alice');
+      const session = sessionRecord(env.tenantId, user.id, {
+        method: 'oidc',
+        ip: '203.0.113.7',
+        lastSeenAt: NOW,
+      });
+
+      // Act
+      await seedSessions(env, [session]);
+
+      // Assert
+      expect(
+        await env.inTenant((tx) => env.repo.sessions.findForAuth(tx, session.secretHash)),
+      ).toEqual({
+        session,
+        lookup: {
+          membership: { status: 'active', isTenantAdmin: false },
+          user: { kind: 'user' },
+          tenant: { slug: tenant.slug, deletedAt: null },
+        },
+      });
+    },
+
+    'apiTokens: insert then findForAuth returns the token with its auth lookup': async (env) => {
+      // Arrange
+      const tenant = await seedTenant(env);
+      const user = await seedMember(env, 'alice');
+      const token = apiTokenRecord(env.tenantId, user.id, {
+        scopes: ['read', 'write'],
+        expiresAt: FUTURE,
+      });
+
+      // Act
+      await seedApiTokens(env, [token]);
+
+      // Assert
+      expect(
+        await env.inTenant((tx) => env.repo.apiTokens.findForAuth(tx, token.secretHash)),
+      ).toEqual({
+        token,
+        lookup: {
+          membership: { status: 'active', isTenantAdmin: false },
+          user: { kind: 'user' },
+          tenant: { slug: tenant.slug, deletedAt: null },
+        },
+      });
+    },
+
+    // ===== LSP: kısıt/hata eşlemesi (Drizzle translatePgErrors ↔ fake) =====
+
+    'groups.addMembers: a user who is not a tenant member is rejected with ValidationError (FK)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const outsider = await seedUser(env, 'outsider');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, group.id, [outsider.id], null, NOW),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      },
+
+    'groups.addMembers: when one of several users is not a member, none of them is added (atomic)':
+      async (env) => {
+        // Arrange — üye önce: kısmi yazım yapan bir implementasyon onu eklemiş olur
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const member = await seedMember(env, 'alice');
+        const outsider = await seedUser(env, 'outsider');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, group.id, [member.id, outsider.id], null, NOW),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toThrow();
+        expect(await env.inTenant((tx) => env.repo.groups.memberIds(tx, group.id))).toEqual([]);
+      },
+
+    'groups.addMembers: a user already in the group is rejected with ConflictError (PK)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+      const member = await seedMember(env, 'alice');
+      await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [member.id], null, NOW));
+
+      // Act
+      const attempt = env.inTenant((tx) =>
+        env.repo.groups.addMembers(tx, group.id, [member.id], null, LATER),
+      );
+
+      // Assert
+      await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+    },
+
+    'groups.addMembers: into a group that does not exist in the tenant is a no-op': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const member = await seedMember(env, 'alice');
+      const missingGroupId = uuidv7();
+
+      // Act
+      await env.inTenant((tx) =>
+        env.repo.groups.addMembers(tx, missingGroupId, [member.id], null, NOW),
+      );
+
+      // Assert
+      expect(await env.inTenant((tx) => env.repo.groups.groupIdsOf(tx, member.id))).toEqual([]);
+    },
+
+    "groups.update: renaming to another group's name in a different case is rejected with ConflictError and the name is kept":
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        await seedGroup(env, 'Backend');
+        const frontend = await seedGroup(env, 'Frontend');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.groups.update(tx, frontend.id, { name: 'BACKEND', updatedAt: LATER }),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+        expect(await env.inTenant((tx) => env.repo.groups.findById(tx, frontend.id))).toEqual(
+          frontend,
+        );
+      },
+
+    'groups.update: renaming a group to its own name in a different case is allowed': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+
+      // Act
+      const updated = await env.inTenant((tx) =>
+        env.repo.groups.update(tx, group.id, { name: 'BACKEND', updatedAt: LATER }),
+      );
+
+      // Assert
+      expect(updated).toEqual({ ...group, name: 'BACKEND', updatedAt: LATER });
+    },
+
+    'members.insert: a user that does not exist is rejected with ValidationError (FK)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const ghostUserId = uuidv7();
+
+      // Act
+      const attempt = env.inTenant((tx) =>
+        env.repo.members.insert(tx, membershipRecord(env.tenantId, ghostUserId)),
+      );
+
+      // Assert
+      await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+    },
+
+    'members.insert: the same membership twice is rejected with ConflictError (PK)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const user = await seedMember(env, 'alice');
+
+      // Act
+      const attempt = env.inTenant((tx) =>
+        env.repo.members.insert(tx, membershipRecord(env.tenantId, user.id)),
+      );
+
+      // Assert
+      await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+    },
+
+    'sessions.insert: a user without membership in the tenant is rejected with ValidationError (FK)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const outsider = await seedUser(env, 'outsider');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.sessions.insert(tx, sessionRecord(env.tenantId, outsider.id)),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      },
+
+    'sessions.insert: the same secretHash twice in one tenant is rejected with ConflictError (sessions_secret)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedMember(env, 'alice');
+        const first = sessionRecord(env.tenantId, user.id);
+        await seedSessions(env, [first]);
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.sessions.insert(
+            tx,
+            sessionRecord(env.tenantId, user.id, { secretHash: first.secretHash }),
+          ),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+      },
+
+    'sessions.insert: the same secretHash in another tenant is allowed and resolves per tenant':
+      async (env) => {
+        // Arrange — aynı kullanıcı iki tenant'ta üye
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const user = await seedMember(env, 'alice');
+        await seedMembership(env, user, tenantB);
+        const inA = sessionRecord(env.tenantId, user.id);
+        await seedSessions(env, [inA]);
+        const inB = sessionRecord(tenantB, user.id, { secretHash: inA.secretHash });
+
+        // Act
+        await seedSessions(env, [inB], tenantB);
+
+        // Assert
+        const found = await env.inTenant(
+          (tx) => env.repo.sessions.findForAuth(tx, inA.secretHash),
+          tenantB,
+        );
+        expect(found?.session).toEqual(inB);
+      },
+
+    'apiTokens.insert: a user without membership in the tenant is rejected with ValidationError (FK)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const outsider = await seedUser(env, 'outsider');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.apiTokens.insert(tx, apiTokenRecord(env.tenantId, outsider.id)),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      },
+
+    'apiTokens.insert: the same secretHash twice in one tenant is rejected with ConflictError (api_tokens_secret)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedMember(env, 'alice');
+        const first = apiTokenRecord(env.tenantId, user.id);
+        await seedApiTokens(env, [first]);
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.apiTokens.insert(
+            tx,
+            apiTokenRecord(env.tenantId, user.id, { secretHash: first.secretHash }),
+          ),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+      },
+
+    'apiTokens.insert: the same secretHash in another tenant is allowed and resolves per tenant':
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const user = await seedMember(env, 'alice');
+        await seedMembership(env, user, tenantB);
+        const inA = apiTokenRecord(env.tenantId, user.id);
+        await seedApiTokens(env, [inA]);
+        const inB = apiTokenRecord(tenantB, user.id, { secretHash: inA.secretHash });
+
+        // Act
+        await seedApiTokens(env, [inB], tenantB);
+
+        // Assert
+        const found = await env.inTenant(
+          (tx) => env.repo.apiTokens.findForAuth(tx, inA.secretHash),
+          tenantB,
+        );
+        expect(found?.token).toEqual(inB);
+      },
+
+    // ===== taşınan: sessions.purgeBatch (BL-49) + apiTokens.listForUser (BL-48) =====
+
+    'sessions.purgeBatch: deletes expired rows and rows revoked before the cutoff; recently revoked, soon-expiring and live rows survive':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedMember(env, 'alice');
+        const expired = sessionRecord(env.tenantId, user.id, { expiresAt: OLDER });
+        const revokedOld = sessionRecord(env.tenantId, user.id, { revokedAt: OLDER });
+        const revokedRecently = sessionRecord(env.tenantId, user.id, { revokedAt: NEWER });
+        const expiringSoon = sessionRecord(env.tenantId, user.id, { expiresAt: NEWER });
+        const live = sessionRecord(env.tenantId, user.id);
+        const all = [expired, revokedOld, revokedRecently, expiringSoon, live];
+        await seedSessions(env, all);
+
+        // Act
+        const result = await env.inTenant((tx) => env.repo.sessions.purgeBatch(tx, BEFORE, 100));
+
+        // Assert
+        expect({
+          ...result,
+          remaining: await survivingSessionIds(
+            env,
+            all.map((s) => s.id),
+          ),
+        }).toEqual({
+          deleted: 2,
+          done: true,
+          remaining: [revokedRecently.id, expiringSoon.id, live.id],
+        });
+      },
+
+    'sessions.purgeBatch: with limit 10 drains 25 eligible rows over rounds and only the last round reports done':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedMember(env, 'alice');
+        const rows = Array.from({ length: 25 }, () =>
+          sessionRecord(env.tenantId, user.id, { expiresAt: OLDER }),
+        );
+        await seedSessions(env, rows);
+
+        // Act — döngü çağıranda (job); tur başına ayrı tx
+        const rounds: Array<{ deleted: number; done: boolean }> = [];
+        for (let i = 0; i < 10; i += 1) {
+          const round = await env.inTenant((tx) => env.repo.sessions.purgeBatch(tx, BEFORE, 10));
+          rounds.push(round);
+          if (round.done) break;
+        }
+
+        // Assert
+        expect({
+          deleted: rounds.map((r) => r.deleted),
+          done: rounds.map((r) => r.done),
+          remaining: await survivingSessionIds(
+            env,
+            rows.map((s) => s.id),
+          ),
+        }).toEqual({ deleted: [10, 10, 5], done: [false, false, true], remaining: [] });
+      },
+
+    'sessions.purgeBatch: a row that is both expired and revoked is deleted and counted once':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedMember(env, 'alice');
+        const both = sessionRecord(env.tenantId, user.id, { expiresAt: OLDER, revokedAt: OLDER });
+        const expiredOnly = sessionRecord(env.tenantId, user.id, { expiresAt: OLDER });
+        await seedSessions(env, [both, expiredOnly]);
+
+        // Act
+        const result = await env.inTenant((tx) => env.repo.sessions.purgeBatch(tx, BEFORE, 10));
+
+        // Assert
+        expect({
+          ...result,
+          remaining: await survivingSessionIds(env, [both.id, expiredOnly.id]),
+        }).toEqual({ deleted: 2, done: true, remaining: [] });
+      },
+
+    "sessions.purgeBatch: never deletes or counts another tenant's sessions": async (env) => {
+      // Arrange
+      const tenantB = uuidv7();
+      await seedTenant(env);
+      await seedTenant(env, tenantB, 'b');
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob', tenantB);
+      await seedSessions(env, [sessionRecord(env.tenantId, alice.id, { expiresAt: OLDER })]);
+      const rowsOfB = [
+        sessionRecord(tenantB, bob.id, { expiresAt: OLDER }),
+        sessionRecord(tenantB, bob.id, { revokedAt: OLDER }),
+      ];
+      await seedSessions(env, rowsOfB, tenantB);
+
+      // Act
+      const result = await env.inTenant((tx) => env.repo.sessions.purgeBatch(tx, BEFORE, 10));
+
+      // Assert
+      expect({
+        deleted: result.deleted,
+        remainingInB: await survivingSessionIds(
+          env,
+          rowsOfB.map((s) => s.id),
+          tenantB,
+        ),
+      }).toEqual({ deleted: 1, remainingInB: rowsOfB.map((s) => s.id) });
+    },
+
+    ...Object.fromEntries(
+      INVALID_PURGE_LIMITS.map((limit) => [
+        `sessions.purgeBatch: limit ${limit} is rejected with ValidationError before deleting anything (0 → LIMIT 0 → never done)`,
+        async (env: IdentityContractEnv) => {
+          // Arrange
+          await seedTenant(env);
+          const user = await seedMember(env, 'alice');
+          const expired = sessionRecord(env.tenantId, user.id, { expiresAt: OLDER });
+          await seedSessions(env, [expired]);
+
+          // Act
+          const attempt = env.inTenant((tx) => env.repo.sessions.purgeBatch(tx, BEFORE, limit));
+
+          // Assert
+          await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+          expect(await survivingSessionIds(env, [expired.id])).toEqual([expired.id]);
+        },
+      ]),
+    ),
+
+    'apiTokens.listForUser: returns only active tokens, newest first': async (env) => {
+      // Arrange — a1 en eski … a5 en yeni; r2 ve r4 iptal edilmiş
+      await seedTenant(env);
+      const user = await seedMember(env, 'alice');
+      const at = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
+      await seedApiTokens(env, [
+        apiTokenRecord(env.tenantId, user.id, { name: 'a1', createdAt: at(50) }),
+        apiTokenRecord(env.tenantId, user.id, { name: 'r2', createdAt: at(40), revokedAt: NOW }),
+        apiTokenRecord(env.tenantId, user.id, { name: 'a3', createdAt: at(30) }),
+        apiTokenRecord(env.tenantId, user.id, { name: 'r4', createdAt: at(20), revokedAt: NOW }),
+        apiTokenRecord(env.tenantId, user.id, { name: 'a5', createdAt: at(10) }),
+      ]);
+
+      // Act
+      const listed = await env.inTenant((tx) => env.repo.apiTokens.listForUser(tx, user.id));
+
+      // Assert
+      expect(listed.map((token) => token.name)).toEqual(['a5', 'a3', 'a1']);
+    },
+  },
+);

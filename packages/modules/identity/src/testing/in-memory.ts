@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { ConflictError } from '@orbit/core';
+import { ConflictError, ValidationError } from '@orbit/core';
 import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
 import { tenantTxStub } from '@orbit/db/testing';
 
@@ -76,6 +76,26 @@ function compareTuples(a: readonly string[], b: readonly string[]): number {
     if (c !== 0) return c;
   }
   return a.length - b.length;
+}
+
+/**
+ * sessions / api_tokens yazım kısıtları (Drizzle ile aynı sözleşme, BL-47): FK (tenant_id, user_id) →
+ * tenant_members (23503 → ValidationError); `(tenant_id, secret_hash)` tekil (23505 → ConflictError).
+ */
+function assertCredentialInsert(
+  store: InMemoryIdentityStore,
+  tenantId: string,
+  row: { userId: string; secretHash: string },
+  existing: Iterable<{ tenantId: string; secretHash: string }>,
+): void {
+  if (!store.members.has(`${tenantId}:${row.userId}`)) {
+    throw new ValidationError('Üyelik bulunamadı');
+  }
+  for (const other of existing) {
+    if (other.tenantId === tenantId && other.secretHash === row.secretHash) {
+      throw new ConflictError('Kayıt zaten var');
+    }
+  }
 }
 
 export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): IdentityRepository {
@@ -182,6 +202,10 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
       async insert(tx, membership) {
         const key = `${tenantOf(tx)}:${membership.userId}`;
         if (store.members.has(key)) throw new ConflictError('Kullanıcı zaten üye');
+        // FK (tenant_id → tenants, user_id → users) — Drizzle 23503 → ValidationError (BL-47)
+        if (!store.tenants.has(membership.tenantId) || !store.users.has(membership.userId)) {
+          throw new ValidationError('Kullanıcı ya da tenant bulunamadı');
+        }
         store.members.set(key, clone(membership));
       },
       async update(tx, userId, patch) {
@@ -306,6 +330,14 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
         const current = store.groups.get(id);
         if (!current || current.tenantId !== tenantOf(tx)) return null;
         const next = { ...current, ...patch };
+        // groups_name (tenant_id, lower(name)) — Drizzle 23505 → ConflictError (BL-47)
+        const taken = [...store.groups.values()].some(
+          (g) =>
+            g.id !== id &&
+            g.tenantId === current.tenantId &&
+            g.name.toLowerCase() === next.name.toLowerCase(),
+        );
+        if (taken) throw new ConflictError('Bu adda bir grup zaten var');
         store.groups.set(id, next);
         return clone(next);
       },
@@ -333,10 +365,18 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
       },
       async addMembers(tx, groupId, userIds) {
         const tenantId = tenantOf(tx);
+        const group = store.groups.get(groupId);
+        if (userIds.length === 0 || !group || group.tenantId !== tenantId) return; // Drizzle: grup yoksa no-op
+        // Drizzle tek çok-satırlı INSERT: önce hepsi doğrulanır (atomik), sonra yazılır (BL-47)
         for (const userId of userIds) {
           if (!store.members.has(`${tenantId}:${userId}`)) {
-            throw new ConflictError('Kullanıcı tenant üyesi değil');
+            throw new ValidationError('Kullanıcı tenant üyesi değil'); // FK 23503 → 422
           }
+          if (store.groupMembers.has(`${tenantId}:${groupId}:${userId}`)) {
+            throw new ConflictError('Kullanıcı zaten grupta'); // PK 23505 → 409
+          }
+        }
+        for (const userId of userIds) {
           store.groupMembers.set(`${tenantId}:${groupId}:${userId}`, { tenantId, groupId, userId });
         }
       },
@@ -347,7 +387,7 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
     },
     sessions: {
       async insert(tx, session) {
-        tenantOf(tx);
+        assertCredentialInsert(store, tenantOf(tx), session, store.sessions.values());
         store.sessions.set(session.id, clone(session));
       },
       async findForAuth(tx, secretHash) {
@@ -430,7 +470,7 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
     },
     apiTokens: {
       async insert(tx, token) {
-        tenantOf(tx);
+        assertCredentialInsert(store, tenantOf(tx), token, store.apiTokens.values());
         store.apiTokens.set(token.id, clone(token));
       },
       async findForAuth(tx, secretHash) {

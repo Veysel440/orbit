@@ -12,7 +12,11 @@ import { createHarness, type Harness } from './harness.js';
  *
  * `identity.test.ts:#12` purge testine dokunulmaz: buradaki testler kendi tenant'larını üretir,
  * iş kendi tenant'ıyla sınırlı `repo.sessions.purge` üzerinden ölçülür.
-
+ *
+ * Repository düzeyindeki fake ↔ Drizzle ortak senaryolar sözleşme takımındadır (BL-47,
+ * test/contract/identity-repository.contract.ts). Burada kalanlar sözleşmenin ötesini iddia eder: #13/#15/#16/#20
+ * sonucu BYPASSRLS `truth` ile (fiziksel satır durumu, B tenant'ı dahil), #14 DELETE ifade sayısı + job, #17 job
+ * toplamı, #19 davet komutuyla kurulan üye.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -240,33 +244,8 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
       for (const row of rows) await h.repo.apiTokens.insert(tx, row);
     });
 
-  it('#18 listForUser returns only active tokens, newest first', async () => {
-    // Arrange: t1 en eski … t5 en yeni; t2 ve t4 iptal edilmiş
-    const t = await h.createTenant();
-    const at = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
-    const t1 = apiToken(t.tenantId, t.adminUserId, { name: 'a1', createdAt: at(50) });
-    const t2 = apiToken(t.tenantId, t.adminUserId, {
-      name: 'r2',
-      createdAt: at(40),
-      revokedAt: now,
-    });
-    const t3 = apiToken(t.tenantId, t.adminUserId, { name: 'a3', createdAt: at(30) });
-    const t4 = apiToken(t.tenantId, t.adminUserId, {
-      name: 'r4',
-      createdAt: at(20),
-      revokedAt: now,
-    });
-    const t5 = apiToken(t.tenantId, t.adminUserId, { name: 'a5', createdAt: at(10) });
-    await insertTokens(t.tenantId, [t1, t2, t3, t4, t5]);
-
-    // Act
-    const listed = await h.db.tenant(t.tenantId, (tx) =>
-      h.repo.apiTokens.listForUser(tx, t.adminUserId),
-    );
-
-    // Assert
-    expect(listed.map((token) => token.name)).toEqual(['a5', 'a3', 'a1']);
-  });
+  // #18 (listForUser yalnızca aktif, en yeni önce) → sözleşme takımına taşındı (BL-47):
+  // test/contract/identity-repository.contract.ts 'apiTokens.listForUser: returns only active tokens, newest first'
 
   it("#19 listForUser does not leak another member's tokens", async () => {
     // Arrange

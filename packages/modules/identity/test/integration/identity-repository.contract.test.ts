@@ -1,0 +1,298 @@
+import { uuidv7 } from '@orbit/core';
+import type { TenantTx } from '@orbit/db';
+import {
+  describePostgresOnly,
+  runRepositoryContract,
+  type ContractRunner,
+} from '@orbit/db/testing/contract';
+import type { Sql } from 'postgres';
+import { afterAll, beforeAll, expect } from 'vitest';
+
+import { createDrizzleIdentityRepository } from '../../src/infrastructure/drizzle-repository.js';
+import {
+  NOW,
+  apiTokenRecord,
+  contractNamespace,
+  identityRepositoryContract,
+  seedApiTokens,
+  seedGroup,
+  seedMember,
+  seedSessions,
+  seedTenant,
+  sessionRecord,
+  type IdentityContractEnv,
+} from '../contract/identity-repository.contract.js';
+import { createHarness, type Harness } from './harness.js';
+
+/**
+ * BL-47: sözleşme takımı Drizzle repository'ye karşı — `orbit_app` rolü, `db.tenant()` (RLS + GUC), senaryo başına
+ * yeni tenant. `postgres-only` blok fake'in taklit etmediği DB garantileri: CASCADE ve RLS çapraz tenant.
+ * `h.truth` (migrator, BYPASSRLS) yalnızca "satır gerçekten ne durumda" doğrulaması ve teardown içindir.
+ */
+
+let h: Harness;
+const repo = createDrizzleIdentityRepository();
+const LATER = new Date(NOW.getTime() + 60 * 60 * 1000);
+
+beforeAll(async () => {
+  h = await createHarness();
+});
+
+afterAll(() => h.close());
+
+async function setup(): Promise<IdentityContractEnv> {
+  const tenantId = uuidv7();
+  return {
+    impl: 'postgres',
+    repo,
+    tenantId,
+    global: h.db.db,
+    inTenant: <T>(fn: (tx: TenantTx) => Promise<T>, id?: string) => h.db.tenant(id ?? tenantId, fn),
+  };
+}
+
+/**
+ * Senaryonun isim alanını siler (global tablolar paylaşımlı): tenant_members → CASCADE sessions/api_tokens/
+ * group_members; groups; tenants; users (→ CASCADE user_identities). `orbit_app`'in global tablolarda DELETE hakkı
+ * yok, bu yüzden migrator.
+ */
+async function teardown(env: IdentityContractEnv): Promise<void> {
+  const ns = contractNamespace(env.tenantId);
+  await h.truth.begin(async (sql) => {
+    const tenants = await sql<
+      { id: string }[]
+    >`SELECT id FROM tenants WHERE slug LIKE ${`${ns}-%`}`;
+    const ids = tenants.map((t) => t.id);
+    if (ids.length > 0) {
+      await sql`DELETE FROM tenant_members WHERE tenant_id IN ${sql(ids)}`;
+      await sql`DELETE FROM groups WHERE tenant_id IN ${sql(ids)}`;
+      await sql`DELETE FROM tenants WHERE id IN ${sql(ids)}`;
+    }
+    await sql`DELETE FROM users WHERE email LIKE ${`%@${ns}.test`}`;
+  });
+}
+
+const runner: ContractRunner<IdentityContractEnv> = { impl: 'postgres', setup, teardown };
+
+runRepositoryContract(identityRepositoryContract, runner);
+
+/** Bir üyenin bağımlı satırları (BYPASSRLS gerçek durum). */
+async function dependentRows(truth: Sql, tenantId: string, userId: string) {
+  const [row] = await truth<{ sessions: number; apiTokens: number; groupMembers: number }[]>`
+    SELECT
+      (SELECT count(*)::int FROM sessions      WHERE tenant_id = ${tenantId} AND user_id = ${userId}) AS "sessions",
+      (SELECT count(*)::int FROM api_tokens    WHERE tenant_id = ${tenantId} AND user_id = ${userId}) AS "apiTokens",
+      (SELECT count(*)::int FROM group_members WHERE tenant_id = ${tenantId} AND user_id = ${userId}) AS "groupMembers"`;
+  return row;
+}
+
+describePostgresOnly('identity repository', runner, (itEnv) => {
+  // ---------- CASCADE ----------
+
+  itEnv(
+    "members.delete cascades to that member's sessions, api tokens and group memberships only",
+    async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob');
+      const group = await seedGroup(env, 'Backend');
+      await env.inTenant((tx) =>
+        repo.groups.addMembers(tx, group.id, [alice.id, bob.id], null, NOW),
+      );
+      await seedSessions(env, [
+        sessionRecord(env.tenantId, alice.id),
+        sessionRecord(env.tenantId, bob.id),
+      ]);
+      await seedApiTokens(env, [
+        apiTokenRecord(env.tenantId, alice.id),
+        apiTokenRecord(env.tenantId, bob.id),
+      ]);
+
+      // Act
+      const deleted = await env.inTenant((tx) => repo.members.delete(tx, alice.id));
+
+      // Assert
+      expect({
+        deleted,
+        alice: await dependentRows(h.truth, env.tenantId, alice.id),
+        bob: await dependentRows(h.truth, env.tenantId, bob.id),
+      }).toEqual({
+        deleted: true,
+        alice: { sessions: 0, apiTokens: 0, groupMembers: 0 },
+        bob: { sessions: 1, apiTokens: 1, groupMembers: 1 },
+      });
+    },
+  );
+
+  itEnv(
+    "groups.delete cascades to that group's group_members only and keeps the memberships",
+    async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob');
+      const backend = await seedGroup(env, 'Backend');
+      const frontend = await seedGroup(env, 'Frontend');
+      await env.inTenant(async (tx) => {
+        await repo.groups.addMembers(tx, backend.id, [alice.id, bob.id], null, NOW);
+        await repo.groups.addMembers(tx, frontend.id, [alice.id], null, NOW);
+      });
+
+      // Act
+      const deleted = await env.inTenant((tx) => repo.groups.delete(tx, backend.id));
+
+      // Assert
+      const rows = await h.truth<{ group_id: string; user_id: string }[]>`
+      SELECT group_id, user_id FROM group_members WHERE tenant_id = ${env.tenantId}`;
+      const [members] = await h.truth<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM tenant_members WHERE tenant_id = ${env.tenantId}`;
+      expect({ deleted, groupMembers: rows, tenantMembers: members?.count }).toEqual({
+        deleted: true,
+        groupMembers: [{ group_id: frontend.id, user_id: alice.id }],
+        tenantMembers: 2,
+      });
+    },
+  );
+
+  // ---------- RLS çapraz tenant (B tutamağı, A satırı) ----------
+
+  itEnv(
+    "tenant B's handle cannot update tenant A's member (null) and the row is unchanged",
+    async (env) => {
+      // Arrange
+      const tenantB = uuidv7();
+      await seedTenant(env);
+      await seedTenant(env, tenantB, 'b');
+      const alice = await seedMember(env, 'alice');
+
+      // Act
+      const updated = await env.inTenant(
+        (tx) =>
+          repo.members.update(tx, alice.id, {
+            status: 'suspended',
+            suspendedAt: LATER,
+            updatedAt: LATER,
+          }),
+        tenantB,
+      );
+
+      // Assert
+      const truth = await h.truth`
+      SELECT status, suspended_at, updated_at FROM tenant_members
+      WHERE tenant_id = ${env.tenantId} AND user_id = ${alice.id}`;
+      expect({ updated, truth: [...truth] }).toEqual({
+        updated: null,
+        truth: [{ status: 'active', suspended_at: null, updated_at: NOW }],
+      });
+    },
+  );
+
+  itEnv(
+    "tenant B's handle cannot rename tenant A's group (null) and the row is unchanged",
+    async (env) => {
+      // Arrange
+      const tenantB = uuidv7();
+      await seedTenant(env);
+      await seedTenant(env, tenantB, 'b');
+      const group = await seedGroup(env, 'Backend');
+
+      // Act
+      const updated = await env.inTenant(
+        (tx) => repo.groups.update(tx, group.id, { name: 'Hijacked', updatedAt: LATER }),
+        tenantB,
+      );
+
+      // Assert
+      const truth = await h.truth`
+      SELECT name, updated_at FROM groups WHERE id = ${group.id}`;
+      expect({ updated, truth: [...truth] }).toEqual({
+        updated: null,
+        truth: [{ name: 'Backend', updated_at: NOW }],
+      });
+    },
+  );
+
+  itEnv(
+    "tenant B's handle cannot delete tenant A's group (false); the group and its members remain",
+    async (env) => {
+      // Arrange
+      const tenantB = uuidv7();
+      await seedTenant(env);
+      await seedTenant(env, tenantB, 'b');
+      const alice = await seedMember(env, 'alice');
+      const group = await seedGroup(env, 'Backend');
+      await env.inTenant((tx) => repo.groups.addMembers(tx, group.id, [alice.id], null, NOW));
+
+      // Act
+      const deleted = await env.inTenant((tx) => repo.groups.delete(tx, group.id), tenantB);
+
+      // Assert
+      const [counts] = await h.truth<{ groups: number; groupMembers: number }[]>`
+      SELECT
+        (SELECT count(*)::int FROM groups        WHERE id = ${group.id})       AS "groups",
+        (SELECT count(*)::int FROM group_members WHERE group_id = ${group.id}) AS "groupMembers"`;
+      expect({ deleted, counts }).toEqual({
+        deleted: false,
+        counts: { groups: 1, groupMembers: 1 },
+      });
+    },
+  );
+
+  itEnv("tenant B's handle cannot read tenant A's session by id or by secret hash", async (env) => {
+    // Arrange
+    const tenantB = uuidv7();
+    await seedTenant(env);
+    await seedTenant(env, tenantB, 'b');
+    const alice = await seedMember(env, 'alice');
+    const session = sessionRecord(env.tenantId, alice.id);
+    await seedSessions(env, [session]);
+
+    // Act
+    const seen = await env.inTenant(
+      async (tx) => ({
+        byId: await repo.sessions.findById(tx, session.id),
+        byHash: await repo.sessions.findForAuth(tx, session.secretHash),
+      }),
+      tenantB,
+    );
+
+    // Assert — satır gerçekten var (null yokluktan değil izolasyondan)
+    const [exists] = await h.truth<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM sessions WHERE id = ${session.id}`;
+    expect({ seen, rowsInDb: exists?.count }).toEqual({
+      seen: { byId: null, byHash: null },
+      rowsInDb: 1,
+    });
+  });
+
+  itEnv(
+    "tenant B's handle cannot read tenant A's api token by id or by secret hash",
+    async (env) => {
+      // Arrange
+      const tenantB = uuidv7();
+      await seedTenant(env);
+      await seedTenant(env, tenantB, 'b');
+      const alice = await seedMember(env, 'alice');
+      const token = apiTokenRecord(env.tenantId, alice.id);
+      await seedApiTokens(env, [token]);
+
+      // Act
+      const seen = await env.inTenant(
+        async (tx) => ({
+          byId: await repo.apiTokens.findById(tx, token.id),
+          byHash: await repo.apiTokens.findForAuth(tx, token.secretHash),
+        }),
+        tenantB,
+      );
+
+      // Assert
+      const [exists] = await h.truth<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM api_tokens WHERE id = ${token.id}`;
+      expect({ seen, rowsInDb: exists?.count }).toEqual({
+        seen: { byId: null, byHash: null },
+        rowsInDb: 1,
+      });
+    },
+  );
+});

@@ -12,6 +12,10 @@
     "./testing": {
       "types": "./src/testing/index.ts",
       "default": "./src/testing/index.ts"
+    },
+    "./testing/contract": {
+      "types": "./src/testing/contract.ts",
+      "default": "./src/testing/contract.ts"
     }
   },
   "scripts": {

@@ -22,6 +22,8 @@ pnpm db:seed                                       # dev tenant `acme` + kullan�
 pnpm dev                                           # api :4000, web :3000, worker
 ```
 
+`pnpm dev` turbo'nun strict env modunda koşar: shell'den verilen değişken (ör. `AUTH_DEV_LOGIN=false pnpm dev`) göreve geçmez, `.env` geçerli olur — env ile oynanacaksa `AUTH_DEV_LOGIN=false pnpm --filter @orbit/api dev`.
+
 Yerel giriş (IdP'siz): `.env` `AUTH_DEV_LOGIN=true` iken
 `curl -c c.txt -X POST localhost:4000/auth/dev/login -H 'content-type: application/json' -d '{"tenant":"acme","email":"alice@acme.test"}'`
 → `curl -b c.txt localhost:4000/me`. Gerçek OIDC için `OIDC_ISSUER/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET` ve

@@ -67,9 +67,29 @@ bağlı. Tek geliştirici + Claude Code ile 18 haftada MVP hedefleniyor. Aynı a
 
 ## Uygulama notları
 
-- Composition root: `apps/api/src/server.ts` ve `apps/worker/src/main.ts` modüllerin
-  `register(app, deps)` / `registerConsumers(bus, deps)` fonksiyonlarını çağırır.
-- Bağımlılık enjeksiyonu: DI container yok; her modülün `create<Module>(deps)` fabrikası
-  var, `deps` tipli bir obje (db, clock, outbox, authz…). Testte fake ile değiştirilir.
+- Composition root: `apps/api/src/{server,app}.ts` + `apps/api/src/<modül>.ts` (`wireIdentity`, `wireAuthz`) ve
+  `apps/worker/src/main.ts`; modüllerin public fabrikalarını (`createX(options)`, `registerXRoutes`,
+  `createXConsumers`) çağırır — modül iç torbasına uzanmaz (bkz. "Modül fabrikası kalıbı").
+- Bağımlılık enjeksiyonu: DI container yok; her modülün `create<Module>(options)` fabrikası
+  var. İçeride `deps` tipli bir obje (clock, repo, outbox, port'lar…) kurulur ve use-case'lere
+  bağlanır. **2026-09-24 (A2 turu, BL-45 / K-26) itibarıyla bu notun bağlayıcı hâli aşağıdaki
+  "Modül fabrikası kalıbı" alt bölümüdür.** Önceki "testte fake ile değiştirilir" ifadesi, fabrikanın `repo`/`outbox` seçeneği
+  alması demek DEĞİLDİR.
 - Modüller arası tip paylaşımı `packages/contracts` (zod şemaları) üzerinden; domain
   tipleri dışarı sızmaz.
+
+### Modül fabrikası kalıbı (2026-09-24, A2)
+
+- `src/module.ts` (iç): `CreateXOptions`, `XAdapters { repo, outbox }`, `buildXDeps(options, adapters)`,
+  `buildXModule(deps)` → yalnızca use-case/API yüzeyi; dönüşte `deps`, `repo`, `outbox` yoktur.
+- `src/index.ts` (public): `createX(options)` üretim adaptörlerini (Drizzle repository +
+  `createOutboxPublisher({ clock })`) YALNIZCA burada bağlar. `*Deps`, `*Repository`, `OutboxPort` export
+  edilmez; `Create*Options` `repo?` / `outbox?` taşımaz.
+- `src/testing/factory.ts` → `@orbit/x/testing`: `createTestX(options & { repo?, outbox? })` fake enjeksiyonunun
+  tek yolu; `{ x, repo, outbox, … }` açık alanlarla döner. Çalışma anı ayarı yok, ayar = kurulum seçeneği.
+- Outbox: port `OutboxPort<TTx>` tek tanım `@orbit/core`; yayıncı `createOutboxPublisher` ve in-memory fake
+  `createInMemoryOutbox({ clock })` `@orbit/db` / `@orbit/db/testing` — ikisi aynı sözleşme testine tabi.
+- HTTP adaptörü modülün iç torbasına uzanmaz; ihtiyaç duyduğu ayarı composition root açıkça verir.
+- Bağlayıcı kaynak: `packages/db/test/unit/module-surface.test.ts` (kaynak tarama) ve
+  `packages/modules/*/test/unit/public-surface.test.ts` (tip kilidi). Ayrıntı ve örnek:
+  [docs/modules/README.md — Yeni modül kalıbı](../modules/README.md#yeni-modül-kalıbı).

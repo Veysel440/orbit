@@ -1,4 +1,4 @@
-import type { Clock } from '@orbit/core';
+import type { Clock, Logger } from '@orbit/core';
 import type { Job } from 'bullmq';
 
 /**
@@ -12,15 +12,13 @@ export const QUEUES = {
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
-export interface JobLogger {
-  info(obj: object, msg?: string): void;
-  warn(obj: object, msg?: string): void;
-  error(obj: object, msg?: string): void;
-}
-
 /** Handler'lara enjekte edilen bağımlılıklar (DI container yok; test'te fake verilir). */
 export interface JobContext {
-  log: JobLogger;
+  /**
+   * Üretimde pino örneği — modüllere OLDUĞU GİBİ verilir; `{ ...log }` ile kopyalanmaz (pino metodları prototipteki
+   * `writeSym`'e `this` ile uzanır → kopyada `TypeError`, BL-186).
+   */
+  log: Logger;
   clock: Clock;
 }
 

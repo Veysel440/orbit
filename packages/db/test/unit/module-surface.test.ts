@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 /**
  * Modül sınırı — public yüzey (kaynak tarama). A2 turu; kalıbın belgesi: docs/modules/README.md "Yeni modül kalıbı".
  * Kurallar: outbox-port-decl · outbox-adapter · publish-to-outbox-import · outbox-fake-copy (BL-02) · deps-member-access ·
- * public-export · factory-options · production-wiring · testing-import (BL-45 + A2 review).
+ * public-export · factory-options · production-wiring · testing-import (BL-45 + A2 review) · logger-spread (BL-186).
  *
  * BL-02 — tek OutboxPort: port tanımı `@orbit/core` (`events.ts`, `export interface OutboxPort<TTx>`), yayıncı
  * `@orbit/db` (`outbox.ts`, `createOutboxPublisher(`; `index.ts` export'u). Modül kaynağı (`src/**`, `testing/`
@@ -171,6 +171,17 @@ export function isProdSrc(rel: string): boolean {
 
 export function findTestingImportOffenders(sources: readonly ScannedFile[]): string[] {
   const rules: LineRule[] = [{ rule: 'testing-import', re: TESTING_IMPORT_RE }];
+  return sources.filter(({ rel }) => isProdSrc(rel)).flatMap((f) => lineRuleOffenders(f, rules));
+}
+
+/**
+ * Logger nesnesini spread etmek (BL-186): pino metodları prototipteki `writeSym`'e `this` ile uzanır → `{ ...log }`
+ * kopyasında `info()` `TypeError` fırlatır (worker gece purge işi her silmede düşüyordu). Kapsam: üretim `src/**`.
+ */
+export const LOGGER_SPREAD_RE = /\.\.\.\s*(?:\w+\??\.)*(?:log|logger)\b(?!\s*[.([])/;
+
+export function findLoggerSpreadOffenders(sources: readonly ScannedFile[]): string[] {
+  const rules: LineRule[] = [{ rule: 'logger-spread', re: LOGGER_SPREAD_RE }];
   return sources.filter(({ rel }) => isProdSrc(rel)).flatMap((f) => lineRuleOffenders(f, rules));
 }
 
@@ -708,6 +719,46 @@ describe('BL-45 module public surface: no deps bag, repository or outbox leaks (
 
       // Assert
       expect(appSources.length).toBeGreaterThan(10);
+      expect(offenders).toEqual([]);
+    });
+  });
+
+  describe('logger-spread', () => {
+    it('flags { ...ctx.log } / { ...logger } copies in prod src; property access and tests pass', () => {
+      // Arrange
+      const text = [
+        'const a = { ...ctx.log, debug: () => undefined };',
+        'const b = { ...logger };',
+        'const c = { ...options.log };',
+        'const d = { ...ctx.log.bindings() };',
+        'const e = { ...catalog };',
+        'const f = { ...dialog };',
+      ].join('\n');
+      const sources: ScannedFile[] = [
+        { rel: 'apps/worker/src/identity-jobs.ts', text },
+        { rel: 'apps/worker/test/unit/x.test.ts', text },
+      ];
+
+      // Act
+      const offenders = findLoggerSpreadOffenders(sources);
+
+      // Assert
+      expect(offenders).toEqual(['apps/worker/src/identity-jobs.ts: logger-spread (L1, L2, L3)']);
+    });
+
+    it('real repo: no prod src copies a logger by spreading it', () => {
+      // Arrange
+      const appSources = readSources(
+        repoRoot,
+        readdirSync(join(repoRoot, 'apps'), { withFileTypes: true })
+          .filter((e) => e.isDirectory())
+          .map((e) => `apps/${e.name}/src`),
+      );
+
+      // Act
+      const offenders = findLoggerSpreadOffenders([...packageSources, ...appSources]);
+
+      // Assert
       expect(offenders).toEqual([]);
     });
   });

@@ -17,7 +17,7 @@ function fakeJob<T>(name: string, data: T, id = 'job-1'): Job<T> {
 
 function fakeCtx(): JobContext {
   return {
-    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     clock: new FixedClock('2026-09-13T10:00:00.000Z'),
   };
 }

@@ -16,9 +16,6 @@ export const PURGE_SESSIONS_CRON = '0 3 * * *';
  */
 export function createIdentityJobHandlers(deps: { db: DbConnection }): HandlerRegistry {
   const purge: JobHandler<unknown, { tenants: number; deleted: number }> = async (_job, ctx) =>
-    createIdentityJobs({
-      clock: ctx.clock,
-      log: { ...ctx.log, debug: () => undefined },
-    }).purgeExpiredSessions(deps.db);
+    createIdentityJobs({ clock: ctx.clock, log: ctx.log }).purgeExpiredSessions(deps.db);
   return { [IDENTITY_JOBS.purgeSessions]: purge as JobHandler };
 }

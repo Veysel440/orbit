@@ -1,6 +1,5 @@
-import { ForbiddenError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
+import { ForbiddenError, NotFoundError, uuidv7 } from '@orbit/core';
 import {
-  API_TOKEN_MAX_TTL_MS,
   CreateApiTokenInput,
   IDENTITY_EVENTS,
   parseOrThrow,
@@ -13,7 +12,11 @@ import {
   hashSecret,
   tokenDisplayPrefix,
 } from '../domain/credentials.js';
-import { API_TOKEN_LIMIT_PER_USER } from '../domain/group.js';
+import {
+  assertTokenCapacity,
+  assertTokenExpiry,
+  assertTokenHolderActive,
+} from '../domain/api-token.js';
 import { assertCanWrite, assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toApiTokenDto } from './dto.js';
 import { eventFrom } from './events.js';
@@ -52,33 +55,10 @@ export async function createApiToken(
     }
     assertTenantAdmin(ctx);
   }
-  if (target.status !== 'active') {
-    throw new ValidationError('Yalnızca aktif üyeler için token üretilebilir', [
-      { path: 'userId', message: `üyelik durumu: ${target.status}` },
-    ]);
-  }
-
-  let expiresAt: Date | null = null;
-  if (input.expiresAt !== undefined) {
-    expiresAt = new Date(input.expiresAt);
-    if (expiresAt.getTime() <= now.getTime()) {
-      throw new ValidationError('Geçersiz son kullanma tarihi', [
-        { path: 'expiresAt', message: 'gelecekte olmalı' },
-      ]);
-    }
-    if (expiresAt.getTime() - now.getTime() > API_TOKEN_MAX_TTL_MS) {
-      throw new ValidationError('Geçersiz son kullanma tarihi', [
-        { path: 'expiresAt', message: 'en çok 2 yıl' },
-      ]);
-    }
-  }
-
-  const active = await deps.repo.apiTokens.countActiveForUser(ctx.tx, forUserId, now);
-  if (active >= API_TOKEN_LIMIT_PER_USER) {
-    throw new ValidationError('Token sınırı aşıldı', [
-      { path: 'name', message: `kullanıcı başına en çok ${API_TOKEN_LIMIT_PER_USER} aktif token` },
-    ]);
-  }
+  assertTokenHolderActive(target.status);
+  const expiresAt = input.expiresAt !== undefined ? new Date(input.expiresAt) : null;
+  assertTokenExpiry(expiresAt, now);
+  assertTokenCapacity(await deps.repo.apiTokens.countActiveForUser(ctx.tx, forUserId, now));
 
   const secret = generateSecret();
   const token = encodeApiToken({ tenantId: ctx.tenantId, secret });

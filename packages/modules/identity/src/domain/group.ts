@@ -7,8 +7,6 @@ export const GROUP_LIMITS = {
   membersPerGroup: 10_000,
 } as const;
 
-export const API_TOKEN_LIMIT_PER_USER = 50;
-
 export interface Group {
   id: string;
   tenantId: string;

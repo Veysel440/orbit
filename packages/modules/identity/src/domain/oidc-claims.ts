@@ -1,4 +1,4 @@
-import { normalizeEmail } from './user.js';
+import { normalizeEmail, type User } from './user.js';
 
 /** OIDC/IdP'den (ya da dev-login'den) gelen normalize kimlik iddiaları. */
 export interface LoginClaims {
@@ -48,4 +48,39 @@ export function decideLink(params: {
   }
   if (params.userIdByEmail) return { kind: 'link_by_email', userId: params.userIdByEmail, email };
   return { kind: 'create', email };
+}
+
+export interface ClaimsProfileSync {
+  patch: { name?: string; avatarUrl?: string | null };
+  /** Uygulanabilecek yeni e-posta; çakışma (başka kullanıcının adresi) kontrolü çağıranda — K15. */
+  emailCandidate: string | null;
+}
+
+/**
+ * IdP claim'leri → profil senkronu (plan K15): ad değiştiyse (ilk e-posta bağlantısında davet placeholder'ının
+ * üzerine her zaman) ve avatar; e-posta yalnızca doğrulanmış, insan hesabı ve mevcut adresten farklıysa ADAY olur.
+ * Claim'ler `normalizeLoginClaims`'ten geçmiş olmalı (kırpma/şema burada yok).
+ */
+export function profileSyncFromClaims(params: {
+  user: Pick<User, 'kind' | 'name' | 'avatarUrl' | 'email'>;
+  claims: Pick<LoginClaims, 'name' | 'avatarUrl' | 'emailVerified'>;
+  normalizedEmail: string | null;
+  trustEmail: boolean;
+  overwriteName: boolean;
+}): ClaimsProfileSync {
+  const { user, claims, normalizedEmail } = params;
+  const patch: ClaimsProfileSync['patch'] = {};
+  if (claims.name && (params.overwriteName || user.name !== claims.name)) patch.name = claims.name;
+  if (claims.avatarUrl && claims.avatarUrl !== user.avatarUrl) patch.avatarUrl = claims.avatarUrl;
+  const emailCandidate =
+    normalizedEmail &&
+    user.kind === 'user' &&
+    normalizedEmail !== user.email &&
+    isEmailVerified(
+      { email: normalizedEmail, emailVerified: claims.emailVerified },
+      params.trustEmail,
+    )
+      ? normalizedEmail
+      : null;
+  return { patch, emailCandidate };
 }

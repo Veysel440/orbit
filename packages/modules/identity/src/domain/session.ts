@@ -58,6 +58,22 @@ export function isSessionAlive(session: SessionLike, now: Date, policy: SessionP
   return true;
 }
 
+/**
+ * Yeni oturuma yer açmak için kapatılacak canlı oturumlar (yumuşak sınır, plan §6.3): canlılar `lastSeenAt` artan
+ * sırada, yeni oturumla birlikte `maxPerUser`'ı aşmayacak kadar en eskisi. Ölü (iptal/süresi geçmiş/boşta) sayılmaz.
+ */
+export function sessionsToEvict<T extends SessionLike>(
+  sessions: readonly T[],
+  now: Date,
+  policy: SessionPolicy,
+): T[] {
+  const alive = sessions
+    .filter((s) => isSessionAlive(s, now, policy))
+    .sort((a, b) => a.lastSeenAt.getTime() - b.lastSeenAt.getTime());
+  const overflow = alive.length - policy.maxPerUser + 1;
+  return alive.slice(0, Math.max(0, overflow));
+}
+
 export function shouldTouch(lastSeenAt: Date, now: Date, intervalMs: number): boolean {
   return now.getTime() - lastSeenAt.getTime() >= intervalMs;
 }

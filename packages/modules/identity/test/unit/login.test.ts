@@ -3,7 +3,7 @@ import { IDENTITY_EVENTS } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { OidcExchangeError } from '../../src/application/ports.js';
-import { parseSessionCookie } from '../../src/domain/credentials.js';
+import { generateSecret, hashSecret, parseSessionCookie } from '../../src/domain/credentials.js';
 import type { LoginClaims } from '../../src/domain/oidc-claims.js';
 import { createRecordingLogger, createWorld } from './helpers.js';
 
@@ -480,3 +480,303 @@ describe('finalizeLogin claim normalization (BL-44)', () => {
 
 // BL-46 karakterizasyonu: finalizeLogin'deki inline kurallar (K15 e-posta değişimi, touchLink, üyelik kapısı,
 // oturum taşması) domain'e taşınmadan ÖNCEKİ davranış. Refactor sonrası bu blok değişmeden yeşil kalmalı.
+describe('finalizeLogin behaviour lock (BL-46)', () => {
+  const HOUR = 60 * 60 * 1000;
+
+  /** Kullanıcının oturumunu doğrudan store'a yazar; `agoMs` = `lastSeenAt` şimdiden ne kadar önce. */
+  function seedSession(
+    world: ReturnType<typeof createWorld>,
+    userId: string,
+    agoMs: number,
+    overrides: Partial<{ expiresAt: Date; revokedAt: Date; revokeReason: string }> = {},
+  ): string {
+    const now = world.clock.now();
+    const id = uuidv7();
+    world.store.sessions.set(id, {
+      id,
+      tenantId: world.tenantId,
+      userId,
+      secretHash: hashSecret(generateSecret()),
+      method: 'oidc',
+      ip: null,
+      userAgent: null,
+      createdAt: new Date(now.getTime() - agoMs),
+      lastSeenAt: new Date(now.getTime() - agoMs),
+      expiresAt: overrides.expiresAt ?? new Date(now.getTime() + world.sessionPolicy.ttlMs),
+      revokedAt: overrides.revokedAt ?? null,
+      revokeReason: overrides.revokeReason ?? null,
+    });
+    return id;
+  }
+
+  const revokedWith = (world: ReturnType<typeof createWorld>, reason: string) =>
+    [...world.store.sessions.values()].filter((s) => s.revokeReason === reason).map((s) => s.id);
+
+  const liveCount = (world: ReturnType<typeof createWorld>) =>
+    [...world.store.sessions.values()].filter((s) => s.revokedAt === null).length;
+
+  describe('K15 email change on a linked login', () => {
+    it('a linked user whose IdP now asserts a verified, unused email gets users.email updated and one user.updated listing the email change', async () => {
+      // Arrange — ilk login bağlantıyı kurar (ad claim'le aynı → user.updated yok); outbox temizlenir
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test', name: 'From IdP' });
+      expect((await loginVia(world, claimsFor('bob@acme.test'))).ok).toBe(true);
+      world.outbox.clear();
+      // Act — aynı subject, yeni (büyük harfli) doğrulanmış e-posta
+      const second = await loginVia(world, {
+        ...claimsFor('bob@acme.test'),
+        email: 'Robert@Acme.test',
+      });
+      // Assert
+      expect(second.ok && second.value.userId).toBe(bob);
+      expect(world.store.users.get(bob)).toMatchObject({
+        email: 'robert@acme.test',
+        updatedAt: world.clock.now(),
+      });
+      const updated = world.outbox.ofType(IDENTITY_EVENTS.userUpdated);
+      expect(updated).toHaveLength(1);
+      expect(updated[0]).toMatchObject({ aggregateType: 'user', aggregateId: bob, actorId: bob });
+      expect(updated[0]?.payload).toEqual({
+        userId: bob,
+        changes: [{ field: 'email', from: 'bob@acme.test', to: 'robert@acme.test' }],
+      });
+    });
+
+    it('a new email already owned by another user keeps the old address, publishes no user.updated and warns once with both user ids', async () => {
+      // Arrange — eski e-postanın korunması "second login via the same subject…" testinde; burada warn + event yokluğu
+      const recorder = createRecordingLogger();
+      const world = createWorld({ log: recorder.log });
+      const bob = world.addUser({ email: 'bob@acme.test', name: 'From IdP' });
+      const carol = world.addUser({ email: 'carol@acme.test' });
+      expect((await loginVia(world, claimsFor('bob@acme.test'))).ok).toBe(true);
+      world.outbox.clear();
+      // Act
+      const second = await loginVia(world, {
+        ...claimsFor('bob@acme.test'),
+        email: 'carol@acme.test',
+      });
+      // Assert
+      expect(second.ok && second.value.userId).toBe(bob);
+      expect(world.outbox.ofType(IDENTITY_EVENTS.userUpdated)).toEqual([]);
+      const warns = recorder.at('warn');
+      expect(warns).toHaveLength(1);
+      expect(warns[0]?.obj).toEqual({ userId: bob, conflictUserId: carol });
+    });
+
+    it('a linked login carrying an unverified new email keeps users.email and publishes no user.updated', async () => {
+      // Arrange
+      const world = createWorld({ trustEmail: true }); // trustEmail yalnızca claim eksikse; false claim'i aşmaz
+      const bob = world.addUser({ email: 'bob@acme.test', name: 'From IdP' });
+      expect((await loginVia(world, claimsFor('bob@acme.test'))).ok).toBe(true);
+      world.outbox.clear();
+      // Act
+      const second = await loginVia(world, {
+        ...claimsFor('bob@acme.test', { emailVerified: false }),
+        email: 'robert@acme.test',
+      });
+      // Assert
+      expect(second.ok && second.value.userId).toBe(bob);
+      expect(world.store.users.get(bob)?.email).toBe('bob@acme.test');
+      expect(world.outbox.ofType(IDENTITY_EVENTS.userUpdated)).toEqual([]);
+    });
+  });
+
+  describe('identity link touch on a linked login', () => {
+    it('stamps the link with the login time and the normalized IdP email, keeping id/user/issuer/subject/createdAt', async () => {
+      // Arrange
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test', name: 'From IdP' });
+      const firstAt = world.clock.now();
+      expect((await loginVia(world, claimsFor('bob@acme.test'))).ok).toBe(true);
+      const [link] = [...world.store.links.values()];
+      world.clock.advance(HOUR);
+      // Act
+      const second = await loginVia(world, {
+        ...claimsFor('bob@acme.test'),
+        email: ' BOB@Acme.test ',
+      });
+      // Assert
+      expect(second.ok).toBe(true);
+      expect([...world.store.links.values()]).toEqual([
+        {
+          id: link!.id,
+          userId: bob,
+          issuer: 'https://idp.test',
+          subject: 'sub-bob@acme.test',
+          email: 'bob@acme.test',
+          lastLoginAt: new Date(firstAt.getTime() + HOUR),
+          createdAt: firstAt,
+        },
+      ]);
+    });
+
+    it('records the IdP email on the link even when the user email is not changed (unverified claim)', async () => {
+      // Arrange
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test', name: 'From IdP' });
+      expect((await loginVia(world, claimsFor('bob@acme.test'))).ok).toBe(true);
+      // Act
+      await loginVia(world, {
+        ...claimsFor('bob@acme.test', { emailVerified: false }),
+        email: 'robert@acme.test',
+      });
+      // Assert — bağlantı IdP'nin son söylediğini, kullanıcı satırı doğrulanmış adresi tutar
+      expect([...world.store.links.values()].map((l) => l.email)).toEqual(['robert@acme.test']);
+      expect(world.store.users.get(bob)?.email).toBe('bob@acme.test');
+    });
+  });
+
+  describe('membership gate', () => {
+    it('the first login of an invited member writes joinedAt/updatedAt = now and a tenant_member.updated carrying the full previous state, attributed to the member', async () => {
+      // Arrange — davetli admin: isTenantAdmin payload'da ve previous'ta taşınır
+      const world = createWorld();
+      const erin = world.addUser({
+        email: 'erin@acme.test',
+        name: 'From IdP',
+        status: 'invited',
+        isTenantAdmin: true,
+      });
+      // Act
+      const result = await loginVia(world, claimsFor('erin@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(world.store.members.get(`${world.tenantId}:${erin}`)).toMatchObject({
+        status: 'active',
+        joinedAt: world.clock.now(),
+        updatedAt: world.clock.now(),
+      });
+      const events = world.outbox.ofType(IDENTITY_EVENTS.memberUpdated);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        aggregateType: 'tenant_member',
+        aggregateId: erin,
+        actorId: erin,
+      });
+      expect(events[0]?.payload).toEqual({
+        userId: erin,
+        status: 'active',
+        isTenantAdmin: true,
+        previous: { status: 'invited', isTenantAdmin: true },
+      });
+    });
+
+    it('an active member login leaves the membership row untouched and publishes no tenant_member.updated', async () => {
+      // Arrange
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      const before = structuredClone(world.store.members.get(`${world.tenantId}:${bob}`));
+      world.clock.advance(HOUR);
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(world.store.members.get(`${world.tenantId}:${bob}`)).toEqual(before);
+      expect(world.outbox.ofType(IDENTITY_EVENTS.memberUpdated)).toEqual([]);
+    });
+
+    it('a suspended member is rejected with an auth.login_failed carrying reason, the user email and issuer; membership stays suspended', async () => {
+      // Arrange
+      const world = createWorld();
+      const frank = world.addUser({ email: 'frank@acme.test', status: 'suspended' });
+      // Act
+      const result = await loginVia(world, claimsFor('frank@acme.test'));
+      // Assert
+      expect(result).toMatchObject({ ok: false, error: { reason: 'MEMBERSHIP_SUSPENDED' } });
+      expect(world.outbox.ofType(IDENTITY_EVENTS.loginFailed).map((e) => e.payload)).toEqual([
+        { reason: 'MEMBERSHIP_SUSPENDED', email: 'frank@acme.test', issuer: 'https://idp.test' },
+      ]);
+      expect(world.store.members.get(`${world.tenantId}:${frank}`)?.status).toBe('suspended');
+      expect(world.outbox.ofType(IDENTITY_EVENTS.memberUpdated)).toEqual([]);
+    });
+  });
+
+  describe('live session cap (maxPerUser 3)', () => {
+    it('at the cap (3 live sessions) the new login revokes only the least recently seen one with max_sessions and publishes session.revoked for it', async () => {
+      // Arrange — ekleme sırası lastSeenAt sırasından farklı: sıralama lastSeenAt'e göre olmalı
+      const world = createWorld({ sessionPolicy: { maxPerUser: 3 } });
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      seedSession(world, bob, 2 * HOUR);
+      const oldest = seedSession(world, bob, 3 * HOUR);
+      seedSession(world, bob, 1 * HOUR);
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(revokedWith(world, 'max_sessions')).toEqual([oldest]);
+      expect(world.store.sessions.get(oldest)?.revokedAt).toEqual(world.clock.now());
+      expect(liveCount(world)).toBe(3);
+      const revokedEvents = world.outbox.ofType(IDENTITY_EVENTS.sessionRevoked);
+      expect(revokedEvents.map((e) => ({ actorId: e.actorId, payload: e.payload }))).toEqual([
+        { actorId: null, payload: { sessionId: oldest, userId: bob, reason: 'max_sessions' } },
+      ]);
+    });
+
+    it('over the cap (5 live sessions) the new login revokes the 3 least recently seen, oldest first', async () => {
+      // Arrange
+      const world = createWorld({ sessionPolicy: { maxPerUser: 3 } });
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      const byAge = new Map<number, string>();
+      for (const hours of [1, 5, 3, 2, 4]) byAge.set(hours, seedSession(world, bob, hours * HOUR));
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(
+        world.outbox
+          .ofType(IDENTITY_EVENTS.sessionRevoked)
+          .map((e) => (e.payload as { sessionId: string }).sessionId),
+      ).toEqual([byAge.get(5), byAge.get(4), byAge.get(3)]);
+      expect(liveCount(world)).toBe(3);
+    });
+
+    it('below the cap (2 live sessions) the new login revokes nothing', async () => {
+      // Arrange
+      const world = createWorld({ sessionPolicy: { maxPerUser: 3 } });
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      seedSession(world, bob, 2 * HOUR);
+      seedSession(world, bob, 1 * HOUR);
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(revokedWith(world, 'max_sessions')).toEqual([]);
+      expect(world.outbox.ofType(IDENTITY_EVENTS.sessionRevoked)).toEqual([]);
+      expect(liveCount(world)).toBe(3);
+    });
+
+    it('dead sessions (revoked, expired, idle) do not count toward the cap: 2 live + 3 dead → nothing revoked', async () => {
+      // Arrange
+      const world = createWorld({ sessionPolicy: { maxPerUser: 3 } });
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      const now = world.clock.now();
+      seedSession(world, bob, 10 * HOUR, { revokedAt: now, revokeReason: 'logout' });
+      seedSession(world, bob, 11 * HOUR, { expiresAt: now });
+      const idle = seedSession(world, bob, world.sessionPolicy.idleMs);
+      seedSession(world, bob, 2 * HOUR);
+      seedSession(world, bob, 1 * HOUR);
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(revokedWith(world, 'max_sessions')).toEqual([]);
+      expect(world.outbox.ofType(IDENTITY_EVENTS.sessionRevoked)).toEqual([]);
+      expect(world.store.sessions.get(idle)?.revokedAt).toBeNull();
+    });
+
+    it('an idle session older than every live one is not an eviction candidate: 3 live + 1 idle → the oldest live one is revoked', async () => {
+      // Arrange
+      const world = createWorld({ sessionPolicy: { maxPerUser: 3 } });
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      const idle = seedSession(world, bob, world.sessionPolicy.idleMs);
+      const oldestLive = seedSession(world, bob, 3 * HOUR);
+      seedSession(world, bob, 2 * HOUR);
+      seedSession(world, bob, 1 * HOUR);
+      // Act
+      const result = await loginVia(world, claimsFor('bob@acme.test'));
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(revokedWith(world, 'max_sessions')).toEqual([oldestLive]);
+      expect(world.store.sessions.get(idle)?.revokedAt).toBeNull();
+    });
+  });
+});

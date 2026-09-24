@@ -64,3 +64,21 @@ export function assertCanBeAdmin(userKind: UserKind): void {
     ]);
   }
 }
+
+/** Login'in üyelik kapısı (plan §6.3): üye değil / askıda → red; davetli → ilk login'de aktifleşir. */
+export type LoginGate =
+  | { kind: 'reject'; reason: 'NOT_A_MEMBER' | 'MEMBERSHIP_SUSPENDED' }
+  | { kind: 'activate' }
+  | { kind: 'proceed' };
+
+export function loginGate(status: MembershipStatus | null): LoginGate {
+  if (status === null) return { kind: 'reject', reason: 'NOT_A_MEMBER' };
+  if (status === 'suspended') return { kind: 'reject', reason: 'MEMBERSHIP_SUSPENDED' };
+  if (status === 'invited') return { kind: 'activate' };
+  return { kind: 'proceed' };
+}
+
+/** invited → active yaması: login ve `activateMember` aynı alanları yazar (`joinedAt` dahil). */
+export function activationPatch(now: Date): { status: 'active'; joinedAt: Date; updatedAt: Date } {
+  return { status: 'active', joinedAt: now, updatedAt: now };
+}

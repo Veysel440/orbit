@@ -11,6 +11,7 @@ import {
 } from '@orbit/contracts';
 
 import {
+  activationPatch,
   assertCanBeAdmin,
   assertNotLastAdmin,
   assertTransition,
@@ -190,11 +191,7 @@ export async function activateMember(
   }
 
   const now = deps.clock.now();
-  const updated = await deps.repo.members.update(ctx.tx, userId, {
-    status: 'active',
-    joinedAt: now,
-    updatedAt: now,
-  });
+  const updated = await deps.repo.members.update(ctx.tx, userId, activationPatch(now));
   if (!updated) throw new NotFoundError('Member not found');
 
   await deps.outbox.publish(

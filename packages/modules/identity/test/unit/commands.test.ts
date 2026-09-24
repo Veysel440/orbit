@@ -1,7 +1,8 @@
 import { ForbiddenError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
-import { IDENTITY_EVENTS } from '@orbit/contracts';
+import { API_TOKEN_MAX_TTL_MS, IDENTITY_EVENTS } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { API_TOKEN_LIMIT_PER_USER } from '../../src/domain/api-token.js';
 import { encodeApiToken, generateSecret, hashSecret } from '../../src/domain/credentials.js';
 import { createWorld } from './helpers.js';
 
@@ -520,6 +521,190 @@ describe('api tokens', () => {
 
 // BL-46 karakterizasyonu: createApiToken'daki inline kurallar (expiry penceresi, ≤ 50 aktif, aktif üye) domain'e
 // taşınmadan ÖNCEKİ davranış; refactor sonrası değişmeden yeşil kalmalı. Geçmiş tarih ve 2030 reddi yukarıda.
+describe('api token creation rules (BL-46 behaviour lock)', () => {
+  const iso = (world: ReturnType<typeof createWorld>, offsetMs: number) =>
+    new Date(world.clock.now().getTime() + offsetMs).toISOString();
+
+  /** Kullanıcıya doğrudan store'dan token yazar (sınır senaryoları için 50 çağrı yerine). */
+  function seedTokens(
+    world: ReturnType<typeof createWorld>,
+    userId: string,
+    count: number,
+    overrides: Partial<{ expiresAt: Date | null; revokedAt: Date | null }> = {},
+  ): void {
+    const now = world.clock.now();
+    for (let i = 0; i < count; i++) {
+      const id = uuidv7();
+      world.store.apiTokens.set(id, {
+        id,
+        tenantId: world.tenantId,
+        userId,
+        name: `seed-${i}`,
+        secretHash: hashSecret(generateSecret()),
+        tokenPrefix: 'orbt_seed',
+        scopes: ['read'],
+        createdBy: userId,
+        createdAt: now,
+        lastUsedAt: null,
+        expiresAt: overrides.expiresAt ?? null,
+        revokedAt: overrides.revokedAt ?? null,
+      });
+    }
+  }
+
+  /** Reddi yakalar ve `ValidationError` olduğunu doğrular; çağıran issue path'lerini assert eder. */
+  async function rejection(promise: Promise<unknown>): Promise<ValidationError> {
+    const error = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ValidationError);
+    return error as ValidationError;
+  }
+
+  it('accepts an expiry exactly 2 years ahead and stores/publishes it verbatim', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const expiresAt = iso(world, API_TOKEN_MAX_TTL_MS);
+    // Act
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'ci',
+      scopes: ['read'],
+      expiresAt,
+    });
+    // Assert
+    expect(created.dto.expiresAt).toBe(expiresAt);
+    expect(world.store.apiTokens.get(created.dto.id)?.expiresAt).toEqual(new Date(expiresAt));
+    expect(world.outbox.ofType(IDENTITY_EVENTS.apiTokenCreated)[0]?.payload).toMatchObject({
+      tokenId: created.dto.id,
+      expiresAt,
+    });
+  });
+
+  it.each([
+    ['2 years + 1 ms ahead', API_TOKEN_MAX_TTL_MS + 1],
+    ['exactly now', 0],
+  ])(
+    'rejects an expiry %s with a ValidationError on expiresAt and writes nothing',
+    async (_, offsetMs) => {
+      // Arrange
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test' });
+      // Act
+      const error = await rejection(
+        world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+          name: 'ci',
+          scopes: ['read'],
+          expiresAt: iso(world, offsetMs),
+        }),
+      );
+      // Assert
+      expect(error.issues.map((i) => i.path)).toEqual(['expiresAt']);
+      expect(world.store.apiTokens.size).toBe(0);
+      expect(world.outbox.events).toEqual([]);
+    },
+  );
+
+  it('with 49 active tokens the 50th is accepted', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    seedTokens(world, bob, API_TOKEN_LIMIT_PER_USER - 1);
+    // Act
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'fiftieth',
+      scopes: ['read'],
+    });
+    // Assert
+    expect(world.store.apiTokens.get(created.dto.id)?.name).toBe('fiftieth');
+    expect(world.store.apiTokens.size).toBe(API_TOKEN_LIMIT_PER_USER);
+  });
+
+  it('with 50 active tokens the 51st is rejected with a ValidationError on name and writes nothing', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    seedTokens(world, bob, API_TOKEN_LIMIT_PER_USER);
+    // Act
+    const error = await rejection(
+      world.identity.apiTokens.create(world.ctxFor(bob), bob, { name: 'x', scopes: ['read'] }),
+    );
+    // Assert
+    expect(error.issues.map((i) => i.path)).toEqual(['name']);
+    expect(world.store.apiTokens.size).toBe(API_TOKEN_LIMIT_PER_USER);
+    expect(world.outbox.events).toEqual([]);
+  });
+
+  it('revoked and expired tokens (expiresAt = now included) do not count: 49 active + 5 revoked + 5 expired → accepted', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const now = world.clock.now();
+    seedTokens(world, bob, API_TOKEN_LIMIT_PER_USER - 1);
+    seedTokens(world, bob, 5, { revokedAt: now });
+    seedTokens(world, bob, 4, { expiresAt: new Date(now.getTime() - 1) });
+    seedTokens(world, bob, 1, { expiresAt: now });
+    // Act
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'fiftieth',
+      scopes: ['read'],
+    });
+    // Assert
+    expect(world.store.apiTokens.get(created.dto.id)?.revokedAt).toBeNull();
+  });
+
+  it("another user's 50 active tokens do not count toward the caller's limit", async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const carol = world.addUser({ email: 'carol@acme.test' });
+    seedTokens(world, carol, API_TOKEN_LIMIT_PER_USER);
+    // Act
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      name: 'mine',
+      scopes: ['read'],
+    });
+    // Assert
+    expect(world.store.apiTokens.get(created.dto.id)?.userId).toBe(bob);
+  });
+
+  it.each(['invited', 'suspended'] as const)(
+    'a %s member cannot get a token: ValidationError on userId, nothing written',
+    async (status) => {
+      // Arrange
+      const world = createWorld();
+      const bob = world.addUser({ email: 'bob@acme.test', status });
+      // Act
+      const error = await rejection(
+        world.identity.apiTokens.create(world.ctxFor(bob), bob, { name: 'x', scopes: ['read'] }),
+      );
+      // Assert
+      expect(error.issues.map((i) => i.path)).toEqual(['userId']);
+      expect(world.store.apiTokens.size).toBe(0);
+      expect(world.outbox.events).toEqual([]);
+    },
+  );
+
+  it('rule order: the active-member check precedes expiry, and expiry precedes the capacity check', async () => {
+    // Arrange — her iki durumda da iki kural birden ihlal; hangisinin raporlandığı sırayı kilitler
+    const world = createWorld();
+    const suspended = world.addUser({ email: 'frank@acme.test', status: 'suspended' });
+    const full = world.addUser({ email: 'bob@acme.test' });
+    seedTokens(world, full, API_TOKEN_LIMIT_PER_USER);
+    const badExpiry = { name: 'x', scopes: ['read' as const], expiresAt: iso(world, 0) };
+    // Act
+    const suspendedError = await rejection(
+      world.identity.apiTokens.create(world.ctxFor(suspended), suspended, badExpiry),
+    );
+    const fullError = await rejection(
+      world.identity.apiTokens.create(world.ctxFor(full), full, badExpiry),
+    );
+    // Assert
+    expect(suspendedError.issues.map((i) => i.path)).toEqual(['userId']);
+    expect(fullError.issues.map((i) => i.path)).toEqual(['expiresAt']);
+  });
+});
 
 describe('tenants', () => {
   it('createTenant provisions inside the same tenant tx and invites the admin', async () => {

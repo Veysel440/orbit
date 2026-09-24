@@ -56,7 +56,7 @@ K-15/K-16 G2-a'da verilip kapandı). Düzeltme turlarının review'larından gel
 
 | K | BL | karar | kaynak | öneri / seçilen | etki (kilidini açtığı) | M1 · kademe | onay |
 |---|---|---|---|---|---|---|---|
-| K-26 | BL-65 + BL-126 | Modül fabrikası varsayılan adaptörü | kullanıcı | **(a) ADR-0001 notu:** "deps fabrikası varsayılanı modül index'inde (plan §10); `SecretGen` port'u yok". BL-126: identity `disabledOidcPort()`/`disabledFlowCookieCodec()` yardımcıları → CLI stub'ları tek yerde | M1 modülleri aynı kalıbı notla kopyalar | hayır · B | ✓ |
+| K-26 | BL-65 + BL-126 | Modül fabrikası varsayılan adaptörü | kullanıcı | **(a) ADR-0001 notu:** "deps fabrikası varsayılanı modül index'inde (plan §10); `SecretGen` port'u yok". BL-126: identity `disabledOidcPort()`/`disabledFlowCookieCodec()` yardımcıları → CLI stub'ları tek yerde | M1 modülleri aynı kalıbı notla kopyalar | hayır · B | ✓ (a) ADR notu uygulandı (A2 — ADR-0001 "Modül fabrikası kalıbı"; BL-126 yardımcıları B'de) |
 | K-27 | — (BL yok) | `effective-loader.ts` içindeki L1 önbellek | kullanıcı | **`application/l1-cache.ts`'e taşı, port değil.** BL satırı yok → [`../backlog.md`](../backlog.md) | BL-100 (K-30) ve BL-103 (K-32) aynı dosya grubu | hayır · B (backlog) | ✓ |
 | K-28 | BL-95 | `users-with-permission` domain karşılığı | öneri → kabul | **Ertele → ADR-0004 Perf M10 toplu-port refactor'ü** (bulgu önerisinde zaten "aynı PR") | K-25 ile | ertelendi | ✓ |
 | K-29 | BL-97 | authz repository bölme + ownership allowlist | öneri → kabul | **Böl (izci):** `infrastructure/drizzle/{…}.ts` + birleştirici, allowlist dizin bazlı; M1'de authz repository'ye dokunulunca | BL-57 (identity) aynı karar · BL-98 ölü kod aynı dosyada | hayır · B | ✓ |

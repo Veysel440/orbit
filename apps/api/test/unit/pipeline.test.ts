@@ -1,5 +1,4 @@
 import { uuidv7 } from '@orbit/core';
-import type { FakeOidcPort } from '@orbit/identity/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createFixture, type Fixture } from './fixture.js';
@@ -364,7 +363,7 @@ describe('dev login + cookie attributes', () => {
     const f = await createFixture();
     try {
       f.addUser({ email: 'redir@acme.test' });
-      const fake = f.identity.deps.oidc as FakeOidcPort;
+      const fake = f.oidc;
       const start = await f.app.inject({
         method: 'GET',
         url: '/auth/oidc/start?tenant=acme&returnTo=/..//evil.example',

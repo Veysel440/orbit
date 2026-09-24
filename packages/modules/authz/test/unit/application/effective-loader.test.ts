@@ -135,8 +135,7 @@ describe('effective-loader', () => {
     });
 
     it('prolonged outage: every call falls back to DB with correct answers; warnings are throttled', async () => {
-      const h = createHarness({ l1TtlMs: 0 });
-      h.authz.deps.options.cacheWarnIntervalMs = 60_000;
+      const h = createHarness({ l1TtlMs: 0, cacheWarnIntervalMs: 60_000 });
       const scope = { projectId: h.world.projects.P1.id };
       h.cache.failNext(100, new Error('redis down'));
       for (let i = 0; i < 5; i += 1) {
@@ -163,8 +162,7 @@ describe('effective-loader', () => {
   });
 
   it('L1 is bounded (insertion-order eviction)', async () => {
-    const h = createHarness();
-    h.authz.deps.l1.maxEntries = 2;
+    const h = createHarness({ l1MaxEntries: 2 });
     // loader kendi L1'ini kurdu; yeni loader ile sınırı test etmek yerine L1Cache'i doğrudan dene
     const { L1Cache } = await import('../../../src/index.js');
     const l1 = new L1Cache<number>(h.clock, 1000, 2);

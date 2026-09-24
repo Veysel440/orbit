@@ -3,7 +3,12 @@ import { registerAuthzRoutes, type AuthzModule } from '@orbit/authz';
 import { REQUEST_ID_HEADER } from '@orbit/contracts';
 import { systemClock, uuidv7, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
-import { registerIdentityRoutes, type CookieSettings, type IdentityModule } from '@orbit/identity';
+import {
+  registerIdentityRoutes,
+  type CookieSettings,
+  type IdentityModule,
+  type IdentityRoutesOptions,
+} from '@orbit/identity';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 
 import { authenticate } from './plugins/authenticate.js';
@@ -13,11 +18,15 @@ import { rateLimit, type RateLimitOptions } from './plugins/rate-limit.js';
 import { tenantContext } from './plugins/tenant-context.js';
 import { healthRoutes } from './routes/health.js';
 
+export type IdentityHttpSettings = Pick<IdentityRoutesOptions, 'webUrl' | 'devLoginEnabled'>;
+
 export interface AppDeps {
   db: DbConnection;
   identity: IdentityModule;
   authz: AuthzModule;
   cookies: CookieSettings;
+  /** identity HTTP ayarları (BL-45: route'lar modülün iç torbasına uzanmaz); `wireIdentity` üretir. */
+  identityHttp: IdentityHttpSettings;
   /** Fastify `trustProxy`: `false` | proxy ip/cidr listesi | `true` (prod'da config reddeder — XFF istemci seçimli). */
   trustProxy?: boolean | string[];
   /** ADR-0006; verilmezse plugin kaydedilmez (yalnızca test/duman). server.ts her zaman verir. */
@@ -69,14 +78,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(healthRoutes, { clock, version: options.version ?? API_VERSION, startedAt });
 
   if (options.deps) {
-    const { db, identity, authz, cookies } = options.deps;
+    const { db, identity, authz, cookies, identityHttp } = options.deps;
     await app.register(cookie);
     await app.register(authenticate, { db, identity, cookies, clock });
     if (options.deps.rateLimit) {
       await app.register(rateLimit, { ...options.deps.rateLimit, clock });
     }
     await app.register(tenantContext, { identity });
-    await registerIdentityRoutes(app, { db, identity, cookies });
+    await registerIdentityRoutes(app, { db, identity, cookies, clock, ...identityHttp });
     await registerAuthzRoutes(app, { db, authz });
   }
 

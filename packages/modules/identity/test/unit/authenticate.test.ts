@@ -27,7 +27,7 @@ function seedSession(
     userAgent: null,
     createdAt: now,
     lastSeenAt: overrides.lastSeenAt ?? now,
-    expiresAt: overrides.expiresAt ?? new Date(now.getTime() + world.deps.sessionPolicy.ttlMs),
+    expiresAt: overrides.expiresAt ?? new Date(now.getTime() + world.sessionPolicy.ttlMs),
     revokedAt: overrides.revokedAt ?? null,
     revokeReason: null,
   });
@@ -98,7 +98,7 @@ describe('authenticate', () => {
       encodeSessionCookie({ tenantId: world.tenantId, secret: generateSecret() }),
       seedSession(world, bob, { expiresAt: now }).cookie,
       seedSession(world, bob, {
-        lastSeenAt: new Date(now.getTime() - world.deps.sessionPolicy.idleMs),
+        lastSeenAt: new Date(now.getTime() - world.sessionPolicy.idleMs),
       }).cookie,
       seedSession(world, bob, { revokedAt: now }).cookie,
     ];
@@ -130,7 +130,7 @@ describe('authenticate', () => {
     const world = createWorld();
     const bob = world.addUser({ email: 'bob@acme.test' });
     const { id, cookie } = seedSession(world, bob);
-    world.clock.advance(world.deps.sessionPolicy.touchIntervalMs + 1);
+    world.clock.advance(world.sessionPolicy.touchIntervalMs + 1);
     const result = await world.identity.auth.authenticate(world.db, { cookie }, world.clock.now());
     expect(result.touch).not.toBeNull();
     await result.touch!();

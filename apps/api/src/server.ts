@@ -31,7 +31,7 @@ await assertSessionTimeouts(db.sql, {
   statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
   idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
 });
-const { identity, cookies } = wireIdentity({ config, log });
+const { identity, cookies, identityHttp } = wireIdentity({ config, log });
 
 // authz L2 cache: fail-fast istemci; bağlantı hatası boot'u durdurmaz (fail-safe: DB fallback + warn).
 // ioredis yeniden bağlanma denemelerinde sürekli 'error' yayar → 30 sn'de bir uyarı (fırtına yok).
@@ -56,6 +56,7 @@ const app = await buildApp({
     identity,
     authz,
     cookies,
+    identityHttp,
     trustProxy: config.TRUST_PROXY,
     rateLimit,
     // ADR-0005 E2: allowlist tam eşleşme (HSTS `cookies.secure`'dan türer — E3)

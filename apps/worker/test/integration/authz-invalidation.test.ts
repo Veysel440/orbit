@@ -3,16 +3,17 @@ import { performance } from 'node:perf_hooks';
 import {
   CACHE_INVALIDATOR_NAME,
   cacheKeys,
-  createAuthz,
-  createAuthzConsumers,
   createRedisCacheStore,
   type AuthzModule,
 } from '@orbit/authz';
 import {
+  buildTestAuthzConsumers,
   createFakeIdentityPort,
   createFakeIdentityState,
   createFakeProjectsPort,
   createFakeProjectsState,
+  createTestAuthz,
+  type CreateTestAuthzOptions,
 } from '@orbit/authz/testing';
 import { silentLogger, systemClock, uuidv7 } from '@orbit/core';
 import { Redis } from 'ioredis';
@@ -31,6 +32,8 @@ import { createHarness, processedCount, sleep, waitFor, type Harness } from './h
 describe('authz cache invalidation through relay + consumer runner (real Postgres + Redis)', () => {
   let h: Harness;
   let authz: AuthzModule;
+  /** API tarafı kurulumu (cache/port/repo/outbox) — ayarı farklı ikinci örnek bununla kurulur. */
+  let apiSetup: CreateTestAuthzOptions;
   let keyPrefix: string;
   const tenantId = uuidv7();
   const alice = uuidv7();
@@ -40,9 +43,9 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
 
   const admin = { userId: alice, kind: 'user' as const };
   const bobActor = { userId: bob, kind: 'user' as const };
-  const canBrowse = () =>
+  const canBrowse = (api: AuthzModule = authz) =>
     h.db.tenant(tenantId, (tx) =>
-      authz.can({ tx, tenantId }, bobActor, 'project.browse', { projectId }),
+      api.can({ tx, tenantId }, bobActor, 'project.browse', { projectId }),
     );
   const setDevActors = (actors: Array<{ type: 'user'; id: string }>) =>
     h.db.tenant(tenantId, (tx) =>
@@ -68,15 +71,21 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
       archived: false,
     });
     // API tarafı: gerçek Redis L2 (harness bağlantısı) + gerçek L1 500 ms (systemClock)
-    authz = createAuthz({
+    const shared = {
       clock: systemClock,
       log: silentLogger,
       cache: createRedisCacheStore(h.redis),
       identity: createFakeIdentityPort(identity),
       projects: createFakeProjectsPort(projects),
+    };
+    const api = createTestAuthz({
+      ...shared,
       l1: { ttlMs: 500, maxEntries: 1000 },
       options: { keyPrefix, cacheWarnIntervalMs: 0 },
     });
+    authz = api.authz;
+    // ayarı farklı ikinci örnek için: aynı cache/port'lar + açık repo/outbox alanları + birleştirilmiş ayarlar
+    apiSetup = { ...shared, repo: api.repo, outbox: api.outbox, l1: api.l1, options: api.options };
     const provisioned = await h.db.tenant(tenantId, (tx) =>
       authz.provisionTenantDefaults(tx, { tenantId, actorId: alice }),
     );
@@ -100,7 +109,7 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
       stream: h.stream,
       clock: h.clock,
       log: h.log,
-      consumers: createAuthzConsumers({
+      consumers: buildTestAuthzConsumers({
         cache: createRedisCacheStore(cacheRedis),
         clock: systemClock,
         log: silentLogger,
@@ -156,13 +165,17 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
   });
 
   it('#13 worker Redis outage: invalidator retries → DLQ, event not marked processed; API keeps serving until L2 TTL', async () => {
-    // yeni: bob'u geri ver; API tarafı L2 TTL'i bu senaryo için 2 s (üst sınır belgeleniyor)
-    authz.deps.options.l2TtlSec = 2;
-    authz.deps.l1.ttlMs = 0; // L2 yolunu izole et
+    // yeni: bob'u geri ver; API tarafı L2 TTL'i bu senaryo için 2 s (üst sınır belgeleniyor) — aynı
+    // cache/port/repo'yu paylaşan ayrı örnek (ayar = kurulum seçeneği)
+    const api = createTestAuthz({
+      ...apiSetup,
+      l1: { ...apiSetup.l1, ttlMs: 0 }, // L2 yolunu izole et
+      options: { ...apiSetup.options, l2TtlSec: 2 },
+    }).authz;
     await setDevActors([{ type: 'user', id: bob }]);
     await relay().tick();
     await runner(h.redis).drain(CACHE_INVALIDATOR_NAME); // sağlıklı yol: gen bump
-    expect(await canBrowse()).toBe(true); // L2'ye 2 s TTL ile yazıldı
+    expect(await canBrowse(api)).toBe(true); // L2'ye 2 s TTL ile yazıldı
 
     // kesinti: consumer'ın Redis'i ölü
     const dead = new Redis('redis://127.0.0.1:1', {
@@ -183,9 +196,9 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
     dead.disconnect();
 
     // staleness üst sınırı: gen bump olmadı → L2 girdisi TTL dolana kadar eski cevap; sonra DB'den yenilenir
-    expect(await canBrowse()).toBe(true); // stale (belgelenmiş kabul)
+    expect(await canBrowse(api)).toBe(true); // stale (belgelenmiş kabul)
     await sleep(2200);
-    expect(await canBrowse()).toBe(false);
+    expect(await canBrowse(api)).toBe(false);
     const elapsed = performance.now() - t0;
     // eslint-disable-next-line no-console -- ölçüm raporu
     console.log(

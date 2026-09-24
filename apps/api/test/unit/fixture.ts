@@ -1,18 +1,14 @@
-import {
-  createAuthz,
-  createMemoryCacheStore,
-  createStubProjectsPort,
-  provisionTenantDefaults,
-  type ProvisionResult,
-} from '@orbit/authz';
+import { createMemoryCacheStore, createStubProjectsPort, type ProvisionResult } from '@orbit/authz';
 import {
   createInMemoryAuthzRepository,
   createInMemoryAuthzStore,
+  createTestAuthz,
   fakeTx,
+  provisionTenantDefaultsWith,
   type InMemoryAuthzStore,
 } from '@orbit/authz/testing';
 import { FixedClock, silentLogger, uuidv7 } from '@orbit/core';
-import { DEFAULT_SESSION_POLICY, createIdentity, type IdentityModule } from '@orbit/identity';
+import { DEFAULT_SESSION_POLICY, type IdentityModule } from '@orbit/identity';
 import {
   createFakeOidcPort,
   createInMemoryDb,
@@ -21,13 +17,15 @@ import {
   createInMemoryStore,
   createPlainFlowCookieCodec,
   createTestCursorCodec,
+  createTestIdentity,
   issueTestSession,
   TEST_CSRF_KEY,
+  type FakeOidcPort,
   type InMemoryIdentityStore,
 } from '@orbit/identity/testing';
 import type { FastifyInstance } from 'fastify';
 
-import { buildApp } from '../../src/app.js';
+import { buildApp, type IdentityHttpSettings } from '../../src/app.js';
 import type { RateLimiter } from '../../src/rate-limit/limiter.js';
 import { createMemoryRateLimiter } from '../../src/rate-limit/memory-rate-limiter.js';
 import { DEFAULT_RATE_LIMIT_POLICY, type RateLimitPolicy } from '../../src/rate-limit/policy.js';
@@ -51,6 +49,8 @@ export interface CapturedLog {
 export interface Fixture {
   app: FastifyInstance;
   identity: IdentityModule;
+  /** Modüle verilen OIDC sahtesi (testler akışı buradan sürer; modül torbasına uzanılmaz). */
+  oidc: FakeOidcPort;
   store: InMemoryIdentityStore;
   authzStore: InMemoryAuthzStore;
   db: ReturnType<typeof createInMemoryDb>;
@@ -98,10 +98,16 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
   const store = createInMemoryStore();
   const clock = new FixedClock('2026-09-15T09:00:00.000Z');
   const db = createInMemoryDb();
-  const identity = createIdentity({
+  const oidc = createFakeOidcPort();
+  // modüle verilen değerlerin AYNISI route'lara (dev-login çift kapısı tutarlı kalsın)
+  const identityHttp: IdentityHttpSettings = {
+    webUrl: 'http://localhost:3000',
+    devLoginEnabled: options.devLogin ?? false,
+  };
+  const testIdentity = createTestIdentity({
     clock,
     log: silentLogger,
-    oidc: createFakeOidcPort(),
+    oidc,
     flowCookie: createPlainFlowCookieCodec(() => clock.now()),
     cursors: createTestCursorCodec(),
     csrfKey: TEST_CSRF_KEY,
@@ -110,12 +116,12 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       scopes: 'openid email profile',
       trustEmail: false,
     },
-    webUrl: 'http://localhost:3000',
-    devLoginEnabled: options.devLogin ?? false,
+    ...identityHttp,
     repo: createInMemoryIdentityRepository(store),
-    outbox: createInMemoryOutbox().port,
+    outbox: createInMemoryOutbox({ clock }).port,
     sessionPolicy: DEFAULT_SESSION_POLICY,
   });
+  const { identity } = testIdentity;
   const tenantId = uuidv7();
   const now = clock.now();
   store.tenants.set(tenantId, {
@@ -130,14 +136,14 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
   });
   // authz: in-memory repo + memory cache (identity'nin fake tx'i `{ __tenantId }` ile uyumlu)
   const authzStore = createInMemoryAuthzStore();
-  const authz = createAuthz({
+  const { authz } = createTestAuthz({
     clock,
     log: silentLogger,
     cache: createMemoryCacheStore(clock),
     identity: identity.readPort,
     projects: createStubProjectsPort(),
     repo: createInMemoryAuthzRepository(authzStore),
-    outbox: createInMemoryOutbox().port,
+    outbox: createInMemoryOutbox({ clock }).port,
     options: { hideAsNotFound: options.hideAsNotFound ?? true },
   });
   const rateLimit = options.rateLimit
@@ -170,6 +176,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       identity,
       authz,
       cookies: { secure: options.secure ?? false },
+      identityHttp,
       ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
       ...(rateLimit ? { rateLimit } : {}),
       ...(options.cors ? { cors: options.cors } : {}),
@@ -179,6 +186,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
   return {
     app,
     identity,
+    oidc,
     store,
     authzStore,
     db,
@@ -213,7 +221,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       return id;
     },
     cookieFor: async (userId) => {
-      const { sessionId, cookieValue } = await issueTestSession(identity.deps, db, {
+      const { sessionId, cookieValue } = await issueTestSession(testIdentity, db, {
         tenantId,
         userId,
       });
@@ -221,7 +229,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       return cookieValue;
     },
     sessionFor: async (userId) => {
-      const { sessionId, cookieValue } = await issueTestSession(identity.deps, db, {
+      const { sessionId, cookieValue } = await issueTestSession(testIdentity, db, {
         tenantId,
         userId,
       });
@@ -241,13 +249,13 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       return { 'x-csrf-token': identity.auth.csrfTokenFor(sessionId) };
     },
     provision: () =>
-      provisionTenantDefaults(
+      provisionTenantDefaultsWith(
         fakeTx(tenantId),
         { tenantId },
         {
           clock,
           repo: createInMemoryAuthzRepository(authzStore),
-          outbox: createInMemoryOutbox().port,
+          outbox: createInMemoryOutbox({ clock }).port,
         },
       ),
   };

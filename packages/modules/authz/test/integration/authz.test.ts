@@ -83,11 +83,11 @@ describe('#2 tenant isolation (RLS + composite FK)', () => {
     const rows = await h.db.tenant(b, async (tx) => {
       const ctx = { tx, tenantId: b };
       const [roles, schemes, grants, actors, assignments] = await Promise.all([
-        h.authz.deps.repo.roles.list(ctx),
-        h.authz.deps.repo.schemes.list(ctx),
-        h.authz.deps.repo.grants.listForScheme(ctx, world.schemes.Locked.id),
-        h.authz.deps.repo.roleActors.listForProject(ctx, world.projects.P1.id),
-        h.authz.deps.repo.assignments.listAll(ctx),
+        h.repo.roles.list(ctx),
+        h.repo.schemes.list(ctx),
+        h.repo.grants.listForScheme(ctx, world.schemes.Locked.id),
+        h.repo.roleActors.listForProject(ctx, world.projects.P1.id),
+        h.repo.assignments.listAll(ctx),
       ]);
       return {
         roles: roles.length,
@@ -112,7 +112,7 @@ describe('#2 tenant isolation (RLS + composite FK)', () => {
     // B'nin kendi grant'i A'nın scheme'ine referans veremez → bileşik FK 23503 (RLS'i atlayan FK kontrolü de reddeder)
     const fkErr = await h.db
       .tenant(b, (tx) =>
-        h.authz.deps.repo.grants.insert(
+        h.repo.grants.insert(
           { tx, tenantId: b },
           {
             id: uuidv7(),
@@ -148,7 +148,7 @@ describe('#3 repository constraints', () => {
     // doğrudan repo: ikinci is_default → partial unique 23505 → ConflictError
     const secondDefault = await h.db
       .tenant(world.tenantId, (tx) =>
-        h.authz.deps.repo.schemes.insert(ctxOf(world.tenantId)(tx), {
+        h.repo.schemes.insert(ctxOf(world.tenantId)(tx), {
           id: uuidv7(),
           name: `dup-${uuidv7().slice(-6)}`,
           description: null,
@@ -173,26 +173,21 @@ describe('#3 repository constraints', () => {
       createdBy: null,
     });
     await h.db.tenant(world.tenantId, (tx) =>
-      h.authz.deps.repo.grants.insert(ctxOf(world.tenantId)(tx), grant([])),
+      h.repo.grants.insert(ctxOf(world.tenantId)(tx), grant([])),
     );
     const dup = await h.db
-      .tenant(world.tenantId, (tx) =>
-        h.authz.deps.repo.grants.insert(ctxOf(world.tenantId)(tx), grant([])),
-      )
+      .tenant(world.tenantId, (tx) => h.repo.grants.insert(ctxOf(world.tenantId)(tx), grant([])))
       .catch((e: unknown) => e);
     expect(dup).toBeInstanceOf(ConflictError);
     expect(pgCode(dup)).toBe('23505');
     await h.db.tenant(world.tenantId, (tx) =>
-      h.authz.deps.repo.grants.insert(
-        ctxOf(world.tenantId)(tx),
-        grant([{ field: 'priority', in: ['low'] }]),
-      ),
+      h.repo.grants.insert(ctxOf(world.tenantId)(tx), grant([{ field: 'priority', in: ['low'] }])),
     );
     // temizlik
     await h.db.tenant(world.tenantId, async (tx) => {
       const ctx = ctxOf(world.tenantId)(tx);
-      const all = await h.authz.deps.repo.grants.listForScheme(ctx, world.schemes.Empty.id);
-      await h.authz.deps.repo.grants.deleteMany(
+      const all = await h.repo.grants.listForScheme(ctx, world.schemes.Empty.id);
+      await h.repo.grants.deleteMany(
         ctx,
         all.map((g) => g.id),
       );
@@ -201,7 +196,7 @@ describe('#3 repository constraints', () => {
     // atanmış scheme'i doğrudan silme → RESTRICT 23503 → ConflictError (uygulama ön kontrolü de 409)
     const restrict = await h.db
       .tenant(world.tenantId, (tx) =>
-        h.authz.deps.repo.schemes.delete(ctxOf(world.tenantId)(tx), world.schemes.Locked.id),
+        h.repo.schemes.delete(ctxOf(world.tenantId)(tx), world.schemes.Locked.id),
       )
       .catch((e: unknown) => e);
     expect(restrict).toBeInstanceOf(ConflictError);
@@ -509,18 +504,16 @@ describe('#10 performance (measurement only — thresholds to be decided; no ass
     const l1Tx = await measure(2_000, () =>
       inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope)),
     );
-    // L2-only (L1 kapalı): her çağrı Redis pipeline (1 RTT)
-    h.authz.deps.l1.ttlMs = 0;
-    h.authz.loader.clearL1();
+    // L2-only (L1 kapalı): her çağrı Redis pipeline (1 RTT) — aynı cache/repo, L1 ttl 0 olan ayrı örnek
+    const l2Only = h.withSettings({ l1: { ttlMs: 0 } });
     const l2 = await measure(2_000, () =>
-      h.authz.can(
+      l2Only.can(
         { tx: fakeTx(world.tenantId), tenantId: world.tenantId },
         bob,
         'project.browse',
         scope,
       ),
     );
-    h.authz.deps.l1.ttlMs = 500;
     // soğuk miss: gen bump → DB hesabı (identity fake port + 3 sorgu)
     const keys = cacheKeys(h.keyPrefix);
     const cold = await measure(200, async () => {
@@ -551,16 +544,17 @@ describe('#11 Redis unavailable → fail-safe (DB fallback + WARN), recovers whe
       const w = await dead.seedWorld(); // komutlar Redis'e dokunmaz
       const bob = { userId: w.users.bob, kind: 'user' as const };
       const scope = { projectId: w.projects.P1.id };
-      dead.authz.deps.l1.ttlMs = 0;
+      // L1 kapalı ayrı örnek (seed varsayılan örnekle yapıldı; aynı cache/port/repo/log)
+      const noL1 = dead.withSettings({ l1: { ttlMs: 0 } });
       const t0 = performance.now();
       expect(
         await dead.db.tenant(w.tenantId, (tx) =>
-          dead.authz.can({ tx, tenantId: w.tenantId }, bob, 'project.browse', scope),
+          noL1.can({ tx, tenantId: w.tenantId }, bob, 'project.browse', scope),
         ),
       ).toBe(true);
       expect(
         await dead.db.tenant(w.tenantId, (tx) =>
-          dead.authz.can(
+          noL1.can(
             { tx, tenantId: w.tenantId },
             { userId: w.users.grace, kind: 'user' },
             'project.browse',
@@ -570,7 +564,7 @@ describe('#11 Redis unavailable → fail-safe (DB fallback + WARN), recovers whe
       ).toBe(false);
       const elapsed = performance.now() - t0;
       expect(dead.log.warnings.some((x) => /fail-safe/.test(x.msg ?? ''))).toBe(true);
-      expect(dead.authz.loader.stats.cacheErrors).toBeGreaterThan(0);
+      expect(noL1.loader.stats.cacheErrors).toBeGreaterThan(0);
       // eslint-disable-next-line no-console -- ölçüm raporu (eşik yok; kullanıcı kararı)
       console.log(
         `[authz perf] Redis kapalıyken 2 karar: ${elapsed.toFixed(1)} ms (fail-fast istemci)`,

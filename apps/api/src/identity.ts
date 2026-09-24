@@ -12,6 +12,7 @@ import {
   type TenantProvisioningPort,
 } from '@orbit/identity';
 
+import type { IdentityHttpSettings } from './app.js';
 import type { ApiConfig } from './config.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +39,7 @@ export interface IdentityWiringOptions {
 export function wireIdentity(options: IdentityWiringOptions): {
   identity: IdentityModule;
   cookies: CookieSettings;
+  identityHttp: IdentityHttpSettings;
 } {
   const { config, log } = options;
   const oidc =
@@ -77,7 +79,12 @@ export function wireIdentity(options: IdentityWiringOptions): {
     secure: config.AUTH_COOKIE_SECURE,
     domain: config.AUTH_COOKIE_DOMAIN,
   };
-  return { identity, cookies };
+  // modüle verilen değerlerin AYNISI route'lara (dev-login çift kapısı tutarlı kalsın)
+  const identityHttp: IdentityHttpSettings = {
+    webUrl: config.WEB_URL,
+    devLoginEnabled: config.AUTH_DEV_LOGIN,
+  };
+  return { identity, cookies, identityHttp };
 }
 
 /** OIDC yapılandırılmadıysa (yalnızca AUTH_DEV_LOGIN=true ile mümkün) OIDC uçları anlamlı hata verir. */

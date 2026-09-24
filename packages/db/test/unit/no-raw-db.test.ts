@@ -40,10 +40,6 @@ export const RAW_DB_ALLOWLIST: ReadonlyMap<string, string> = new Map([
     'outbox relay: tenantları kesen tek okuyucu/yazıcı (ADR-0003; `outbox_events` allowlist tablosu)',
   ],
   [
-    'apps/api/src/cli/seed.ts',
-    'seed: `acme` var mı (global `tenants`), tenant yazımları `db.tenant()` içinde',
-  ],
-  [
     'apps/api/src/server.ts',
     'composition root: boot doğrulaması `assertSessionTimeouts(db.sql, …)` (ADR-0005 E6) — tenant verisi okumaz',
   ],

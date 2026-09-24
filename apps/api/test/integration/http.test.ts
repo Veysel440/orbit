@@ -34,7 +34,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       AUTH_SECRET: 'integration-test-secret-integration-test-secret',
       AUTH_DEV_LOGIN: 'true',
     });
-    const { identity, cookies } = wireIdentity({
+    const { identity, cookies, identityHttp } = wireIdentity({
       config,
       log: silentLogger,
       oidc: createFakeOidcPort(),
@@ -42,7 +42,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
     // authz: gerçek DB, cache in-memory (bu test Redis'e bağımlı değil)
     cache = createMemoryCacheStore(systemClock);
     authz = wireAuthz({ config, log: silentLogger, identity, cache });
-    app = await buildApp({ logger: false, deps: { db, identity, authz, cookies } });
+    app = await buildApp({ logger: false, deps: { db, identity, authz, cookies, identityHttp } });
     await app.ready();
     const created = await identity.tenants.create(db, {
       slug,

@@ -1,4 +1,4 @@
-import type { Clock, Logger } from '@orbit/core';
+import type { Clock, Logger, OutboxPort } from '@orbit/core';
 import type { Actor, RequestContext } from '@orbit/contracts';
 import { tenantOfHandle, type TenantTx } from '@orbit/db';
 
@@ -6,7 +6,6 @@ import type {
   AuthzCacheStore,
   AuthzRepository,
   IdentityReadPort,
-  OutboxPort,
   ProjectsReadPort,
 } from './ports.js';
 
@@ -60,7 +59,7 @@ export interface AuthzDeps {
   clock: Clock;
   log: Logger;
   repo: AuthzRepository;
-  outbox: OutboxPort;
+  outbox: OutboxPort<TenantTx>;
   identity: IdentityReadPort;
   projects: ProjectsReadPort;
   cache: AuthzCacheStore;

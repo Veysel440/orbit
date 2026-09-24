@@ -1,11 +1,4 @@
-import {
-  ConflictError,
-  NotFoundError,
-  ValidationError,
-  uuidv7,
-  type DomainEventInput,
-  type EventEnvelope,
-} from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
 import type { MembershipStatus, RoleActor } from '@orbit/contracts';
 import { tenantOfHandle, type DbConnection, type TenantRef, type TenantTx } from '@orbit/db';
 import { tenantTxStub } from '@orbit/db/testing';
@@ -14,7 +7,6 @@ import type { AuthzCtx } from '../application/context.js';
 import type {
   AuthzRepository,
   IdentityReadPort,
-  OutboxPort,
   ProjectRef,
   ProjectsReadPort,
 } from '../application/ports.js';
@@ -53,44 +45,6 @@ export function createInMemoryDb(): DbConnection {
     tenant: async <T>(ref: TenantRef, fn: (tx: TenantTx) => Promise<T>) =>
       fn(fakeTx(typeof ref === 'string' ? ref : ref.tenantId)),
     close: async () => undefined,
-  };
-}
-
-// ---------- outbox ----------
-
-export interface InMemoryOutbox {
-  port: OutboxPort;
-  events: EventEnvelope[];
-  ofType(eventType: string): EventEnvelope[];
-  clear(): void;
-}
-
-export function createInMemoryOutbox(): InMemoryOutbox {
-  const events: EventEnvelope[] = [];
-  return {
-    events,
-    port: {
-      async publish<T>(tx: TenantTx, input: DomainEventInput<T>) {
-        const envelope: EventEnvelope<T> = {
-          eventId: uuidv7(),
-          tenantId: tenantOf(tx),
-          aggregateType: input.aggregateType,
-          aggregateId: input.aggregateId,
-          eventType: input.eventType,
-          schemaVersion: input.schemaVersion ?? 1,
-          payload: input.payload,
-          actorId: input.actorId ?? null,
-          requestId: input.requestId ?? null,
-          occurredAt: (input.occurredAt ?? new Date()).toISOString(),
-        };
-        events.push(envelope as EventEnvelope);
-        return envelope;
-      },
-    },
-    ofType: (eventType) => events.filter((event) => event.eventType === eventType),
-    clear: () => {
-      events.length = 0;
-    },
   };
 }
 

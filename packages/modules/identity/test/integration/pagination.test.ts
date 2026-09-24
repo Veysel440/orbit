@@ -336,9 +336,7 @@ describe('identity — keyset pagination (real Postgres, ADR-0007)', () => {
         h.db.tenant(t.tenantId, (tx) => drizzleTx(tx).execute(sql`SELECT 1`)),
       );
       const keyset = await timed(() =>
-        h.db.tenant(t.tenantId, (tx) =>
-          h.identity.deps.repo.members.list(tx, { afterUserId, limit: PAGE + 1 }),
-        ),
+        h.db.tenant(t.tenantId, (tx) => h.repo.members.list(tx, { afterUserId, limit: PAGE + 1 })),
       );
       const offsetRun = await timed(() =>
         h.db.tenant(t.tenantId, (tx) =>

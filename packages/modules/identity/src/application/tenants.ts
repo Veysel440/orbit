@@ -166,6 +166,16 @@ export async function updateTenant(
   return toTenantDto(updated);
 }
 
+/** Slug ile global okuma — yalnızca CLI/seed (idempotans kontrolü; HTTP yok). */
+export async function findTenantBySlug(
+  deps: IdentityDeps,
+  db: DbConnection,
+  slug: string,
+): Promise<TenantDto | null> {
+  const tenant = await deps.repo.tenants.findBySlug(db.db, slug.trim().toLowerCase());
+  return tenant ? toTenantDto(tenant) : null;
+}
+
 export async function getTenant(deps: IdentityDeps, ctx: CommandCtx): Promise<TenantDto> {
   const tenant = await deps.repo.tenants.findById(ctx.tx, ctx.tenantId);
   if (!tenant) throw new NotFoundError('Tenant not found');

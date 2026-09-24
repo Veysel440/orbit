@@ -6,11 +6,12 @@ import {
 } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_SCHEME_GRANT_COUNT, provisionTenantDefaults } from '../../../src/index.js';
+import { DEFAULT_SCHEME_GRANT_COUNT } from '../../../src/index.js';
 import {
   createInMemoryAuthzRepository,
   createInMemoryAuthzStore,
   fakeTx,
+  provisionTenantDefaultsWith,
 } from '../../../src/testing/index.js';
 import { createHarness, type Harness } from '../helpers.js';
 
@@ -524,7 +525,7 @@ describe('commands', () => {
       const store = createInMemoryAuthzStore();
       const h = createHarness({ seed: false });
       const tenantId = uuidv7();
-      const result = await provisionTenantDefaults(
+      const result = await provisionTenantDefaultsWith(
         fakeTx(tenantId),
         { tenantId },
         {

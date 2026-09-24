@@ -1,11 +1,11 @@
-import { NotFoundError, UnauthorizedError, isUuid } from '@orbit/core';
+import { UnauthorizedError } from '@orbit/core';
 import { parseOrThrow, type RateLimitRouteConfig, type RequestContext } from '@orbit/contracts';
 import type { DbConnection, TenantTx } from '@orbit/db';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import { commandCtx, type CommandCtx } from '../application/context.js';
-import type { AuthzModule } from '../index.js';
+import type { AuthzModule } from '../module.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -54,13 +54,8 @@ export async function registerAuthzRoutes(
     return db.tenant(rc, (tx: TenantTx) => fn(commandCtx(rc, tx), rc));
   };
 
-  /** `:projectIdOrKey`: uuid ise id (varlık kontrolü yok — K8), değilse ProjectsReadPort.findByKey (yoksa 404). */
-  const resolveProjectId = async (ctx: CommandCtx, idOrKey: string): Promise<string> => {
-    if (isUuid(idOrKey)) return idOrKey;
-    const project = await authz.deps.projects.findByKey(ctx.tx, idOrKey);
-    if (!project) throw new NotFoundError('Project not found');
-    return project.id;
-  };
+  const resolveProjectId = (ctx: CommandCtx, idOrKey: string): Promise<string> =>
+    authz.projectAuthz.resolveProjectId(ctx, idOrKey);
 
   await app.register(async (scope) => {
     scope.addHook('onSend', async (_request, reply) => {

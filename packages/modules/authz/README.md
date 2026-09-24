@@ -6,20 +6,24 @@
 
 ```
 src/
-├── index.ts                    createAuthz(deps) → { can, canAny, explain, assert, isTenantAdmin, assertTenantAdmin, effectivePermissions,
-│                               browsableProjects, filterUsersWithPermission, usersWithPermission, roles, schemes, grants, projectAuthz,
-│                               catalog, provisionTenantDefaults }; düz `provisionTenantDefaults`, `createTenantProvisioningPort`
+├── index.ts                    PUBLIC: createAuthz(options) → { can, canAny, explain, assert, isTenantAdmin, assertTenantAdmin,
+│                               effectivePermissions, browsableProjects, filterUsersWithPermission, usersWithPermission, roles, schemes,
+│                               grants, projectAuthz, catalog, provisionTenantDefaults }; düz `provisionTenantDefaults`,
+│                               `createTenantProvisioningPort`, `createAuthzConsumers` — deps/repo/outbox dışa açılmaz; Drizzle +
+│                               createOutboxPublisher YALNIZCA burada bağlanır
+├── module.ts                   İÇ: buildAuthzDeps(options, adapters) + buildAuthzModule(deps) — index ve testing ortak kullanır
 ├── domain/                     saf: permissions (katalog sorguları), condition (normalize / matches), role, scheme (grant invariant'ları, diff),
 │                               effective (EffectiveRules + evaluate — karar sırası §6.4), browse (küme cebiri), invalidation (event → gen), defaults (Ek B)
 ├── application/                ports, context (AuthzCtx/CommandCtx), effective-loader (L1 → L2 gen token'ları → DB; FAIL-SAFE),
 │                               decision (404/403 politikası), users-with-permission, roles/schemes/grants/project-authz komutları
 │                               (her biri aynı tx'te tam 1 `authz.changed`), provisioning
 ├── infrastructure/             drizzle-authz-repository (5 tablo; tek dokunan dosya), redis-cache-store (ioredis), memory-cache-store,
-│                               l1-cache, outbox-adapter, stub-projects-port, pg-errors
-├── events/                     authz.cache-invalidator, authz.referential-cleanup, createAuthzConsumers (worker)
+│                               l1-cache, stub-projects-port, pg-errors
+├── events/                     authz.cache-invalidator, authz.referential-cleanup, buildAuthzConsumers (adaptörler dışarıdan)
 ├── http/routes.ts              registerAuthzRoutes(app, { db, authz }) — /permissions, /project-roles, /permission-schemes[/default|/:id/grants],
 │                               /projects/:idOrKey/{permission-scheme,roles,roles/:roleId/actors,permissions/me}, /me/browsable-projects
-└── testing/                    @orbit/authz/testing: in-memory repo/db/outbox, fake identity/projects port'ları, Ek A dünyası (buildWorld,
+└── testing/                    @orbit/authz/testing: createTestAuthz (→ authz, repo, outbox), buildTestAuthzConsumers,
+                                provisionTenantDefaultsWith, in-memory repo/db, fake identity/projects port'ları, Ek A dünyası (buildWorld,
                                 effectiveRulesFor oracle'ı, loadMatrix), seedWorldStore / seedWorldWithCommands
 ```
 

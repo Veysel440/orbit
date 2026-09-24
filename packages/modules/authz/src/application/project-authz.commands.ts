@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError, isUuid } from '@orbit/core';
 import {
   AssignSchemeInput,
   InitProjectInput,
@@ -16,6 +16,11 @@ import { publishAuthzChanged } from './events.js';
 import { requireScheme } from './schemes.commands.js';
 
 export interface ProjectAuthzApi {
+  /**
+   * http `:projectIdOrKey` → id: uuid ise olduğu gibi (varlık kontrolü yok — K8), değilse
+   * `ProjectsReadPort.findByKey` (yoksa 404). Yetki denetimi yapmaz; "önce yetki" sırası BL-101'de.
+   */
+  resolveProjectId(ctx: CommandCtx, idOrKey: string): Promise<string>;
   /** `{ schemeId, inherited }` — satır yoksa tenant varsayılanı (`inherited: true`). Yetki: `project.browse` (aktör projeyi göremiyorsa 404). */
   getScheme(ctx: CommandCtx, projectId: string): Promise<ProjectSchemeDto>;
   assignScheme(
@@ -89,6 +94,13 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
   }
 
   return {
+    async resolveProjectId(ctx, idOrKey) {
+      if (isUuid(idOrKey)) return idOrKey;
+      const project = await deps.projects.findByKey(ctx.tx, idOrKey);
+      if (!project) throw new NotFoundError('Project not found');
+      return project.id;
+    },
+
     async getScheme(ctx, rawProjectId) {
       const projectId = parseOrThrow(ProjectId, rawProjectId, 'Geçersiz proje id');
       await decisions.assert(ctx, ctx.actor, 'project.browse', { projectId });

@@ -837,15 +837,22 @@ function countRepoCalls(repo: IdentityRepository): CountedRepo {
 
 describe('groups.listMembers — no N+1 (repo call counter)', () => {
   it('one findById + one listMembers per page with limit + 1; members.find and groups.memberIds are never called', async () => {
-    // Arrange
-    const world = createWorld();
+    // Arrange — sayaç kurulumda sarılır; tohumlama store'a doğrudan yazar → sayaç yalnızca use-case çağrılarını görür
+    const counters: CountedRepo[] = [];
+    const world = createWorld({
+      wrapRepo: (repo) => {
+        const counter = countRepoCalls(repo);
+        counters.push(counter);
+        return counter.repo;
+      },
+    });
+    const [counted] = counters;
+    if (counted === undefined) throw new Error('wrapRepo was not applied');
     const admin = world.addUser({ email: 'admin@acme.test', isTenantAdmin: true });
     const groupId = uuidv7();
     putGroup(world, { id: groupId, name: 'qa' });
     const ids = Array.from({ length: 25 }, () => world.addUser({})).sort();
     for (const id of ids) putGroupMember(world, groupId, id);
-    const counted = countRepoCalls(world.deps.repo);
-    world.deps.repo = counted.repo; // `bind(deps, fn)` deps nesnesini paylaşır → sayaç gerçek çağrıları görür
     const ctx = world.ctxFor(admin);
     // Act
     const first = await world.identity.groups.listMembers(ctx, groupId, { limit: 10 });

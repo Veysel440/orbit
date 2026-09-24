@@ -1,10 +1,15 @@
 import { FixedClock, silentLogger, uuidv7, type Logger } from '@orbit/core';
 import type { MembershipStatus, UserKind } from '@orbit/contracts';
 
-import type { IdentityDeps, OidcPort } from '../../src/application/ports.js';
+import type {
+  FlowCookieCodec,
+  IdentityRepository,
+  OidcPort,
+  TenantProvisioningPort,
+} from '../../src/application/ports.js';
 import type { CommandCtx } from '../../src/application/context.js';
-import { DEFAULT_SESSION_POLICY } from '../../src/domain/session.js';
-import { createIdentity, type IdentityModule } from '../../src/index.js';
+import type { SessionPolicy } from '../../src/domain/session.js';
+import type { IdentityModule } from '../../src/index.js';
 import {
   createFakeOidcPort,
   createInMemoryDb,
@@ -13,6 +18,7 @@ import {
   createInMemoryStore,
   createPlainFlowCookieCodec,
   createTestCursorCodec,
+  createTestIdentity,
   fakeTx,
   TEST_CSRF_KEY,
   type FakeOidcPort,
@@ -22,7 +28,12 @@ import {
 
 export interface World {
   identity: IdentityModule;
-  deps: IdentityDeps;
+  /** Modülün kullandığı repository (`wrapRepo` verildiyse sarılmış hali). */
+  repo: IdentityRepository;
+  /** Birleştirilmiş, dondurulmuş politika — değiştirmek için `createWorld({ sessionPolicy })`. */
+  sessionPolicy: Readonly<SessionPolicy>;
+  /** Modüle verilen flow çerez codec'i (şifrelemesiz) — testler çerezi açıp sahteleyebilsin. */
+  flowCookie: FlowCookieCodec;
   store: InMemoryIdentityStore;
   outbox: InMemoryOutbox;
   oidc: FakeOidcPort;
@@ -86,21 +97,31 @@ export interface CreateWorldOptions {
    * `buildAuthorizationUrl`/`issueCode`'u ve `world.oidc.lastRequest` çalışmaya devam eder (kapanış aynı nesne).
    */
   oidc?: (fake: FakeOidcPort) => OidcPort;
+  /** `DEFAULT_SESSION_POLICY` üzerine birleştirilir (ör. `{ maxPerUser: 2 }`). */
+  sessionPolicy?: Partial<SessionPolicy>;
+  /** Tenant provisioning portu (authz M7-P3); verilmezse modülün no-op + warn varsayılanı. */
+  provisioning?: TenantProvisioningPort;
+  /** Varsayılan `TEST_CSRF_KEY`; kopya iddiası için çağıranın kendi dizisi. */
+  csrfKey?: Uint8Array;
+  /** In-memory repository'yi modüle vermeden önce sarar (ör. çağrı sayacı); `world.repo` sarılmış halidir. */
+  wrapRepo?: (repo: IdentityRepository) => IdentityRepository;
 }
 
 export function createWorld(options: CreateWorldOptions = {}): World {
   const store = createInMemoryStore();
-  const outbox = createInMemoryOutbox();
-  const oidc = createFakeOidcPort();
   const clock = new FixedClock('2026-09-15T09:00:00.000Z');
+  const outbox = createInMemoryOutbox({ clock });
+  const oidc = createFakeOidcPort();
   const db = createInMemoryDb();
-  const identity = createIdentity({
+  const flowCookie = createPlainFlowCookieCodec(() => clock.now());
+  const baseRepo = createInMemoryIdentityRepository(store);
+  const { identity, repo, sessionPolicy } = createTestIdentity({
     clock,
     log: options.log ?? silentLogger,
     oidc: options.oidc ? options.oidc(oidc) : oidc,
-    flowCookie: createPlainFlowCookieCodec(() => clock.now()),
+    flowCookie,
     cursors: createTestCursorCodec(),
-    csrfKey: TEST_CSRF_KEY,
+    csrfKey: options.csrfKey ?? TEST_CSRF_KEY,
     oidcSettings: {
       redirectUri: 'http://localhost:4000/auth/oidc/callback',
       scopes: 'openid email profile',
@@ -108,9 +129,10 @@ export function createWorld(options: CreateWorldOptions = {}): World {
     },
     webUrl: 'http://localhost:3000',
     devLoginEnabled: options.devLogin ?? true,
-    repo: createInMemoryIdentityRepository(store),
+    repo: options.wrapRepo ? options.wrapRepo(baseRepo) : baseRepo,
     outbox: outbox.port,
-    sessionPolicy: { ...DEFAULT_SESSION_POLICY },
+    sessionPolicy: options.sessionPolicy,
+    provisioning: options.provisioning,
   });
 
   const tenantId = uuidv7();
@@ -128,7 +150,9 @@ export function createWorld(options: CreateWorldOptions = {}): World {
 
   const world: World = {
     identity,
-    deps: identity.deps,
+    repo,
+    sessionPolicy,
+    flowCookie,
     store,
     outbox,
     oidc,

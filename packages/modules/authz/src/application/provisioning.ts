@@ -1,4 +1,4 @@
-import { ConflictError, uuidv7, type Clock } from '@orbit/core';
+import { ConflictError, uuidv7, type Clock, type OutboxPort } from '@orbit/core';
 import type { BuiltinRoleKey } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
@@ -7,7 +7,7 @@ import { BUILTIN_ROLES, type ProjectRole } from '../domain/role.js';
 import type { Grant, PermissionScheme } from '../domain/scheme.js';
 import { authzCtx, type AuthzCtx } from './context.js';
 import { publishAuthzChanged } from './events.js';
-import type { AuthzRepository, OutboxPort } from './ports.js';
+import type { AuthzRepository } from './ports.js';
 
 export interface ProvisionParams {
   tenantId: string;
@@ -24,7 +24,7 @@ export interface ProvisionResult {
 export interface ProvisionDeps {
   clock: Clock;
   repo: AuthzRepository;
-  outbox: OutboxPort;
+  outbox: OutboxPort<TenantTx>;
 }
 
 /**

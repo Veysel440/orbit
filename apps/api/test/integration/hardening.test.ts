@@ -110,7 +110,7 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
       statementTimeoutMs: 200,
       idleInTransactionTimeoutMs: 10_000,
     });
-    const { identity, cookies } = wireIdentity({
+    const { identity, cookies, identityHttp } = wireIdentity({
       config,
       log: silentLogger,
       oidc: createFakeOidcPort(),
@@ -121,7 +121,7 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
       identity,
       cache: createMemoryCacheStore(systemClock),
     });
-    const base = { db, identity, authz, cookies };
+    const base = { db, identity, authz, cookies, identityHttp };
 
     app = await buildApp({
       logger: false,

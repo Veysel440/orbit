@@ -29,7 +29,7 @@ describe('members.lockAdminGuard advisory lock (BL-72)', () => {
   it('inside db.tenant() it holds the (726510007, hashtext(tenantId)) advisory lock, visible from another connection', async () => {
     // Arrange
     const t = await h.createTenant();
-    const repo = h.identity.deps.repo;
+    const repo = h.repo;
 
     // Act
     const locks = await h.db.tenant(t.tenantId, async (tx) => {
@@ -48,7 +48,7 @@ describe('members.lockAdminGuard advisory lock (BL-72)', () => {
 
   it('outside a tenant transaction (raw tx, no handle, no GUC) it throws instead of silently skipping the lock', async () => {
     // Arrange
-    const repo = h.identity.deps.repo;
+    const repo = h.repo;
 
     // Act
     const attempt = h.db.db.transaction((raw) =>
@@ -61,7 +61,7 @@ describe('members.lockAdminGuard advisory lock (BL-72)', () => {
 
   it("with an empty app.tenant_id GUC (pooled connection after a tenant tx) it throws instead of locking hashtext('')", async () => {
     // Arrange
-    const repo = h.identity.deps.repo;
+    const repo = h.repo;
 
     // Act
     const attempt = h.db.db.transaction(async (raw) => {

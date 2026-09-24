@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, uuidv7 } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
 import {
   IDENTITY_EVENTS,
   InviteMemberInput,
@@ -156,6 +156,45 @@ export async function updateMember(
   if (nextStatus === 'suspended' && member.status !== 'suspended') patch.suspendedAt = now;
   if (nextStatus === 'active' && member.status !== 'active') patch.suspendedAt = null;
   const updated = await deps.repo.members.update(ctx.tx, userId, patch);
+  if (!updated) throw new NotFoundError('Member not found');
+
+  await deps.outbox.publish(
+    ctx.tx,
+    eventFrom(ctx, {
+      aggregateType: 'tenant_member',
+      aggregateId: userId,
+      eventType: IDENTITY_EVENTS.memberUpdated,
+      payload: memberUpdatedPayload(userId, updated, member),
+    }),
+  );
+  return toMemberDto({ ...updated, user: member.user }, true);
+}
+
+/**
+ * Davetliyi login beklemeden aktifleştirir (seed/CLI; HTTP yok). Login'deki aktivasyonla aynı sonuç: `joinedAt`
+ * yazılır ve `tenant_member.updated` yayınlanır (authz cache-invalidator görür). Zaten aktifse no-op; askıdaki
+ * üye buradan aktifleşmez (geri alma `updateMember`'ın işi).
+ */
+export async function activateMember(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  userId: string,
+): Promise<MemberDto> {
+  assertTenantAdmin(ctx);
+  const member = await requireMember(deps, ctx, userId);
+  if (member.status === 'active') return toMemberDto(member, true);
+  if (member.status !== 'invited') {
+    throw new ValidationError('Yalnızca davetli üye aktifleştirilir', [
+      { path: 'status', message: `${member.status} → active bu yoldan yapılmaz` },
+    ]);
+  }
+
+  const now = deps.clock.now();
+  const updated = await deps.repo.members.update(ctx.tx, userId, {
+    status: 'active',
+    joinedAt: now,
+    updatedAt: now,
+  });
   if (!updated) throw new NotFoundError('Member not found');
 
   await deps.outbox.publish(

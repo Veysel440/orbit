@@ -4,16 +4,21 @@ import { resolveTestDbUrls } from '@orbit/db/testing';
 import postgres, { type Sql } from 'postgres';
 
 import {
-  createIdentity,
   createJweFlowCookieCodec,
   createOpenIdClientAdapter,
+  type IdentityJobs,
   type IdentityModule,
+  type SessionPolicy,
 } from '../../src/index.js';
 import {
   TEST_CSRF_KEY,
   createTestCursorCodec,
+  createTestIdentity,
   startMockIdp,
+  type CreateTestIdentityOptions,
+  type IdentityRepository,
   type MockIdp,
+  type TestIdentity,
 } from '../../src/testing/index.js';
 import { IDENTITY_TEST_DB } from './global-setup.js';
 
@@ -26,7 +31,18 @@ export interface Harness {
   truth: Sql;
   idp: MockIdp;
   identity: IdentityModule;
+  /** Worker işleri — üretimdeki `createIdentityJobs` ile aynı iç fonksiyon (bu harness'ın repo/saatiyle). */
+  jobs: IdentityJobs;
+  /** Modülün kullandığı Drizzle repository (repository sözleşmesini doğrudan sınayan testler için). */
+  repo: IdentityRepository;
+  /** Birleştirilmiş, dondurulmuş oturum politikası; `issueTestSession(h, …)` bunu okur. */
+  sessionPolicy: Readonly<SessionPolicy>;
   clock: FixedClock;
+  /**
+   * Aynı kurulum seçenekleriyle (+ `overrides`) AYRI bir modül örneği — ör. başarısız provisioning portu.
+   * Varsayılan adaptörler (Drizzle + `createOutboxPublisher`) harness'ınkiyle aynı türdendir.
+   */
+  buildIdentity(overrides?: Partial<CreateTestIdentityOptions>): TestIdentity;
   /** Benzersiz slug/e-posta uzayı (dosyalar sıralı ama tablolar global). */
   ns: string;
   createTenant(input?: {
@@ -49,7 +65,7 @@ export async function createHarness(
   const clock = new FixedClock('2026-09-15T10:00:00.000Z');
   const ns = uuidv7().slice(-8);
 
-  const identity = createIdentity({
+  const baseOptions: CreateTestIdentityOptions = {
     clock,
     log: silentLogger,
     oidc: createOpenIdClientAdapter({
@@ -70,14 +86,21 @@ export async function createHarness(
     },
     webUrl: WEB_URL,
     devLoginEnabled: options.devLogin ?? true,
-  });
+  };
+  const buildIdentity = (overrides: Partial<CreateTestIdentityOptions> = {}): TestIdentity =>
+    createTestIdentity({ ...baseOptions, ...overrides });
+  const { identity, jobs, repo, sessionPolicy } = buildIdentity();
 
   return {
     db,
     truth,
     idp,
     identity,
+    jobs,
+    repo,
+    sessionPolicy,
     clock,
+    buildIdentity,
     ns,
     async createTenant(input = {}) {
       const slug = input.slug ?? `t${ns}${uuidv7().slice(-4)}`;

@@ -1,3 +1,4 @@
+import { ForbiddenError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
 import { IDENTITY_EVENTS } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
@@ -155,6 +156,172 @@ describe('members', () => {
     const asBob = await world.identity.members.list(world.ctxFor(bob), { q: 'user1' });
     expect(asBob.items).toHaveLength(1);
     expect(asBob.items[0]?.user).not.toHaveProperty('email');
+  });
+});
+
+/**
+ * `members.activate` (seed/CLI yolu, HTTP yok) — A2 security MEDIUM davranış kilidi: yalnızca tenant admin (token ise
+ * `admin` scope), yalnızca `invited → active`; askı/aktif/bilinmeyen durumlar yan etkisiz.
+ */
+describe('members.activate', () => {
+  const ACTIVATED_AT = '2026-09-15T10:00:00.000Z';
+
+  function memberRow(world: ReturnType<typeof createWorld>, userId: string) {
+    const row = world.store.members.get(`${world.tenantId}:${userId}`);
+    return row ? { ...row } : undefined;
+  }
+
+  it('a non-admin member activating an invitee gets ForbiddenError(TENANT_ADMIN_REQUIRED); the invitee stays invited and nothing is published', async () => {
+    // Arrange
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const invitee = world.addUser({ email: 'erin@acme.test', status: 'invited' });
+    const before = memberRow(world, invitee);
+
+    // Act
+    const attempt = world.identity.members.activate(world.ctxFor(bob), invitee);
+
+    // Assert
+    await expect(attempt).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(attempt).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      details: { reason: 'TENANT_ADMIN_REQUIRED' },
+    });
+    expect(memberRow(world, invitee)).toEqual(before);
+    expect(world.outbox.events).toEqual([]);
+  });
+
+  it.each([['read'], ['write']] as const)(
+    'a tenant admin acting through an api token with only the %s scope gets ForbiddenError(TENANT_ADMIN_REQUIRED); the invitee stays invited',
+    async (scope) => {
+      // Arrange
+      const world = createWorld();
+      const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+      const invitee = world.addUser({ email: 'erin@acme.test', status: 'invited' });
+      const before = memberRow(world, invitee);
+      const tokenCtx = world.ctxFor(admin, {
+        actor: { userId: admin, kind: 'api_token', tokenScopes: [scope] },
+      });
+
+      // Act
+      const attempt = world.identity.members.activate(tokenCtx, invitee);
+
+      // Assert
+      await expect(attempt).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(attempt).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        details: { reason: 'TENANT_ADMIN_REQUIRED' },
+      });
+      expect(memberRow(world, invitee)).toEqual(before);
+      expect(world.outbox.events).toEqual([]);
+    },
+  );
+
+  it('activating a suspended member is a ValidationError; the row is unchanged and nothing is published', async () => {
+    // Arrange
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const suspended = world.addUser({ email: 'sam@acme.test', status: 'suspended' });
+    const before = memberRow(world, suspended);
+    world.clock.set(ACTIVATED_AT);
+
+    // Act
+    const attempt = world.identity.members.activate(world.ctxFor(admin), suspended);
+
+    // Assert
+    await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+    await expect(attempt).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect(memberRow(world, suspended)).toEqual(before);
+    expect(world.outbox.events).toEqual([]);
+  });
+
+  it('activating an already active member is a no-op: returns the current DTO, row untouched, nothing published', async () => {
+    // Arrange
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const bob = world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+    const before = memberRow(world, bob);
+    world.clock.set(ACTIVATED_AT);
+
+    // Act
+    const dto = await world.identity.members.activate(world.ctxFor(admin), bob);
+
+    // Assert
+    expect(dto).toEqual({
+      user: { id: bob, name: 'Bob', avatarUrl: null, kind: 'user', email: 'bob@acme.test' },
+      status: 'active',
+      isTenantAdmin: false,
+      invitedAt: '2026-09-15T09:00:00.000Z',
+      joinedAt: '2026-09-15T09:00:00.000Z',
+      suspendedAt: null,
+    });
+    expect(memberRow(world, bob)).toEqual(before);
+    expect(world.outbox.events).toEqual([]);
+  });
+
+  it('activating an invitee sets status active + joinedAt = now and publishes exactly one tenant_member.updated with the previous state', async () => {
+    // Arrange
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const invitee = world.addUser({
+      email: 'erin@acme.test',
+      name: 'Erin',
+      status: 'invited',
+      isTenantAdmin: true,
+    });
+    const before = memberRow(world, invitee);
+    world.clock.set(ACTIVATED_AT);
+
+    // Act
+    const dto = await world.identity.members.activate(world.ctxFor(admin), invitee);
+
+    // Assert
+    expect(dto).toEqual({
+      user: { id: invitee, name: 'Erin', avatarUrl: null, kind: 'user', email: 'erin@acme.test' },
+      status: 'active',
+      isTenantAdmin: true,
+      invitedAt: '2026-09-15T09:00:00.000Z',
+      joinedAt: ACTIVATED_AT,
+      suspendedAt: null,
+    });
+    expect(memberRow(world, invitee)).toEqual({
+      ...before,
+      status: 'active',
+      joinedAt: new Date(ACTIVATED_AT),
+      updatedAt: new Date(ACTIVATED_AT),
+    });
+    expect(world.outbox.events).toHaveLength(1);
+    // occurredAt/eventId altyapının (fake bugün duvar saati — BL-184); iddia komutun verdiği alanlarda
+    const { eventId: _eventId, occurredAt: _occurredAt, ...event } = world.outbox.events[0]!;
+    expect(event).toEqual({
+      tenantId: world.tenantId,
+      aggregateType: 'tenant_member',
+      aggregateId: invitee,
+      eventType: IDENTITY_EVENTS.memberUpdated,
+      schemaVersion: 1,
+      payload: {
+        userId: invitee,
+        status: 'active',
+        isTenantAdmin: true,
+        previous: { status: 'invited', isTenantAdmin: true },
+      },
+      actorId: admin,
+      requestId: 'req-1',
+    });
+  });
+
+  it('activating an unknown user id is a NotFoundError and publishes nothing', async () => {
+    // Arrange
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+
+    // Act
+    const attempt = world.identity.members.activate(world.ctxFor(admin), uuidv7());
+
+    // Assert
+    await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
+    await expect(attempt).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(world.outbox.events).toEqual([]);
   });
 });
 
@@ -351,11 +518,15 @@ describe('api tokens', () => {
   });
 });
 
+// BL-46 karakterizasyonu: createApiToken'daki inline kurallar (expiry penceresi, ≤ 50 aktif, aktif üye) domain'e
+// taşınmadan ÖNCEKİ davranış; refactor sonrası değişmeden yeşil kalmalı. Geçmiş tarih ve 2030 reddi yukarıda.
+
 describe('tenants', () => {
   it('createTenant provisions inside the same tenant tx and invites the admin', async () => {
-    const world = createWorld();
     const calls: string[] = [];
-    world.deps.provisioning = { provision: async (_tx, p) => void calls.push(p.tenantId) };
+    const world = createWorld({
+      provisioning: { provision: async (_tx, p) => void calls.push(p.tenantId) },
+    });
     const result = await world.identity.tenants.create(world.db, {
       slug: 'Globex',
       name: 'Globex',

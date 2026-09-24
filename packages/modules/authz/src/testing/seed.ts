@@ -1,7 +1,8 @@
 import type { DbConnection } from '@orbit/db';
 
 import type { CommandCtx } from '../application/context.js';
-import type { AuthzModule } from '../index.js';
+import type { AuthzRepository } from '../application/ports.js';
+import type { AuthzModule } from '../module.js';
 import { normalizeCondition } from '../domain/condition.js';
 import {
   createFakeIdentityState,
@@ -122,13 +123,15 @@ export function seedWorldStore(
 /**
  * Dünyayı KOMUTLARLA kurar (integration §11.2 #5; in-memory ile de çalışır): provisioning (3 rol + Default
  * + Ek B) → Locked/Empty scheme'leri → grant'ler → atamalar → rol aktörleri. Provisioning'in ürettiği
- * rol/Default id'leri dünyaya geri yazılır. Aktör: alice (tenant admin).
+ * rol/Default id'leri dünyaya geri yazılır. Aktör: alice (tenant admin). `target` = `createTestAuthz` çıktısı
+ * (stale aktör satırı komutsuz, doğrudan repository ile yazılır).
  */
 export async function seedWorldWithCommands(
   world: World,
-  authz: AuthzModule,
+  target: { authz: AuthzModule; repo: AuthzRepository },
   db: DbConnection,
 ): Promise<void> {
+  const { authz, repo } = target;
   const alice = world.users.alice;
   const provisioned = await db.tenant(world.tenantId, (tx) =>
     authz.provisionTenantDefaults(tx, { tenantId: world.tenantId, actorId: alice }),
@@ -187,7 +190,7 @@ export async function seedWorldWithCommands(
           .filter(isStale)
           .map((ra) => ({ type: ra.actor.type, id: actorId(world, ra.actor) }));
         if (stale.length > 0) {
-          await authz.deps.repo.roleActors.insertMany(
+          await repo.roleActors.insertMany(
             ctx,
             world.projects[p].id,
             world.roles[r].id,

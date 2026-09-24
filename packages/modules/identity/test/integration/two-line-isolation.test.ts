@@ -83,7 +83,7 @@ async function seedVictim(): Promise<Victim> {
     revokedAt: null,
   };
   const groupId = uuidv7();
-  const repo = h.identity.deps.repo;
+  const repo = h.repo;
   await h.db.tenant(b.tenantId, async (tx) => {
     await repo.sessions.insert(tx, session);
     await repo.apiTokens.insert(tx, token);
@@ -110,7 +110,7 @@ async function seedVictim(): Promise<Victim> {
 async function attackerAndVictim() {
   const a = await h.createTenant();
   const victim = await seedVictim();
-  const repo = h.identity.deps.repo;
+  const repo = h.repo;
   const asA = <T>(fn: (tx: Parameters<Parameters<Harness['db']['tenant']>[1]>[0]) => Promise<T>) =>
     h.db.tenant(a.tenantId, fn);
   return { a, victim, repo, asA };

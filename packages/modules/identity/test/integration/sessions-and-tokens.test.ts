@@ -12,6 +12,7 @@ import { createHarness, type Harness } from './harness.js';
  *
  * `identity.test.ts:#12` purge testine dokunulmaz: buradaki testler kendi tenant'larını üretir,
  * iş kendi tenant'ıyla sınırlı `repo.sessions.purge` üzerinden ölçülür.
+
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -58,7 +59,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
 
   const insertSessions = (tenantId: string, rows: SessionRecord[]) =>
     h.db.tenant(tenantId, async (tx) => {
-      for (const row of rows) await h.identity.deps.repo.sessions.insert(tx, row);
+      for (const row of rows) await h.repo.sessions.insert(tx, row);
     });
 
   /** Job'un yaptığını yapar: tur başına ayrı tx, `done` gelene kadar (BL-49). */
@@ -73,7 +74,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
   };
 
   const purgeRound = (tenantId: string, limit: number) =>
-    h.db.tenant(tenantId, (tx) => h.identity.deps.repo.sessions.purgeBatch(tx, before, limit));
+    h.db.tenant(tenantId, (tx) => h.repo.sessions.purgeBatch(tx, before, limit));
 
   const remainingIds = async (tenantId: string) => {
     const rows = await h.truth<{ id: string }[]>`
@@ -125,7 +126,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
     let deleted: number;
     let statements: number;
     try {
-      const result = await h.identity.jobs.purgeExpiredSessions(h.db, { batchSize: 10 });
+      const result = await h.jobs.purgeExpiredSessions(h.db, { batchSize: 10 });
       deleted = result.deleted;
       const [counted] = await h.truth<
         { count: number }[]
@@ -203,7 +204,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
     const eligibleBefore = await eligible();
 
     // Act
-    const result = await h.identity.jobs.purgeExpiredSessions(h.db);
+    const result = await h.jobs.purgeExpiredSessions(h.db);
 
     // Assert
     expect({ deleted: result.deleted, left: await eligible() }).toEqual({
@@ -236,7 +237,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
 
   const insertTokens = (tenantId: string, rows: ApiTokenRecord[]) =>
     h.db.tenant(tenantId, async (tx) => {
-      for (const row of rows) await h.identity.deps.repo.apiTokens.insert(tx, row);
+      for (const row of rows) await h.repo.apiTokens.insert(tx, row);
     });
 
   it('#18 listForUser returns only active tokens, newest first', async () => {
@@ -260,7 +261,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
 
     // Act
     const listed = await h.db.tenant(t.tenantId, (tx) =>
-      h.identity.deps.repo.apiTokens.listForUser(tx, t.adminUserId),
+      h.repo.apiTokens.listForUser(tx, t.adminUserId),
     );
 
     // Assert
@@ -287,7 +288,7 @@ describe('identity sessions purge + api token listing (real Postgres)', () => {
 
     // Act
     const listed = await h.db.tenant(t.tenantId, (tx) =>
-      h.identity.deps.repo.apiTokens.listForUser(tx, bob.user.id),
+      h.repo.apiTokens.listForUser(tx, bob.user.id),
     );
 
     // Assert

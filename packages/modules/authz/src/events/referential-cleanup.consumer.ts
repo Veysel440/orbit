@@ -1,16 +1,16 @@
-import { defineConsumer, type ConsumerDefinition } from '@orbit/core';
+import { defineConsumer, type ConsumerDefinition, type OutboxPort } from '@orbit/core';
 import { IDENTITY_EVENTS, type CleanupCause } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { z } from 'zod';
 
 import { authzCtx } from '../application/context.js';
 import { publishAuthzChanged } from '../application/events.js';
-import type { AuthzRepository, OutboxPort } from '../application/ports.js';
+import type { AuthzRepository } from '../application/ports.js';
 import { PROJECT_EVENTS } from '../domain/invalidation.js';
 
 export interface ReferentialCleanupDeps {
   repo: AuthzRepository;
-  outbox: OutboxPort;
+  outbox: OutboxPort<TenantTx>;
 }
 
 export const REFERENTIAL_CLEANUP_NAME = 'authz.referential-cleanup';

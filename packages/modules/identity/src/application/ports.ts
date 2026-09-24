@@ -1,4 +1,4 @@
-import type { Clock, CursorCodec, DomainEventInput, EventEnvelope, Logger } from '@orbit/core';
+import type { Clock, CursorCodec, Logger, OutboxPort } from '@orbit/core';
 import type { MembershipStatus, TokenScope, UserKind } from '@orbit/contracts';
 import type { GlobalExecutor, TenantTx } from '@orbit/db';
 
@@ -274,13 +274,6 @@ export interface TenantProvisioningPort {
   provision(tx: TenantTx, params: { tenantId: string; actorId: string | null }): Promise<void>;
 }
 
-export interface OutboxPort {
-  publish<TPayload>(
-    tx: TenantTx,
-    input: DomainEventInput<TPayload>,
-  ): Promise<EventEnvelope<TPayload>>;
-}
-
 export interface OidcSettings {
   redirectUri: string;
   /** Boşlukla ayrılmış scope'lar; varsayılan `openid email profile`. */
@@ -293,7 +286,7 @@ export interface IdentityDeps {
   clock: Clock;
   log: Logger;
   repo: IdentityRepository;
-  outbox: OutboxPort;
+  outbox: OutboxPort<TenantTx>;
   /** Liste cursor'ları (ADR-0007): composition root `HKDF(AUTH_SECRET, 'orbit-cursor-v1')`; testte sabit anahtar. */
   cursors: CursorCodec;
   /** Oturuma bağlı CSRF token anahtarı (ADR-0005 E1): `HKDF(AUTH_SECRET, 'orbit-csrf-v1')`, ≥ 32 bayt. */

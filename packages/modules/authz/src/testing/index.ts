@@ -8,15 +8,24 @@ export {
   createInMemoryAuthzRepository,
   createInMemoryAuthzStore,
   createInMemoryDb,
-  createInMemoryOutbox,
   fakeTx,
   resolveTenant,
   tenantOf,
   type FakeIdentityState,
   type FakeProjectsState,
   type InMemoryAuthzStore,
-  type InMemoryOutbox,
 } from './in-memory.js';
+// outbox fake'i tek kopya (BL-02): @orbit/db/testing; burada kolaylık yeniden dışa açımı
+export { createInMemoryOutbox, type InMemoryOutbox } from '@orbit/db/testing';
+export {
+  buildTestAuthzConsumers,
+  createTestAuthz,
+  createTestTenantProvisioningPort,
+  provisionTenantDefaultsWith,
+  type CreateTestAuthzOptions,
+  type TestAuthz,
+} from './factory.js';
+export type { AuthzRepository } from '../application/ports.js';
 export { seedWorldPorts, seedWorldStore, seedWorldWithCommands } from './seed.js';
 export {
   DEFAULT_GRANTS,

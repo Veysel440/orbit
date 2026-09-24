@@ -71,7 +71,8 @@ export default [
                 'Modüllere yalnızca public API üzerinden erişilir: `@orbit/<paket>` (src/index.ts). Derin import yasak (ADR-0001).',
             },
             {
-              group: ['@orbit/*/testing', '**/testing/index.js', '**/testing/index.ts'],
+              // `../testing/factory.js` gibi göreli yollar da (A2 review: test fabrikası Drizzle+yayıncı bağlar)
+              group: ['@orbit/*/testing', '@orbit/*/testing/*', '**/testing/*'],
               message:
                 'Test yardımcıları (`@orbit/<paket>/testing`: sabit anahtar, sahte port) üretim koduna giremez.',
             },

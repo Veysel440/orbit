@@ -1,4 +1,4 @@
-import { uuidv7 } from '@orbit/core';
+import { NotFoundError, uuidv7 } from '@orbit/core';
 import { IDENTITY_EVENTS } from '@orbit/contracts';
 import { drizzleTx, schema } from '@orbit/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -37,22 +37,13 @@ describe('identity — real Postgres + mock IdP', () => {
       h.identity.tenants.create(h.db, { slug: t.slug, name: 'dup', admin: { email: 'x@x.test' } }),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
-    const failing = {
-      ...h.identity.deps,
+    const slug = `fail${h.ns}`;
+    const { identity: broken } = h.buildIdentity({
       provisioning: {
         provision: async () => {
           throw new Error('authz down');
         },
       },
-    };
-    const slug = `fail${h.ns}`;
-    const { createIdentity } = await import('../../src/index.js');
-    const broken = createIdentity({
-      ...failing,
-      repo: failing.repo,
-      outbox: failing.outbox,
-      oidcSettings: failing.oidcSettings,
-      webUrl: failing.webUrl,
     });
     await expect(
       broken.tenants.create(h.db, { slug, name: 'x', admin: { email: `a-${slug}@x.test` } }),
@@ -418,7 +409,7 @@ describe('identity — real Postgres + mock IdP', () => {
   it('#12 purge job deletes expired/revoked sessions older than retention across tenants; test session helper works', async () => {
     const t = await h.createTenant();
     await oidcLogin(h, t.slug, { sub: `p-admin-${t.slug}`, email: t.adminEmail });
-    const fresh = await issueTestSession(h.identity.deps, h.db, {
+    const fresh = await issueTestSession(h, h.db, {
       tenantId: t.tenantId,
       userId: t.adminUserId,
     });
@@ -429,12 +420,12 @@ describe('identity — real Postgres + mock IdP', () => {
     );
     expect(freshAuth.state).toMatchObject({ kind: 'session', sessionId: fresh.sessionId });
 
-    const old = await issueTestSession(h.identity.deps, h.db, {
+    const old = await issueTestSession(h, h.db, {
       tenantId: t.tenantId,
       userId: t.adminUserId,
     });
     await h.truth`UPDATE sessions SET expires_at = ${new Date('2020-01-01T00:00:00Z')} WHERE id = ${old.sessionId}`;
-    const result = await h.identity.jobs.purgeExpiredSessions(h.db);
+    const result = await h.jobs.purgeExpiredSessions(h.db);
     expect(result.deleted).toBeGreaterThanOrEqual(1);
     expect(await h.truth`SELECT 1 FROM sessions WHERE id = ${old.sessionId}`).toHaveLength(0);
     expect(await h.truth`SELECT 1 FROM sessions WHERE id = ${fresh.sessionId}`).toHaveLength(1);
@@ -443,7 +434,7 @@ describe('identity — real Postgres + mock IdP', () => {
   it('#3b sliding last_seen_at: touch runs outside the auth tx only past the interval', async () => {
     const t = await h.createTenant();
     await oidcLogin(h, t.slug, { sub: `t-admin-${t.slug}`, email: t.adminEmail });
-    const s = await issueTestSession(h.identity.deps, h.db, {
+    const s = await issueTestSession(h, h.db, {
       tenantId: t.tenantId,
       userId: t.adminUserId,
     });
@@ -451,13 +442,58 @@ describe('identity — real Postgres + mock IdP', () => {
     expect(
       (await h.identity.auth.authenticate(h.db, { cookie: s.cookieValue }, soon)).touch,
     ).toBeNull();
-    const later = new Date(
-      h.clock.now().getTime() + h.identity.deps.sessionPolicy.touchIntervalMs + 1,
-    );
+    const later = new Date(h.clock.now().getTime() + h.sessionPolicy.touchIntervalMs + 1);
     const result = await h.identity.auth.authenticate(h.db, { cookie: s.cookieValue }, later);
     expect(result.touch).not.toBeNull();
     await result.touch!();
     const [row] = await h.truth`SELECT last_seen_at FROM sessions WHERE id = ${s.sessionId}`;
     expect(new Date(row?.last_seen_at as string).getTime()).toBe(later.getTime());
+  });
+
+  it("#14 members.activate across tenants: tenant B's admin activating tenant A's invitee → NotFoundError; A's row and outbox are unchanged (migrator truth), A's own admin can still activate it", async () => {
+    // Arrange — createTenant'ın admini `invited` (login bekliyor)
+    const a = await h.createTenant();
+    const b = await h.createTenant();
+    const memberOfA = () => h.truth<{ status: string; joined_at: Date | null }[]>`
+      SELECT status, joined_at FROM tenant_members
+      WHERE tenant_id = ${a.tenantId} AND user_id = ${a.adminUserId}`;
+    const eventsOfA = await h.outboxEvents(a.tenantId);
+    const eventsOfB = await h.outboxEvents(b.tenantId);
+
+    // Act
+    const attempt = h.db.tenant(b.tenantId, (tx) =>
+      h.identity.members.activate(
+        commandCtx(ctxFor(b.tenantId, b.adminUserId, true), tx),
+        a.adminUserId,
+      ),
+    );
+
+    // Assert
+    await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
+    await expect(attempt).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await memberOfA()).toEqual([{ status: 'invited', joined_at: null }]);
+    expect(await h.outboxEvents(a.tenantId)).toEqual(eventsOfA);
+    expect(await h.outboxEvents(b.tenantId)).toEqual(eventsOfB);
+
+    // Control — aynı id kendi tenant'ında aktifleşebilir (NotFound tenant sınırından geliyor, id'den değil)
+    await h.db.tenant(a.tenantId, (tx) =>
+      h.identity.members.activate(
+        commandCtx(ctxFor(a.tenantId, a.adminUserId, true), tx),
+        a.adminUserId,
+      ),
+    );
+    expect(await memberOfA()).toEqual([{ status: 'active', joined_at: h.clock.now() }]);
+    expect((await h.outboxEvents(a.tenantId)).slice(eventsOfA.length)).toEqual([
+      {
+        event_type: IDENTITY_EVENTS.memberUpdated,
+        aggregate_id: a.adminUserId,
+        payload: {
+          userId: a.adminUserId,
+          status: 'active',
+          isTenantAdmin: true,
+          previous: { status: 'invited', isTenantAdmin: true },
+        },
+      },
+    ]);
   });
 });

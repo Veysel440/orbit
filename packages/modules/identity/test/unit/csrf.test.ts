@@ -60,13 +60,19 @@ describe('csrf token (ADR-0005 E1) — pure domain', () => {
 
 describe('csrf token — module surface', () => {
   it('createIdentity validates the key, copies it, and exposes csrfTokenFor/verifyCsrf', () => {
-    const world = createWorld();
+    const callerKey = new Uint8Array(KEY); // çağıranın dizisi (TEST_CSRF_KEY ile aynı bayt: 0x0b × 32)
+    const world = createWorld({ csrfKey: callerKey });
     const token = world.identity.auth.csrfTokenFor(SESSION);
-    expect(token).toBe(csrfTokenFor(KEY, SESSION)); // TEST_CSRF_KEY = 0x0b × 32
+    expect(token).toBe(csrfTokenFor(KEY, SESSION));
     expect(world.identity.auth.verifyCsrf(SESSION, token)).toBe(true);
     expect(world.identity.auth.verifyCsrf(OTHER_SESSION, token)).toBe(false);
     expect(world.identity.auth.verifyCsrf(SESSION, undefined)).toBe(false);
-    expect(world.deps.csrfKey).not.toBe(KEY); // kopya: çağıranın dizisi değiştirilse etkilenmez
+    // kopya: kurulumdan sonra çağıranın dizisi değiştirilse modülün token'ı/doğrulaması etkilenmez
+    callerKey.fill(12);
+    expect(csrfTokenFor(callerKey, SESSION)).not.toBe(token); // mutasyon gerçekten anahtarı değiştirdi
+    expect(world.identity.auth.csrfTokenFor(SESSION)).toBe(token);
+    expect(world.identity.auth.verifyCsrf(SESSION, token)).toBe(true);
+    expect(world.identity.auth.verifyCsrf(SESSION, csrfTokenFor(callerKey, SESSION))).toBe(false);
   });
 
   it('me(): csrfToken for session auth, null for api tokens', async () => {

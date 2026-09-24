@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { OidcExchangeError } from '../../src/application/ports.js';
 import { parseSessionCookie } from '../../src/domain/credentials.js';
+import type { LoginClaims } from '../../src/domain/oidc-claims.js';
 import { createRecordingLogger, createWorld } from './helpers.js';
 
 const claimsFor = (
@@ -29,7 +30,7 @@ const userByEmail = (world: ReturnType<typeof createWorld>, email: string) =>
 /** start → (fake IdP code) → complete; callback query IdP'nin döndüreceği gibi kurulur. */
 async function loginVia(
   world: ReturnType<typeof createWorld>,
-  claims: ReturnType<typeof claimsFor>,
+  claims: LoginClaims,
   extras: { existingSessionCookie?: string; returnTo?: string } = {},
 ) {
   const start = await world.identity.auth.startLogin(world.db, {
@@ -57,7 +58,7 @@ describe('startLogin', () => {
     const url = new URL(result.redirectUrl);
     expect(url.searchParams.get('state')).toBe(world.oidc.lastRequest!.state);
     expect(url.searchParams.get('code_challenge')).toHaveLength(43);
-    const flow = await world.deps.flowCookie.open(result.flowCookieValue);
+    const flow = await world.flowCookie.open(result.flowCookieValue);
     expect(flow).toMatchObject({
       tenantId: world.tenantId,
       returnTo: '/boards/1',
@@ -136,7 +137,7 @@ describe('completeLogin', () => {
     const session = [...world.store.sessions.values()][0]!;
     expect(session.method).toBe('oidc');
     expect(session.expiresAt.getTime() - world.clock.now().getTime()).toBe(
-      world.deps.sessionPolicy.ttlMs,
+      world.sessionPolicy.ttlMs,
     );
   });
 
@@ -186,8 +187,7 @@ describe('completeLogin', () => {
   });
 
   it('rotates the session referenced by an existing cookie and caps live sessions', async () => {
-    const world = createWorld();
-    world.deps.sessionPolicy.maxPerUser = 2;
+    const world = createWorld({ sessionPolicy: { maxPerUser: 2 } });
     world.addUser({ email: 'bob@acme.test' });
     const s1 = await loginVia(world, claimsFor('bob@acme.test'));
     const s2 = await loginVia(world, claimsFor('bob@acme.test'));
@@ -265,8 +265,8 @@ describe('completeLogin', () => {
     const world = createWorld();
     world.addUser({ email: 'bob@acme.test' });
     const start = await world.identity.auth.startLogin(world.db, { tenantSlug: 'acme' });
-    const flow = (await world.deps.flowCookie.open(start.flowCookieValue))!;
-    const forged = await world.deps.flowCookie.seal({ ...flow, tenantId: uuidv7() }, 600);
+    const flow = (await world.flowCookie.open(start.flowCookieValue))!;
+    const forged = await world.flowCookie.seal({ ...flow, tenantId: uuidv7() }, 600);
     const code = world.oidc.issueCode(claimsFor('bob@acme.test'), flow.state);
     const result = await world.identity.auth.completeLogin(world.db, {
       flowCookieValue: forged,
@@ -477,3 +477,6 @@ describe('finalizeLogin claim normalization (BL-44)', () => {
     },
   );
 });
+
+// BL-46 karakterizasyonu: finalizeLogin'deki inline kurallar (K15 e-posta değişimi, touchLink, üyelik kapısı,
+// oturum taşması) domain'e taşınmadan ÖNCEKİ davranış. Refactor sonrası bu blok değişmeden yeşil kalmalı.

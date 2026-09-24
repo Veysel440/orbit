@@ -54,7 +54,7 @@ interface Victim {
 async function seedVictim(): Promise<Victim> {
   const tenantId = await h.createTenantRow();
   const now = h.clock.now();
-  const repo = h.authz.deps.repo;
+  const repo = h.repo;
   const v: Victim = {
     tenantId,
     roleId: uuidv7(),
@@ -112,7 +112,7 @@ async function seedVictim(): Promise<Victim> {
 async function attackerAndVictim() {
   const a = await h.createTenantRow();
   const victim = await seedVictim();
-  const repo = h.authz.deps.repo;
+  const repo = h.repo;
   const asA = <T>(fn: (ctx: { tx: Tx; tenantId: string }) => Promise<T>) =>
     h.db.tenant(a, (tx) => fn({ tx, tenantId: a }));
   return { victim, repo, asA };

@@ -5,19 +5,22 @@ import { Redis } from 'ioredis';
 import postgres, { type Sql } from 'postgres';
 
 import {
-  createAuthz,
-  createAuthzConsumers,
   createRedisCacheStore,
   type AuthzModule,
+  type AuthzOptions,
+  type L1Options,
 } from '../../src/index.js';
 import {
+  buildTestAuthzConsumers,
   buildWorld,
   createFakeIdentityPort,
   createFakeIdentityState,
   createFakeProjectsPort,
   createFakeProjectsState,
+  createTestAuthz,
   seedWorldPorts,
   seedWorldWithCommands,
+  type AuthzRepository,
   type FakeIdentityState,
   type FakeProjectsState,
   type World,
@@ -56,9 +59,21 @@ export interface Harness {
   identity: FakeIdentityState;
   projects: FakeProjectsState;
   authz: AuthzModule;
-  consumers: ReturnType<typeof createAuthzConsumers>;
+  /** Modülün Drizzle repository'si — `deps` yerine açık alan (BL-45). */
+  repo: AuthzRepository;
+  /**
+   * Aynı cache/port/repo/clock/log'u paylaşan YENİ authz örneği; L1/L2 ayarı kurulum seçeneğidir
+   * (çalışma anında mutasyon yok). Yeni örneğin L1'i boş başlar; L2 (Redis, aynı keyPrefix) ortaktır.
+   */
+  withSettings(settings: { l1?: Partial<L1Options>; options?: Partial<AuthzOptions> }): AuthzModule;
+  consumers: ReturnType<typeof buildTestAuthzConsumers>;
   /** Yeni tenant satırı (global tablo; FK için). */
   createTenantRow(id?: string): Promise<string>;
+  /**
+   * Temizlik (teardown): tenant'ın authz satırları + tenants satırı, migrator ile (FK sırasıyla). outbox yazan
+   * testler için değil (outbox_events satırı tenants'a FK değil; yalnızca authz tabloları).
+   */
+  deleteTenant(tenantId: string): Promise<void>;
   /** Dünyayı kurar: tenant satırı + port'lar + komutlarla authz verisi. */
   seedWorld(): Promise<World>;
   outboxEvents(tenantId: string): Promise<EventEnvelope[]>;
@@ -92,16 +107,25 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const projects = createFakeProjectsState();
   const cache = createRedisCacheStore(redis);
 
-  const authz = createAuthz({
+  const base = {
     clock,
     log,
     cache,
     identity: createFakeIdentityPort(identity),
     projects: createFakeProjectsPort(projects),
-    l1: { ttlMs: options.l1TtlMs ?? 500, maxEntries: 20_000 },
-    options: { keyPrefix, cacheWarnIntervalMs: 0 },
-  });
-  const consumers = createAuthzConsumers({ cache, clock, log, keyPrefix });
+  };
+  const baseL1: L1Options = { ttlMs: options.l1TtlMs ?? 500, maxEntries: 20_000 };
+  const baseOptions: Partial<AuthzOptions> = { keyPrefix, cacheWarnIntervalMs: 0 };
+  const { authz, repo, outbox } = createTestAuthz({ ...base, l1: baseL1, options: baseOptions });
+  const withSettings: Harness['withSettings'] = (settings) =>
+    createTestAuthz({
+      ...base,
+      repo,
+      outbox,
+      l1: { ...baseL1, ...settings.l1 },
+      options: { ...baseOptions, ...settings.options },
+    }).authz;
+  const consumers = buildTestAuthzConsumers({ cache, clock, log, keyPrefix, repo, outbox });
 
   const createTenantRow = async (id = uuidv7()): Promise<string> => {
     await truth`INSERT INTO tenants (id, slug, name) VALUES (${id}, ${`t${id.slice(-12)}`}, ${'T'})`;
@@ -129,13 +153,25 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     identity,
     projects,
     authz,
+    repo,
+    withSettings,
     consumers,
     createTenantRow,
+    async deleteTenant(tenantId) {
+      await truth.begin(async (sql) => {
+        await sql`DELETE FROM project_permission_schemes WHERE tenant_id = ${tenantId}`;
+        await sql`DELETE FROM permission_grants WHERE tenant_id = ${tenantId}`;
+        await sql`DELETE FROM project_role_actors WHERE tenant_id = ${tenantId}`;
+        await sql`DELETE FROM permission_schemes WHERE tenant_id = ${tenantId}`;
+        await sql`DELETE FROM project_roles WHERE tenant_id = ${tenantId}`;
+        await sql`DELETE FROM tenants WHERE id = ${tenantId}`;
+      });
+    },
     async seedWorld() {
       const world = buildWorld();
       await createTenantRow(world.tenantId);
       seedWorldPorts(world, identity, projects);
-      await seedWorldWithCommands(world, authz, db);
+      await seedWorldWithCommands(world, { authz, repo }, db);
       authz.loader.clearL1();
       return world;
     },

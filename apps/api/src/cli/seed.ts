@@ -19,7 +19,7 @@ const ctx = await createCliContext().catch(fail);
 const SLUG = 'acme';
 
 try {
-  const existing = await ctx.identity.deps.repo.tenants.findBySlug(ctx.db.db, SLUG);
+  const existing = await ctx.identity.tenants.findBySlug(ctx.db, SLUG);
   if (existing) {
     console.log(`[api] seed: "${SLUG}" zaten var (${existing.id}); atlandı`);
   } else {
@@ -30,15 +30,8 @@ try {
     });
     const tenantId = created.tenant.id;
     const alice = created.adminUserId;
-    const now = new Date();
 
     await ctx.db.tenant(tenantId, async (tx) => {
-      // seed: admin'i login beklemeden aktifleştir (repository yalnızca seed'de doğrudan kullanılır)
-      await ctx.identity.deps.repo.members.update(tx, alice, {
-        status: 'active',
-        joinedAt: now,
-        updatedAt: now,
-      });
       const rc = {
         tenantId,
         tenantSlug: SLUG,
@@ -47,6 +40,8 @@ try {
         membership: { status: 'active' as const, isTenantAdmin: true },
       };
       const cctx = commandCtx(rc, tx);
+      // seed: davetlileri login beklemeden aktifleştir — komut yolu (joinedAt + tenant_member.updated event'i)
+      await ctx.identity.members.activate(cctx, alice);
       const invite = (email: string, name: string) =>
         ctx.identity.members.invite(cctx, { email, name });
       const bob = await invite('bob@acme.test', 'Bob Builder');
@@ -55,11 +50,7 @@ try {
       await invite('erin@acme.test', 'Erin Invited');
       const frank = await invite('frank@acme.test', 'Frank Suspended');
       for (const id of [bob.user.id, carol.user.id, dave.user.id, frank.user.id]) {
-        await ctx.identity.deps.repo.members.update(tx, id, {
-          status: 'active',
-          joinedAt: now,
-          updatedAt: now,
-        });
+        await ctx.identity.members.activate(cctx, id);
       }
       await ctx.identity.members.update(cctx, frank.user.id, { status: 'suspended' });
       const qa = await ctx.identity.groups.create(cctx, { name: 'qa', description: 'Kalite' });

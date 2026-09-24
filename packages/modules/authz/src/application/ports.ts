@@ -1,4 +1,3 @@
-import type { DomainEventInput, EventEnvelope } from '@orbit/core';
 import type { BuiltinRoleKey, MembershipStatus, RoleActor } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
@@ -57,13 +56,6 @@ export interface AuthzCacheStore {
     dataKey: string,
     genKeys: readonly string[],
   ): Promise<{ data: string | null; gens: (string | null)[] }>;
-}
-
-export interface OutboxPort {
-  publish<TPayload>(
-    tx: TenantTx,
-    input: DomainEventInput<TPayload>,
-  ): Promise<EventEnvelope<TPayload>>;
 }
 
 export interface RoleActorRow extends RoleActor {

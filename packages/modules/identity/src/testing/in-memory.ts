@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { ConflictError, uuidv7, type DomainEventInput, type EventEnvelope } from '@orbit/core';
+import { ConflictError } from '@orbit/core';
 import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
 import { tenantTxStub } from '@orbit/db/testing';
 
@@ -9,7 +9,6 @@ import type {
   IdentityLink,
   IdentityRepository,
   MemberWithUser,
-  OutboxPort,
   SessionRecord,
 } from '../application/ports.js';
 import { assertPurgeBatchSize } from '../domain/session.js';
@@ -506,43 +505,6 @@ export function fakeTx(tenantId: string): TenantTx {
 
 /** Global okuma için boş executor: yalnızca fake repository'ye verilir (gerçek repository'de "select is not a function"). */
 export const noopExecutor = {} as GlobalExecutor;
-
-export interface InMemoryOutbox {
-  port: OutboxPort;
-  events: EventEnvelope[];
-  ofType(eventType: string): EventEnvelope[];
-  clear(): void;
-}
-
-/** Yayınlanan event'leri tutar; `tenantId` tx'ten (fake), `eventId` uuidv7. */
-export function createInMemoryOutbox(): InMemoryOutbox {
-  const events: EventEnvelope[] = [];
-  return {
-    events,
-    port: {
-      async publish<T>(tx: TenantTx, input: DomainEventInput<T>) {
-        const envelope: EventEnvelope<T> = {
-          eventId: uuidv7(),
-          tenantId: tenantOf(tx),
-          aggregateType: input.aggregateType,
-          aggregateId: input.aggregateId,
-          eventType: input.eventType,
-          schemaVersion: input.schemaVersion ?? 1,
-          payload: input.payload,
-          actorId: input.actorId ?? null,
-          requestId: input.requestId ?? null,
-          occurredAt: (input.occurredAt ?? new Date()).toISOString(),
-        };
-        events.push(envelope as EventEnvelope);
-        return envelope;
-      },
-    },
-    ofType: (eventType) => events.filter((e) => e.eventType === eventType),
-    clear: () => {
-      events.length = 0;
-    },
-  };
-}
 
 export function randomHex(bytes = 8): string {
   return randomBytes(bytes).toString('hex');

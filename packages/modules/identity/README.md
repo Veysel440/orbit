@@ -6,16 +6,21 @@
 
 ```
 src/
-├── index.ts                 createIdentity(deps) → { auth, tenants, members, groups, apiTokens, serviceAccounts, users, readPort, jobs }
+├── index.ts                 PUBLIC: createIdentity(options) → { auth, tenants, members, groups, apiTokens, serviceAccounts, users,
+│                            readPort } (deps/repo/outbox/jobs dışa açılmaz; Drizzle + createOutboxPublisher burada bağlanır),
+│                            createIdentityJobs (worker)
+├── module.ts                İÇ: buildIdentityDeps(options, adapters) + buildIdentityModule(deps) + buildIdentityJobs(deps) — index ve
+│                            testing ortak kullanır
 ├── domain/                  saf kurallar: credentials (çerez/token biçimi, sha256, PKCE), tenant (slug), user (e-posta), membership
 │                            (geçişler, son-admin), session (TTL/idle), oidc-claims (bağlama kararı), return-to, group
-├── application/             ports (IdentityRepository, OidcPort, FlowCookieCodec, TenantProvisioningPort, OutboxPort),
+├── application/             ports (IdentityRepository, OidcPort, FlowCookieCodec, TenantProvisioningPort; outbox = core OutboxPort),
 │                            auth/ (startLogin, completeLogin, devLogin, finalizeLogin, authenticate, resolveContext, sessions),
 │                            tenants, members, groups, api-tokens, service-accounts, users(me), read-port (authz için)
-├── infrastructure/          drizzle-repository (8 tablo; PG hata → AppError), openid-client-adapter, flow-cookie (jose JWE), outbox-adapter
+├── infrastructure/          drizzle-repository (8 tablo; PG hata → AppError), openid-client-adapter, flow-cookie (jose JWE)
 ├── http/                    routes (/auth/*, /me*, /tenant, /members, /groups, /service-accounts), cookies, auth-state (request.auth/ctx tipleri)
 ├── jobs/purge-sessions.ts   worker: süresi geçmiş oturum temizliği (tenant tenant, RLS içinde)
-└── testing/                 @orbit/identity/testing: in-memory repo/db/outbox, fake OIDC, in-process mock IdP, issueTestSession
+└── testing/                 @orbit/identity/testing: createTestIdentity (→ identity, jobs, repo, outbox, sessionPolicy), in-memory repo/db, fake OIDC,
+                             in-process mock IdP, issueTestSession
 ```
 
 ## Kimlik akışı (özet)
@@ -33,7 +38,8 @@ src/
 
 - `identity.readPort` → authz: `getMembership`, `getGroupIdsOf`, `listGroupMemberIds`, `listActiveMemberIds`
 - `identity.users.getDisplayMany(exec, ids)` (ad/avatar; M9 display resolver, M10), `identity.users.resolve(ctx, q)` (M4)
-- `identity.tenants.create(db, …)` (CLI/seed), `provision` (P3 sonrası), `purgeExpiredSessions` (worker job)
+- `identity.tenants.create(db, …)` / `findBySlug(db, slug)` (CLI/seed), `provision` (P3 sonrası), `members.activate` (seed),
+  `createIdentityJobs({ clock, log }).purgeExpiredSessions` (worker job)
 - Event'ler: `tenant.*`, `user.*`, `tenant_member.invited/updated/removed`, `group.*`, `group_members.changed`, `auth.*`, `api_token.*` ([docs/events.md](../../../docs/events.md))
 
 ## Test

@@ -5,13 +5,13 @@ import { describe, expect, it } from 'vitest';
 import {
   PROJECT_EVENTS,
   cacheKeys,
-  createAuthzConsumers,
   createMemoryCacheStore,
   genTargetKey,
   gensForEvent,
   gensForInvalidate,
 } from '../../../src/index.js';
 import {
+  buildTestAuthzConsumers,
   createInMemoryAuthzRepository,
   createInMemoryOutbox,
   fakeTx,
@@ -240,7 +240,7 @@ describe('consumers', () => {
   it('cache-invalidator bumps exactly the mapped gen keys; missing keys are created', async () => {
     const clock = new FixedClock();
     const cache = createMemoryCacheStore(clock);
-    const [invalidator] = createAuthzConsumers({
+    const [invalidator] = buildTestAuthzConsumers({
       cache,
       clock,
       log: silentLogger,
@@ -253,7 +253,7 @@ describe('consumers', () => {
         assignments: new Map(),
         calls: { loadRules: 0 },
       }),
-      outbox: createInMemoryOutbox().port,
+      outbox: createInMemoryOutbox({ clock }).port,
     });
     const tenantId = uuidv7();
     const keys = cacheKeys('test:authz');
@@ -293,12 +293,12 @@ describe('consumers', () => {
 
   it('referential-cleanup deletes actors/grants/assignments and publishes cleanup once (idempotent)', async () => {
     const h = createHarness();
-    const [, cleanup] = createAuthzConsumers({
+    const [, cleanup] = buildTestAuthzConsumers({
       cache: h.cache,
       clock: h.clock,
       log: silentLogger,
       keyPrefix: 'test:authz',
-      repo: h.authz.deps.repo,
+      repo: h.repo,
       outbox: h.outbox.port,
     });
     const ctx = { tx: fakeTx(h.world.tenantId), log: silentLogger, clock: h.clock, attempt: 1 };

@@ -1,4 +1,4 @@
-import { ForbiddenError } from '@orbit/core';
+import { ForbiddenError, type Clock } from '@orbit/core';
 import {
   CreateApiTokenInput,
   CreateServiceAccountInput,
@@ -27,7 +27,7 @@ import type { AuthState } from '../application/auth/types.js';
 import { commandCtx, type CommandCtx } from '../application/context.js';
 import { cookieMaxAgeSeconds } from '../domain/session.js';
 import { joinWebUrl } from '../domain/return-to.js';
-import type { IdentityModule } from '../index.js';
+import type { IdentityModule } from '../module.js';
 import { requireAuth, requireCtx } from './auth-state.js';
 import {
   clearFlowCookieOptions,
@@ -39,10 +39,17 @@ import {
   type CookieSettings,
 } from './cookies.js';
 
+/** HTTP ayarları composition root'tan açıkça gelir; modülün `deps` torbasına uzanılmaz (BL-45). */
 export interface IdentityRoutesOptions {
   db: DbConnection;
   identity: IdentityModule;
   cookies: CookieSettings;
+  /** Çerez `Max-Age` hesabı; modüle verilen saatle aynı olmalı. */
+  clock: Clock;
+  /** OIDC callback sonrası yönlendirme tabanı (`WEB_URL`). */
+  webUrl: string;
+  /** `POST /auth/dev/login` yalnızca true iken kaydedilir; modül de ayrıca reddeder (çift kapı). */
+  devLoginEnabled: boolean;
 }
 
 const IdParams = z.object({ id: z.uuid() }).strict();
@@ -96,8 +103,7 @@ export async function registerIdentityRoutes(
   app: FastifyInstance,
   options: IdentityRoutesOptions,
 ): Promise<void> {
-  const { db, identity, cookies } = options;
-  const { deps } = identity;
+  const { db, identity, cookies, clock, webUrl, devLoginEnabled } = options;
 
   await app.register(async (scope) => {
     scope.addHook('onSend', async (_request, reply) => {
@@ -116,7 +122,7 @@ export async function registerIdentityRoutes(
       reply.setCookie(
         sessionCookieName(cookies),
         value,
-        sessionCookieOptions(cookies, cookieMaxAgeSeconds(expiresAt, deps.clock.now())),
+        sessionCookieOptions(cookies, cookieMaxAgeSeconds(expiresAt, clock.now())),
       );
     };
 
@@ -148,15 +154,15 @@ export async function registerIdentityRoutes(
       if (!result.ok) {
         request.log.info({ reason: result.error.reason }, 'login rejected');
         return reply.redirect(
-          joinWebUrl(deps.webUrl, `/login?error=${encodeURIComponent(result.error.reason)}`),
+          joinWebUrl(webUrl, `/login?error=${encodeURIComponent(result.error.reason)}`),
           302,
         );
       }
       setSessionCookie(reply, result.value.sessionCookieValue, result.value.expiresAt);
-      return reply.redirect(joinWebUrl(deps.webUrl, result.value.returnTo), 302);
+      return reply.redirect(joinWebUrl(webUrl, result.value.returnTo), 302);
     });
 
-    if (deps.devLoginEnabled) {
+    if (devLoginEnabled) {
       scope.post('/auth/dev/login', PUBLIC, async (request, reply) => {
         const body = parseOrThrow(DevLoginInput, request.body);
         const result = await identity.auth.devLogin(db, {

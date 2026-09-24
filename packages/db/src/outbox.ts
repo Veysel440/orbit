@@ -5,6 +5,7 @@ import {
   type Clock,
   type DomainEventInput,
   type EventEnvelope,
+  type OutboxPort,
 } from '@orbit/core';
 import { asc, inArray, isNull, sql } from 'drizzle-orm';
 
@@ -24,17 +25,30 @@ export interface PublishDeps {
   clock: Clock;
 }
 
-export async function publishToOutbox<TPayload>(
-  tx: TenantTx,
-  input: DomainEventInput<TPayload>,
-  deps: PublishDeps,
-): Promise<EventEnvelope<TPayload>> {
+/** Modüllerin `OutboxPort`'unun tek üretim uygulaması; modül `src/index.ts` fabrikası bağlar. */
+export function createOutboxPublisher(deps: PublishDeps): OutboxPort<TenantTx> {
+  return { publish: (tx, input) => publishToOutbox(tx, input, deps) };
+}
+
+/**
+ * Yayın girdisi sözleşmesi — üretim yayıncısı ve in-memory fake (`@orbit/db/testing`) AYNI kontrolü yapar (BL-184):
+ * event/aggregate tipi, schemaVersion, payload (`null` geçerli) + `aggregateId` UUID (değilse `TypeError`).
+ */
+export function assertOutboxInput<TPayload>(input: DomainEventInput<TPayload>): void {
   assertDomainEventInput(input);
   if (!isUuid(input.aggregateId)) {
     throw new TypeError(
       `publishToOutbox: aggregateId must be a UUID, got ${JSON.stringify(input.aggregateId)}`,
     );
   }
+}
+
+export async function publishToOutbox<TPayload>(
+  tx: TenantTx,
+  input: DomainEventInput<TPayload>,
+  deps: PublishDeps,
+): Promise<EventEnvelope<TPayload>> {
+  assertOutboxInput(input);
 
   const eventId = uuidv7();
   const schemaVersion = input.schemaVersion ?? 1;
@@ -49,7 +63,9 @@ export async function publishToOutbox<TPayload>(
       aggregateId: input.aggregateId,
       eventType: input.eventType,
       schemaVersion,
-      payload: input.payload,
+      // `payload: null` sözleşmede geçerli (assertDomainEventInput); sürücü JS null'u SQL NULL bağlar → NOT NULL
+      // ihlali (23502, A2 sözleşme testi). JSON `null` olarak yazılır; okurken yine JS null döner.
+      payload: input.payload === null ? sql`'null'::jsonb` : input.payload,
       actorId: input.actorId ?? null,
       requestId: input.requestId ?? null,
       occurredAt,

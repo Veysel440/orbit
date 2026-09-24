@@ -3,7 +3,7 @@ import type { Logger } from './logger.js';
 
 /**
  * Domain event sözleşmesi (ADR-0003, docs/events.md). Saf tipler: DB/Redis bilmez.
- * Yayın: `publishToOutbox(tx, input)` (@orbit/db) · Tüketim: `defineConsumer()` + apps/worker runner.
+ * Yayın: `OutboxPort` ← `createOutboxPublisher()` (@orbit/db) · Tüketim: `defineConsumer()` + apps/worker runner.
  */
 
 /** Modülün `publishToOutbox` ile verdiği girdi; `eventId`, `tenantId`, `occurredAt` altyapı tarafından doldurulur. */
@@ -36,6 +36,15 @@ export interface EventEnvelope<TPayload = unknown> {
   requestId: string | null;
   /** ISO-8601 UTC */
   occurredAt: string;
+}
+
+/**
+ * Yayın port'u (ADR-0003) — tek tanım. Modüller bu tipi kullanır, kendi `OutboxPort`'unu tanımlamaz.
+ * `TTx` modülün tutamağı (`TenantTx`); uygulaması `createOutboxPublisher` (@orbit/db), testte in-memory fake.
+ * Yayın, iş verisiyle AYNI tx'te yapılır → event ya yazılır ya iş verisiyle birlikte geri alınır.
+ */
+export interface OutboxPort<TTx> {
+  publish<TPayload>(tx: TTx, input: DomainEventInput<TPayload>): Promise<EventEnvelope<TPayload>>;
 }
 
 export interface ConsumerContext<TTx> {

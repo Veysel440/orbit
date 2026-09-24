@@ -91,4 +91,5 @@ export {
   type ConsumerEventTypes,
   type DomainEventInput,
   type EventEnvelope,
+  type OutboxPort,
 } from './events.js';

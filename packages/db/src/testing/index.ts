@@ -4,14 +4,24 @@
  * koduna sızmasını zaten engeller).
  * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
  */
-import { loadDotEnv } from '@orbit/core';
+import {
+  loadDotEnv,
+  uuidv7,
+  type Clock,
+  type DomainEventInput,
+  type EventEnvelope,
+  type OutboxPort,
+} from '@orbit/core';
 import { pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import postgres from 'postgres';
 
 import { migrateUp } from '../migrations/runner.js';
+import { assertOutboxInput } from '../outbox.js';
 import { MIGRATIONS_DIR } from '../paths.js';
 import { renderRlsTemplate } from '../rls.js';
 import { createTenantTxStub, type TenantTx } from '../tenant.js';
+
+// sözleşme takımı (vitest'e bağlı) ayrı alt yolda: `@orbit/db/testing/contract`
 
 /**
  * In-memory fake'ler için `TenantTx` tutamağı (içinde Drizzle tx yok): fake repository `tx.tenantId`'yi okur;
@@ -19,6 +29,48 @@ import { createTenantTxStub, type TenantTx } from '../tenant.js';
  */
 export function tenantTxStub(tenantId: string): TenantTx {
   return createTenantTxStub(tenantId);
+}
+
+/** `OutboxPort<TenantTx>` fake'i — tüm modüllerin tek kopyası (BL-02); `tenantId` tutamaktan, `eventId` uuidv7. */
+export interface InMemoryOutbox {
+  port: OutboxPort<TenantTx>;
+  events: EventEnvelope[];
+  ofType(eventType: string): EventEnvelope[];
+  clear(): void;
+}
+
+/**
+ * Üretim yayıncısıyla aynı sözleşme (BL-184; `test/contract/outbox.contract.ts` ikisine karşı koşar): girdi
+ * `assertOutboxInput` ile doğrulanır, `occurredAt` verilmezse enjekte edilen saatten.
+ */
+export function createInMemoryOutbox(options: { clock: Clock }): InMemoryOutbox {
+  const events: EventEnvelope[] = [];
+  return {
+    events,
+    port: {
+      async publish<T>(tx: TenantTx, input: DomainEventInput<T>) {
+        assertOutboxInput(input);
+        const envelope: EventEnvelope<T> = {
+          eventId: uuidv7(),
+          tenantId: tx.tenantId,
+          aggregateType: input.aggregateType,
+          aggregateId: input.aggregateId,
+          eventType: input.eventType,
+          schemaVersion: input.schemaVersion ?? 1,
+          payload: input.payload,
+          actorId: input.actorId ?? null,
+          requestId: input.requestId ?? null,
+          occurredAt: (input.occurredAt ?? options.clock.now()).toISOString(),
+        };
+        events.push(envelope as EventEnvelope);
+        return envelope;
+      },
+    },
+    ofType: (eventType) => events.filter((event) => event.eventType === eventType),
+    clear: () => {
+      events.length = 0;
+    },
+  };
 }
 
 export interface TestDbUrls {

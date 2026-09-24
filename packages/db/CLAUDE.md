@@ -9,7 +9,8 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 - Uygulama kodu tenant verisine yalnızca `db.tenant(tenantId | ctx, tx => ...)` içinde dokunur.
   `db.db` ile doğrudan sorgu: tenant tablolarında boş küme görür (RLS) — bu bir hata değil, tasarım.
 - `db.tenant()` bağlantı rolü superuser/BYPASSRLS ise `RlsBypassRoleError` fırlatır; bunu yakalayıp geçme.
-- Domain event: iş yazımıyla AYNI tenant tx'inde `publishToOutbox(tx, input, { clock })`. `outbox_events`/`processed_events`
+- Domain event: iş yazımıyla AYNI tenant tx'inde `deps.outbox.publish(tx, input)` — port `OutboxPort<TenantTx>` (`@orbit/core`, tek
+  tanım), yayıncı `createOutboxPublisher({ clock })` (yalnızca modül `src/index.ts` bağlar; BL-02). `outbox_events`/`processed_events`
   tablolarına doğrudan sorgu YAZMA (yalnızca `src/outbox.ts`). Yeni event tipi → `docs/events.md`.
 
 ## Migration

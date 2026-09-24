@@ -39,6 +39,7 @@ export {
 
 export {
   claimUnpublished,
+  createOutboxPublisher,
   markProcessed,
   markPublished,
   outboxStats,

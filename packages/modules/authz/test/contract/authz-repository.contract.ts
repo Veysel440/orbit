@@ -1,0 +1,581 @@
+import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
+import type { RoleActor } from '@orbit/contracts';
+import type { TenantTx } from '@orbit/db';
+import { defineRepositoryContract, type ContractEnvBase } from '@orbit/db/testing/contract';
+import { expect } from 'vitest';
+
+import type { AuthzCtx } from '../../src/application/context.js';
+import type { AuthzRepository, RoleActorRow } from '../../src/application/ports.js';
+import type { ProjectRole } from '../../src/domain/role.js';
+import type { Grant, PermissionScheme } from '../../src/domain/scheme.js';
+
+/**
+ * AuthzRepository sözleşmesi (BL-47 kalıbı; BL-115 + BL-118) — fake (`src/testing/in-memory.ts`) ve Drizzle
+ * (`src/infrastructure/drizzle-authz-repository.ts`) AYNI senaryolardan geçer. Referans davranış Drizzle'ınkidir:
+ * bir senaryo fake'te kırmızıysa fake hizalanır, senaryo değil.
+ *
+ * Tohumlama yalnızca repo'nun kendi yazma metotlarıyla (implementasyona özgü seed yok). Her senaryo taze tenant'ta.
+ * Başarısız yazım kendi `inTenant`'ında: Postgres'te hata tx'i düşürür (25P02), doğrulama ayrı tx'te.
+ * Postgres'in tek başına verdiği garantiler (CASCADE, FOR UPDATE yarışı, RLS) burada DEĞİL:
+ * `test/integration/authz-repository.contract.test.ts` → `describePostgresOnly`.
+ */
+
+export interface AuthzContractEnv extends ContractEnvBase<AuthzRepository> {
+  /** Tutamaktan repo bağlamı (`authzCtx`). */
+  ctx(tx: TenantTx): AuthzCtx;
+}
+
+export const T0 = new Date('2026-09-15T10:00:00.000Z');
+export const T1 = new Date('2026-09-15T11:00:00.000Z');
+
+/**
+ * Aktör id'leri sabit ve sıralı (U1 < U2 < U3; G1 < G2): `project_role_actors` PK'si tenant_id içerir, sabit id
+ * senaryolar arası çakışmaz. Rol/scheme/grant id'leri global PK → uuidv7.
+ */
+export const ACTOR = {
+  U1: '0199a000-0000-7000-8000-000000000001',
+  U2: '0199a000-0000-7000-8000-000000000002',
+  U3: '0199a000-0000-7000-8000-000000000003',
+  G1: '0199a000-0000-7000-8000-00000000000a',
+  G2: '0199a000-0000-7000-8000-00000000000b',
+} as const;
+
+export function makeRole(overrides: Partial<ProjectRole> = {}): ProjectRole {
+  return {
+    id: uuidv7(),
+    name: 'QA',
+    description: null,
+    builtinKey: null,
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+export function makeScheme(overrides: Partial<PermissionScheme> = {}): PermissionScheme {
+  return {
+    id: uuidv7(),
+    name: 'Scheme',
+    description: null,
+    isDefault: false,
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+export function makeGrant(schemeId: string, overrides: Partial<Grant> = {}): Grant {
+  return {
+    id: uuidv7(),
+    schemeId,
+    permission: 'issue.edit',
+    granteeType: 'anyone_logged_in',
+    granteeId: null,
+    condition: [],
+    createdAt: T0,
+    createdBy: null,
+    ...overrides,
+  };
+}
+
+/** İki rol, id'leri artan sırada (`[low, high]`) — sıra senaryoları için. */
+function twoRolesAscending(): [ProjectRole, ProjectRole] {
+  const [a, b] = [uuidv7(), uuidv7()].sort();
+  return [makeRole({ id: a, name: 'Alpha' }), makeRole({ id: b, name: 'Beta' })];
+}
+
+const user = (id: string): RoleActor => ({ type: 'user', id });
+const group = (id: string): RoleActor => ({ type: 'group', id });
+
+/** Sırası sözleşme dışı olan listeler için kanonik sıra (Drizzle ORDER BY'sız dönen metotlar). */
+const byKey =
+  <T>(key: (row: T) => string) =>
+  (a: T, b: T) =>
+    key(a) < key(b) ? -1 : 1;
+const sortRows = (rows: RoleActorRow[]) =>
+  [...rows].sort(byKey((r) => `${r.roleId}|${r.type}|${r.id}`));
+const sortById = <T extends { id: string }>(rows: T[]) => [...rows].sort(byKey((r) => r.id));
+
+async function seed(
+  env: AuthzContractEnv,
+  data: {
+    roles?: ProjectRole[];
+    schemes?: PermissionScheme[];
+    grants?: Grant[];
+    actors?: Array<{ projectId: string; roleId: string; actors: RoleActor[] }>;
+  },
+): Promise<void> {
+  await env.inTenant(async (tx) => {
+    const ctx = env.ctx(tx);
+    for (const role of data.roles ?? []) await env.repo.roles.insert(ctx, role);
+    for (const scheme of data.schemes ?? []) await env.repo.schemes.insert(ctx, scheme);
+    for (const grant of data.grants ?? []) await env.repo.grants.insert(ctx, grant);
+    for (const batch of data.actors ?? [])
+      await env.repo.roleActors.insertMany(ctx, batch.projectId, batch.roleId, batch.actors, null);
+  });
+}
+
+/** Tek repo çağrısı kendi tenant tx'inde. */
+function run<T>(env: AuthzContractEnv, fn: (ctx: AuthzCtx) => Promise<T>): Promise<T> {
+  return env.inTenant((tx) => fn(env.ctx(tx)));
+}
+
+export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv>(
+  'authz repository',
+  {
+    // ---------- roles ----------
+
+    'roles.insert persists the role and findById returns it unchanged': async (env) => {
+      // Arrange
+      const role = makeRole({ name: 'QA', description: 'Quality' });
+
+      // Act
+      await seed(env, { roles: [role] });
+
+      // Assert
+      expect(await run(env, (ctx) => env.repo.roles.findById(ctx, role.id))).toEqual(role);
+    },
+
+    'roles.insert with a name differing only in case → ConflictError and a single role remains':
+      async (env) => {
+        // Arrange
+        await seed(env, { roles: [makeRole({ name: 'QA' })] });
+
+        // Act
+        const attempt = run(env, (ctx) => env.repo.roles.insert(ctx, makeRole({ name: 'qa' })));
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+        expect(await run(env, (ctx) => env.repo.roles.count(ctx))).toBe(1);
+      },
+
+    'roles.insert of a second role with the same builtinKey → ConflictError': async (env) => {
+      // Arrange
+      await seed(env, { roles: [makeRole({ name: 'Administrators', builtinKey: 'admin' })] });
+
+      // Act
+      const attempt = run(env, (ctx) =>
+        env.repo.roles.insert(ctx, makeRole({ name: 'Admins 2', builtinKey: 'admin' })),
+      );
+
+      // Assert
+      await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+    },
+
+    'roles.update renames and redescribes the role, returning the persisted row': async (env) => {
+      // Arrange
+      const role = makeRole({ name: 'QA' });
+      await seed(env, { roles: [role] });
+      const expected: ProjectRole = { ...role, name: 'Testers', description: 'd', updatedAt: T1 };
+
+      // Act
+      const updated = await run(env, (ctx) =>
+        env.repo.roles.update(ctx, role.id, { name: 'Testers', description: 'd', updatedAt: T1 }),
+      );
+
+      // Assert
+      expect(updated).toEqual(expected);
+      expect(await run(env, (ctx) => env.repo.roles.findById(ctx, role.id))).toEqual(expected);
+    },
+
+    'roles.update may change only the letter case of its own name': async (env) => {
+      // Arrange
+      const role = makeRole({ name: 'QA' });
+      await seed(env, { roles: [role] });
+
+      // Act
+      const updated = await run(env, (ctx) =>
+        env.repo.roles.update(ctx, role.id, { name: 'qa', updatedAt: T1 }),
+      );
+
+      // Assert
+      expect(updated).toEqual({ ...role, name: 'qa', updatedAt: T1 });
+    },
+
+    'roles.update to another role name (case-insensitive) → ConflictError and the row is unchanged':
+      async (env) => {
+        // Arrange
+        const qa = makeRole({ name: 'QA' });
+        const ops = makeRole({ name: 'Ops' });
+        await seed(env, { roles: [qa, ops] });
+
+        // Act
+        const attempt = run(env, (ctx) =>
+          env.repo.roles.update(ctx, ops.id, { name: 'qa', updatedAt: T1 }),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+        expect(await run(env, (ctx) => env.repo.roles.findById(ctx, ops.id))).toEqual(ops);
+      },
+
+    'roles.update of an unknown role id → null': async (env) => {
+      // Act
+      const updated = await run(env, (ctx) =>
+        env.repo.roles.update(ctx, uuidv7(), { name: 'X', updatedAt: T1 }),
+      );
+
+      // Assert
+      expect(updated).toBeNull();
+    },
+
+    'roles.delete returns true once, then false; the role is gone': async (env) => {
+      // Arrange
+      const role = makeRole();
+      await seed(env, { roles: [role] });
+
+      // Act
+      const first = await run(env, (ctx) => env.repo.roles.delete(ctx, role.id));
+      const second = await run(env, (ctx) => env.repo.roles.delete(ctx, role.id));
+
+      // Assert
+      expect({
+        first,
+        second,
+        found: await run(env, (ctx) => env.repo.roles.findById(ctx, role.id)),
+      }).toEqual({ first: true, second: false, found: null });
+    },
+
+    // ---------- roleActors ----------
+
+    'roleActors.listForProject orders rows by (roleId, actor type, actor id) — not insertion order (BL-118)':
+      async (env) => {
+        // Arrange
+        const [low, high] = twoRolesAscending();
+        const project = uuidv7();
+        await seed(env, {
+          roles: [low, high],
+          actors: [
+            { projectId: project, roleId: high.id, actors: [user(ACTOR.U2), group(ACTOR.G1)] },
+            {
+              projectId: project,
+              roleId: low.id,
+              actors: [user(ACTOR.U2), user(ACTOR.U1), group(ACTOR.G2)],
+            },
+            { projectId: uuidv7(), roleId: low.id, actors: [user(ACTOR.U3)] },
+          ],
+        });
+
+        // Act
+        const rows = await run(env, (ctx) => env.repo.roleActors.listForProject(ctx, project));
+
+        // Assert
+        expect(rows).toEqual([
+          { roleId: low.id, type: 'group', id: ACTOR.G2 },
+          { roleId: low.id, type: 'user', id: ACTOR.U1 },
+          { roleId: low.id, type: 'user', id: ACTOR.U2 },
+          { roleId: high.id, type: 'group', id: ACTOR.G1 },
+          { roleId: high.id, type: 'user', id: ACTOR.U2 },
+        ]);
+      },
+
+    'roleActors.listForProjectRole orders actors by (type, id) — not insertion order (BL-118)':
+      async (env) => {
+        // Arrange
+        const role = makeRole();
+        const project = uuidv7();
+        await seed(env, {
+          roles: [role],
+          actors: [
+            {
+              projectId: project,
+              roleId: role.id,
+              actors: [user(ACTOR.U2), user(ACTOR.U1), group(ACTOR.G2), group(ACTOR.G1)],
+            },
+          ],
+        });
+
+        // Act
+        const actors = await run(env, (ctx) =>
+          env.repo.roleActors.listForProjectRole(ctx, project, role.id),
+        );
+
+        // Assert
+        expect(actors).toEqual([group(ACTOR.G1), group(ACTOR.G2), user(ACTOR.U1), user(ACTOR.U2)]);
+      },
+
+    'roleActors.listForRole returns the role’s (project, actor) rows across projects and nothing else':
+      async (env) => {
+        // Arrange
+        const [role, other] = twoRolesAscending();
+        const [p1, p2] = [uuidv7(), uuidv7()];
+        await seed(env, {
+          roles: [role, other],
+          actors: [
+            { projectId: p1, roleId: role.id, actors: [user(ACTOR.U1), group(ACTOR.G1)] },
+            { projectId: p2, roleId: role.id, actors: [user(ACTOR.U1)] },
+            { projectId: p1, roleId: other.id, actors: [user(ACTOR.U2)] },
+          ],
+        });
+
+        // Act
+        const rows = await run(env, (ctx) => env.repo.roleActors.listForRole(ctx, role.id));
+
+        // Assert — sıra sözleşme dışı (Drizzle ORDER BY'sız)
+        const key = (r: { projectId: string; type: string; id: string }) =>
+          `${r.projectId}|${r.type}|${r.id}`;
+        expect([...rows].sort(byKey(key))).toEqual(
+          [
+            { projectId: p1, type: 'user', id: ACTOR.U1 },
+            { projectId: p1, type: 'group', id: ACTOR.G1 },
+            { projectId: p2, type: 'user', id: ACTOR.U1 },
+          ].sort(byKey(key)),
+        );
+      },
+
+    'roleActors.insertMany ignores an already-present actor (no duplicate row, no error)': async (
+      env,
+    ) => {
+      // Arrange
+      const role = makeRole();
+      const project = uuidv7();
+      await seed(env, {
+        roles: [role],
+        actors: [{ projectId: project, roleId: role.id, actors: [user(ACTOR.U1)] }],
+      });
+
+      // Act
+      await run(env, (ctx) =>
+        env.repo.roleActors.insertMany(ctx, project, role.id, [user(ACTOR.U1)], null),
+      );
+
+      // Assert
+      expect(
+        await run(env, (ctx) => env.repo.roleActors.listForProjectRole(ctx, project, role.id)),
+      ).toEqual([user(ACTOR.U1)]);
+    },
+
+    'roleActors.insertMany for an unknown role → ValidationError (FK) and nothing is written':
+      async (env) => {
+        // Arrange
+        const project = uuidv7();
+
+        // Act
+        const attempt = run(env, (ctx) =>
+          env.repo.roleActors.insertMany(ctx, project, uuidv7(), [user(ACTOR.U1)], null),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+        expect(await run(env, (ctx) => env.repo.roleActors.listForProject(ctx, project))).toEqual(
+          [],
+        );
+      },
+
+    'roleActors.deleteByActor(user) removes that user’s rows in every project/role, keeps a group with the same id':
+      async (env) => {
+        // Arrange
+        const [role, other] = twoRolesAscending();
+        const [p1, p2] = [uuidv7(), uuidv7()];
+        await seed(env, {
+          roles: [role, other],
+          actors: [
+            {
+              projectId: p1,
+              roleId: role.id,
+              actors: [user(ACTOR.U1), group(ACTOR.U1), user(ACTOR.U2)],
+            },
+            { projectId: p1, roleId: other.id, actors: [user(ACTOR.U1)] },
+            { projectId: p2, roleId: role.id, actors: [user(ACTOR.U1)] },
+          ],
+        });
+
+        // Act
+        const removed = await run(env, (ctx) =>
+          env.repo.roleActors.deleteByActor(ctx, user(ACTOR.U1)),
+        );
+
+        // Assert
+        const left = await run(env, async (ctx) => [
+          ...(await env.repo.roleActors.listForProject(ctx, p1)),
+          ...(await env.repo.roleActors.listForProject(ctx, p2)),
+        ]);
+        expect({ removed, left: sortRows(left) }).toEqual({
+          removed: 3,
+          left: sortRows([
+            { roleId: role.id, type: 'group', id: ACTOR.U1 },
+            { roleId: role.id, type: 'user', id: ACTOR.U2 },
+          ]),
+        });
+      },
+
+    'roleActors.deleteByProject removes every role’s actors of that project only and returns the count':
+      async (env) => {
+        // Arrange
+        const [role, other] = twoRolesAscending();
+        const [target, kept] = [uuidv7(), uuidv7()];
+        await seed(env, {
+          roles: [role, other],
+          actors: [
+            { projectId: target, roleId: role.id, actors: [user(ACTOR.U1), group(ACTOR.G1)] },
+            { projectId: target, roleId: other.id, actors: [user(ACTOR.U2)] },
+            { projectId: kept, roleId: role.id, actors: [user(ACTOR.U1)] },
+          ],
+        });
+
+        // Act
+        const removed = await run(env, (ctx) => env.repo.roleActors.deleteByProject(ctx, target));
+
+        // Assert
+        expect({
+          removed,
+          target: await run(env, (ctx) => env.repo.roleActors.listForProject(ctx, target)),
+          kept: await run(env, (ctx) => env.repo.roleActors.listForProject(ctx, kept)),
+        }).toEqual({
+          removed: 3,
+          target: [],
+          kept: [{ roleId: role.id, type: 'user', id: ACTOR.U1 }],
+        });
+      },
+
+    // ---------- schemes ----------
+
+    'schemes.update renames and redescribes the scheme, returning the persisted row': async (
+      env,
+    ) => {
+      // Arrange
+      const scheme = makeScheme({ name: 'Locked' });
+      await seed(env, { schemes: [scheme] });
+      const expected: PermissionScheme = {
+        ...scheme,
+        name: 'Open',
+        description: 'd',
+        updatedAt: T1,
+      };
+
+      // Act
+      const updated = await run(env, (ctx) =>
+        env.repo.schemes.update(ctx, scheme.id, { name: 'Open', description: 'd', updatedAt: T1 }),
+      );
+
+      // Assert
+      expect(updated).toEqual(expected);
+      expect(await run(env, (ctx) => env.repo.schemes.findById(ctx, scheme.id))).toEqual(expected);
+    },
+
+    'schemes.update to another scheme name (case-insensitive) → ConflictError and the row is unchanged':
+      async (env) => {
+        // Arrange
+        const locked = makeScheme({ name: 'Locked' });
+        const open = makeScheme({ name: 'Open' });
+        await seed(env, { schemes: [locked, open] });
+
+        // Act
+        const attempt = run(env, (ctx) =>
+          env.repo.schemes.update(ctx, open.id, { name: 'LOCKED', updatedAt: T1 }),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(ConflictError);
+        expect(await run(env, (ctx) => env.repo.schemes.findById(ctx, open.id))).toEqual(open);
+      },
+
+    'schemes.update of an unknown scheme id → null': async (env) => {
+      // Act
+      const updated = await run(env, (ctx) =>
+        env.repo.schemes.update(ctx, uuidv7(), { name: 'X', updatedAt: T1 }),
+      );
+
+      // Assert
+      expect(updated).toBeNull();
+    },
+
+    'schemes.setDefault flips the old default to false and the new one to true, both stamped with `at`':
+      async (env) => {
+        // Arrange
+        const current = makeScheme({ name: 'Default', isDefault: true });
+        const next = makeScheme({ name: 'Next' });
+        await seed(env, { schemes: [current, next] });
+
+        // Act
+        await run(env, (ctx) =>
+          env.repo.schemes.setDefault(ctx, { fromId: current.id, toId: next.id, at: T1 }),
+        );
+
+        // Assert
+        const after = await run(env, async (ctx) => ({
+          current: await env.repo.schemes.findById(ctx, current.id),
+          next: await env.repo.schemes.findById(ctx, next.id),
+          default: await env.repo.schemes.findDefault(ctx),
+        }));
+        expect(after).toEqual({
+          current: { ...current, isDefault: false, updatedAt: T1 },
+          next: { ...next, isDefault: true, updatedAt: T1 },
+          default: { ...next, isDefault: true, updatedAt: T1 },
+        });
+      },
+
+    'schemes.setDefault to an unknown scheme → NotFoundError and the current default is untouched':
+      async (env) => {
+        // Arrange
+        const current = makeScheme({ name: 'Default', isDefault: true });
+        await seed(env, { schemes: [current] });
+
+        // Act
+        const attempt = run(env, (ctx) =>
+          env.repo.schemes.setDefault(ctx, { fromId: current.id, toId: uuidv7(), at: T1 }),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
+        expect(await run(env, (ctx) => env.repo.schemes.findDefault(ctx))).toEqual(current);
+      },
+
+    // ---------- grants ----------
+
+    'grants.count counts only the given scheme’s grants': async (env) => {
+      // Arrange
+      const [s1, s2] = [makeScheme({ name: 'S1' }), makeScheme({ name: 'S2' })];
+      await seed(env, {
+        schemes: [s1, s2],
+        grants: [
+          makeGrant(s1.id, { permission: 'issue.edit' }),
+          makeGrant(s1.id, { permission: 'project.browse' }),
+          makeGrant(s2.id, { permission: 'issue.edit' }),
+        ],
+      });
+
+      // Act
+      const counts = await run(env, async (ctx) => [
+        await env.repo.grants.count(ctx, s1.id),
+        await env.repo.grants.count(ctx, s2.id),
+        await env.repo.grants.count(ctx, uuidv7()),
+      ]);
+
+      // Assert
+      expect(counts).toEqual([2, 1, 0]);
+    },
+
+    'grants.deleteByGrantee(user) returns the removed grants and keeps a group grant with the same id':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme();
+        const g1 = makeGrant(scheme.id, {
+          permission: 'issue.edit',
+          granteeType: 'user',
+          granteeId: ACTOR.U1,
+          condition: [{ field: 'priority', in: ['high', 'low'] }],
+        });
+        const g2 = makeGrant(scheme.id, {
+          permission: 'project.browse',
+          granteeType: 'user',
+          granteeId: ACTOR.U1,
+          createdBy: ACTOR.U3,
+        });
+        const sameIdGroup = makeGrant(scheme.id, { granteeType: 'group', granteeId: ACTOR.U1 });
+        const otherUser = makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U2 });
+        await seed(env, { schemes: [scheme], grants: [g1, g2, sameIdGroup, otherUser] });
+
+        // Act
+        const removed = await run(env, (ctx) =>
+          env.repo.grants.deleteByGrantee(ctx, 'user', ACTOR.U1),
+        );
+
+        // Assert — dönen listenin sırası sözleşme dışı (DELETE … RETURNING)
+        expect({
+          removed: sortById(removed),
+          left: await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id)),
+        }).toEqual({ removed: sortById([g1, g2]), left: [sameIdGroup, otherUser] });
+      },
+  },
+);

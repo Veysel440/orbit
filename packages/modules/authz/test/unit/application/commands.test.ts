@@ -392,11 +392,11 @@ describe('commands', () => {
         h.authz.projectAuthz.getScheme(h.cmd(h.actor('dave')), p1),
       ).rejects.toBeInstanceOf(NotFoundError);
       const listed = await h.authz.projectAuthz.listRoleActors(h.cmd(h.actor('alice')), p1);
-      // son replace: [kate, frank] (replace semantiği)
-      expect(listed.find((r) => r.roleId === dev)?.actors).toEqual([
-        { type: 'user', id: h.world.users.kate },
-        { type: 'user', id: h.world.users.frank },
-      ]);
+      // son replace: {kate, frank} (replace semantiği); sıra repository sözleşmesi: (type, id) — BL-118
+      const expected = [h.world.users.kate, h.world.users.frank]
+        .sort()
+        .map((id) => ({ type: 'user' as const, id }));
+      expect(listed.find((r) => r.roleId === dev)?.actors).toEqual(expected);
     });
 
     it('assignScheme: explicit, back to default (null), no-op', async () => {

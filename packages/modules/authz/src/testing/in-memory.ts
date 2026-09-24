@@ -170,6 +170,16 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+/** Sözlük sırası karşılaştırma (bayt; `localeCompare` DEĞİL — PG uuid/`C` sırasıyla aynı kalsın). */
+function byKeys(a: readonly string[], b: readonly string[]): number {
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i] ?? '';
+    const y = b[i] ?? '';
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepository {
   const t = (ctx: AuthzCtx): string => {
     // gerçek repository filtreyi tutamaktan okur; fake ayrıca bağlamın tutarlılığını (tenantOfHandle) doğrular
@@ -275,15 +285,18 @@ export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzR
     },
 
     roleActors: {
+      // sıra Drizzle ile aynı (BL-118): ORDER BY role_id, actor_type, actor_id — uuid/text bayt sırası
       async listForProject(ctx, projectId) {
         return actorsOf(t(ctx))
           .filter((a) => a.projectId === projectId)
-          .map((a) => ({ roleId: a.roleId, type: a.type, id: a.id }));
+          .map((a) => ({ roleId: a.roleId, type: a.type, id: a.id }))
+          .sort((a, b) => byKeys([a.roleId, a.type, a.id], [b.roleId, b.type, b.id]));
       },
       async listForProjectRole(ctx, projectId, roleId) {
         return actorsOf(t(ctx))
           .filter((a) => a.projectId === projectId && a.roleId === roleId)
-          .map((a) => ({ type: a.type, id: a.id }));
+          .map((a) => ({ type: a.type, id: a.id }))
+          .sort((a, b) => byKeys([a.type, a.id], [b.type, b.id]));
       },
       async listForRole(ctx, roleId) {
         return actorsOf(t(ctx))

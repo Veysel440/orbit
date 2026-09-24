@@ -3,7 +3,13 @@ import { performance } from 'node:perf_hooks';
 
 import { ConflictError, ForbiddenError, NotFoundError, uuidv7 } from '@orbit/core';
 import { AUTHZ_EVENTS, AuthzChangedPayloadSchema } from '@orbit/contracts';
-import { RlsBypassRoleError, checkRlsCoverage, createDb, rlsViolations } from '@orbit/db';
+import {
+  checkRlsCoverage,
+  createDb,
+  drizzleTx,
+  RlsBypassRoleError,
+  rlsViolations,
+} from '@orbit/db';
 import { resolveTestDbUrls } from '@orbit/db/testing';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -96,7 +102,7 @@ describe('#2 tenant isolation (RLS + composite FK)', () => {
     // B bağlamında A tenant_id'siyle INSERT → WITH CHECK (42501)
     const insertErr = await h.db
       .tenant(b, (tx) =>
-        tx.execute(
+        drizzleTx(tx).execute(
           `INSERT INTO project_roles (id, tenant_id, name) VALUES ('${uuidv7()}', '${world.tenantId}', 'leak')` as never,
         ),
       )

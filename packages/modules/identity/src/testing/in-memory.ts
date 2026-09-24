@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 
 import { ConflictError, uuidv7, type DomainEventInput, type EventEnvelope } from '@orbit/core';
-import type { DbConnection, DbExecutor, TenantRef, TenantTx } from '@orbit/db';
+import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
+import { tenantTxStub } from '@orbit/db/testing';
 
 import type {
   ApiTokenRecord,
@@ -19,17 +20,15 @@ import type { User } from '../domain/user.js';
 
 /**
  * Unit testler için DB'siz sahteler (CLAUDE.md: "repository'yi in-memory fake ile değiştir").
- * `tx` yerine `{ tenantId }` taşıyan bir nesne geçer; fake repository tenant kapsamını buradan uygular.
+ * `tx` yerine `tenantTxStub()` tutamağı geçer (içinde Drizzle tx yok); fake repository tenant kapsamını
+ * `tx.tenantId`'den uygular.
  * Integration testler gerçek Postgres kullanır (`@orbit/db/testing`).
  */
 
-interface FakeTx {
-  __tenantId: string;
-}
-
-function tenantOf(tx: unknown): string {
-  const id = (tx as Partial<FakeTx>).__tenantId;
-  if (!id) throw new Error('in-memory repository: tenant tx bekleniyordu (db.tenant içinde çağır)');
+function tenantOf(tx: GlobalExecutor): string {
+  const id = (tx as Partial<TenantTx>).tenantId;
+  if (!id)
+    throw new TypeError('in-memory repository: tenant tx bekleniyordu (db.tenant içinde çağır)');
   return id;
 }
 
@@ -112,9 +111,10 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
         }
         store.tenants.set(tenant.id, clone(tenant));
       },
-      async update(_tx, id, patch) {
+      async update(tx, id, patch) {
         const current = store.tenants.get(id);
-        if (!current) return null;
+        // gerçek repository ile aynı: yalnızca tutamağın kendi tenant satırı
+        if (!current || id !== tenantOf(tx)) return null;
         const next = { ...current, ...patch };
         store.tenants.set(id, next);
         return clone(next);
@@ -487,24 +487,25 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
   };
 }
 
-/** `db.tenant()` sahtesi: callback'e `{ __tenantId }` verir; `db.db` bağlamsız executor yerine boş nesne. */
+/** `db.tenant()` sahtesi: callback'e `tenantTxStub()` verir; `db.db` bağlamsız executor yerine boş nesne. */
 export function createInMemoryDb(): DbConnection {
   return {
     db: {} as DbConnection['db'],
     sql: {} as DbConnection['sql'],
     tenant: async <T>(ref: TenantRef, fn: (tx: TenantTx) => Promise<T>) => {
       const tenantId = typeof ref === 'string' ? ref : ref.tenantId;
-      return fn({ __tenantId: tenantId } as unknown as TenantTx);
+      return fn(tenantTxStub(tenantId));
     },
     close: async () => undefined,
   };
 }
 
 export function fakeTx(tenantId: string): TenantTx {
-  return { __tenantId: tenantId } as unknown as TenantTx;
+  return tenantTxStub(tenantId);
 }
 
-export const noopExecutor = {} as DbExecutor;
+/** Global okuma için boş executor: yalnızca fake repository'ye verilir (gerçek repository'de "select is not a function"). */
+export const noopExecutor = {} as GlobalExecutor;
 
 export interface InMemoryOutbox {
   port: OutboxPort;

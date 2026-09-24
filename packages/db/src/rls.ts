@@ -8,6 +8,14 @@ import type { Sql } from 'postgres';
 export const RLS_TEMPLATE_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'rls.sql');
 
 export const TENANT_POLICY_NAME = 'tenant_isolation';
+
+/**
+ * `rls.sql` şablonunun USING / WITH CHECK ifadesinin PG 16 deparse'ı (`pg_get_expr`). db:check-rls policy'yi
+ * yalnızca adıyla değil GÖVDESİYLE doğrular (BL-08, K-04). PG yükseltmesi deparse'ı değiştirirse
+ * `roles-and-rls.test.ts` "version lock" testi yüksek sesle kırılır — sabit o zaman güncellenir.
+ */
+export const TENANT_POLICY_EXPR =
+  "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
 export const APP_ROLE = 'orbit_app';
 export const MIGRATOR_ROLE = 'orbit_migrator';
 
@@ -23,6 +31,8 @@ export function renderRlsTemplate(table: string): string {
 
 export interface RlsTableReport {
   table: string;
+  /** Rapor nesnesinin türü: tablo (varsayılan) ya da RLS'i atlatan yol (view / materialized view / fonksiyon). */
+  kind?: 'table' | 'view' | 'materialized view' | 'function';
   owner: string;
   hasTenantColumn: boolean;
   rowSecurity: boolean;
@@ -93,6 +103,12 @@ interface CoverageRow {
   force_row_security: boolean;
   has_tenant_policy: boolean;
   app_can_select: boolean;
+  app_can_truncate: boolean;
+  policy_cmd: string | null;
+  policy_permissive: boolean | null;
+  policy_using: string | null;
+  policy_check: string | null;
+  extra_permissive: string[] | null;
 }
 
 /**
@@ -116,26 +132,38 @@ export async function checkRlsCoverage(
       )                                           AS has_tenant_column,
       c.relrowsecurity                            AS row_security,
       c.relforcerowsecurity                       AS force_row_security,
-      EXISTS (
-        SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = ${TENANT_POLICY_NAME}
-      )                                           AS has_tenant_policy,
-      has_table_privilege(${APP_ROLE}, c.oid, 'SELECT') AS app_can_select
+      tp.polname IS NOT NULL                      AS has_tenant_policy,
+      has_table_privilege(${APP_ROLE}, c.oid, 'SELECT') AS app_can_select,
+      has_table_privilege(${APP_ROLE}, c.oid, 'TRUNCATE') AS app_can_truncate,
+      tp.polcmd::text                             AS policy_cmd,
+      tp.polpermissive                            AS policy_permissive,
+      pg_get_expr(tp.polqual, tp.polrelid)        AS policy_using,
+      pg_get_expr(tp.polwithcheck, tp.polrelid)   AS policy_check,
+      (
+        SELECT array_agg(x.polname::text ORDER BY x.polname)
+        FROM pg_policy x
+        WHERE x.polrelid = c.oid AND x.polname <> ${TENANT_POLICY_NAME} AND x.polpermissive
+      )                                           AS extra_permissive
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_policy tp ON tp.polrelid = c.oid AND tp.polname = ${TENANT_POLICY_NAME}
     WHERE n.nspname = ${schema} AND c.relkind IN ('r', 'p')
     ORDER BY c.relname
   `;
 
-  return rows.map((row) => {
+  const tables = rows.map((row) => {
     const reason = allow[row.table];
     const problems: string[] = [];
     // Sahiplik kuralı istisnasızdır: uygulama rolü hiçbir tablonun sahibi olamaz
     if (row.owner === APP_ROLE) problems.push(`owned by application role "${APP_ROLE}"`);
+    // TRUNCATE RLS'e tabi değil: izinli tablolar dahil uygulama rolünde hiç olmamalı (A1 review)
+    if (row.app_can_truncate) problems.push(`"${APP_ROLE}" has TRUNCATE (not subject to RLS)`);
     if (reason === undefined) {
       if (!row.has_tenant_column) problems.push('missing tenant_id column');
       if (!row.row_security) problems.push('row level security not enabled');
       if (!row.force_row_security) problems.push('row level security not forced');
       if (!row.has_tenant_policy) problems.push(`missing "${TENANT_POLICY_NAME}" policy`);
+      else problems.push(...policyBodyProblems(row));
       if (!row.app_can_select) problems.push(`"${APP_ROLE}" has no SELECT grant`);
     }
     const report: RlsTableReport = {
@@ -151,6 +179,88 @@ export async function checkRlsCoverage(
     if (reason !== undefined) report.allowlisted = { reason };
     return report;
   });
+  return [...tables, ...(await bypassPaths(sql, schema))];
+}
+
+interface BypassRow {
+  name: string;
+  owner: string;
+  kind: 'v' | 'm' | 'f';
+}
+
+/**
+ * Policy'nin YANINDAN RLS'i atlatan yollar (A1 review, security MEDIUM-3): uygulama rolünün okuyabildiği
+ * `security_invoker`'sız view (sahibinin — BYPASSRLS migrator — haklarıyla değerlendirilir), materialized view (RLS
+ * hiç yok) ve HER SECURITY DEFINER fonksiyon (packages/db/CLAUDE.md koşulsuz yasak; trigger olarak bağlanan fonksiyon
+ * EXECUTE hakkı denetlenmeden sahibinin haklarıyla koşar).
+ */
+async function bypassPaths(sql: Sql, schema: string): Promise<RlsTableReport[]> {
+  const rows = await sql<BypassRow[]>`
+    SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, c.relkind::text AS kind
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ${schema} AND c.relkind IN ('v', 'm')
+      AND has_table_privilege(${APP_ROLE}, c.oid, 'SELECT')
+      AND NOT (c.relkind = 'v' AND coalesce(c.reloptions, '{}') @> ARRAY['security_invoker=true'])
+    UNION ALL
+    SELECT p.proname, pg_get_userbyid(p.proowner), 'f'
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = ${schema} AND p.prosecdef
+    ORDER BY 1
+  `;
+  return rows.map((row) => {
+    const kind = row.kind === 'v' ? 'view' : row.kind === 'm' ? 'materialized view' : 'function';
+    const problem =
+      kind === 'view'
+        ? `view readable by "${APP_ROLE}" without security_invoker (evaluated with the owner's rights)`
+        : kind === 'materialized view'
+          ? `materialized view readable by "${APP_ROLE}" (materialized views have no RLS)`
+          : `SECURITY DEFINER function (runs with the owner's rights; trigger functions skip the EXECUTE check)`;
+    return {
+      table: row.name,
+      kind,
+      owner: row.owner,
+      hasTenantColumn: false,
+      rowSecurity: false,
+      forceRowSecurity: false,
+      hasTenantPolicy: false,
+      appCanSelect: kind !== 'function',
+      problems: [problem],
+    };
+  });
+}
+
+/**
+ * `tenant_isolation` gövdesi (BL-08): ad tek başına yetmez — `USING (true)`, WITH CHECK'siz, `FOR SELECT` ya da
+ * yanına eklenmiş başka bir PERMISSIVE policy (PG permissive policy'leri OR'lar → erişimi genişletir) CI'dan
+ * geçmemeli. RESTRICTIVE ek policy yalnızca daraltır → serbest.
+ */
+function policyBodyProblems(row: CoverageRow): string[] {
+  const problems: string[] = [];
+  const name = `"${TENANT_POLICY_NAME}" policy`;
+  if (row.policy_cmd !== '*') {
+    problems.push(`${name} command is ${row.policy_cmd ?? '?'}, expected ALL (writes unguarded)`);
+  }
+  if (row.policy_permissive === false) {
+    problems.push(`${name} is RESTRICTIVE, expected PERMISSIVE (alone it grants no rows)`);
+  }
+  if (row.policy_using !== TENANT_POLICY_EXPR) {
+    problems.push(
+      `${name} USING is not the canonical tenant filter: ${row.policy_using ?? 'none'}`,
+    );
+  }
+  if (row.policy_check === null) {
+    problems.push(`${name} has no WITH CHECK expression`);
+  } else if (row.policy_check !== TENANT_POLICY_EXPR) {
+    problems.push(`${name} WITH CHECK is not the canonical tenant filter: ${row.policy_check}`);
+  }
+  for (const extra of row.extra_permissive ?? []) {
+    problems.push(
+      `extra PERMISSIVE policy "${extra}" widens access (permissive policies are OR-ed)`,
+    );
+  }
+  return problems;
 }
 
 export function rlsViolations(reports: readonly RlsTableReport[]): RlsTableReport[] {

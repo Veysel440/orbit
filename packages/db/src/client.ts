@@ -11,7 +11,7 @@ import { withTenant, type TenantRef, type TenantTx, type TenantTxConfig } from '
 
 export type Schema = typeof schema;
 export type Database = PostgresJsDatabase<Schema>;
-/** Sorgu çalıştırabilen ortak tip: hem havuz (`Database`) hem transaction (`TenantTx`). */
+/** Sorgu çalıştırabilen ortak Drizzle tipi: hem havuz (`Database`) hem ham transaction (`DrizzleTx`). */
 export type DbExecutor = PgDatabase<PostgresJsQueryResultHKT, Schema>;
 
 export interface DbConnection {
@@ -23,7 +23,8 @@ export interface DbConnection {
   /** Alt seviye postgres.js bağlantısı — raw SQL, health check. */
   sql: Sql;
   /**
-   * Tenant-scoped transaction: `set_config('app.tenant_id', $1, true)` (= SET LOCAL) + Drizzle `tx`.
+   * Tenant-scoped transaction: tx-yerel tenant GUC'u kurulur (yalnızca `tenant.ts` yazar — BL-10 taraması) ve
+   * callback opak `TenantTx` tutamağını alır (Drizzle tx'e yalnızca infrastructure `drizzleTx()` ile erişir).
    * Bağlantı rolü RLS'i atlayabiliyorsa (superuser/BYPASSRLS) `RlsBypassRoleError` fırlatır.
    */
   tenant<T>(ref: TenantRef, fn: (tx: TenantTx) => Promise<T>, config?: TenantTxConfig): Promise<T>;

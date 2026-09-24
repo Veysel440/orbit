@@ -1,6 +1,6 @@
 import { createMemoryCacheStore } from '@orbit/authz';
 import { FixedClock, silentLogger, systemClock, uuidv7 } from '@orbit/core';
-import { assertSessionTimeouts, createDb, type DbConnection } from '@orbit/db';
+import { assertSessionTimeouts, createDb, type DbConnection, drizzleTx } from '@orbit/db';
 import { resolveTestDbUrls, resolveTestRedisUrl } from '@orbit/db/testing';
 import { createFakeOidcPort } from '@orbit/identity/testing';
 import type { FastifyInstance, InjectOptions } from 'fastify';
@@ -129,11 +129,11 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
     });
     // yalnızca test: tenant tx'i içinde uzun/kısa sorgu (E6 zincirini uçtan uca sürer: 57014 → error-mapper 503)
     app.get('/__test/slow', { config: { auth: 'public', rateLimit: false } }, async () => {
-      await slowDb.tenant(tenantA, (tx) => tx.execute('select pg_sleep(1)'));
+      await slowDb.tenant(tenantA, (tx) => drizzleTx(tx).execute('select pg_sleep(1)'));
       return { ok: true };
     });
     app.get('/__test/fast', { config: { auth: 'public', rateLimit: false } }, async () => {
-      await slowDb.tenant(tenantA, (tx) => tx.execute('select 1'));
+      await slowDb.tenant(tenantA, (tx) => drizzleTx(tx).execute('select 1'));
       return { ok: true };
     });
     await app.ready();

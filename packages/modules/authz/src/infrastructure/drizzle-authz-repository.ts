@@ -1,7 +1,7 @@
 import type { GranteeType, Permission, RoleActor } from '@orbit/contracts';
-import { schema } from '@orbit/db';
+import { drizzleTx, forTenant, schema } from '@orbit/db';
 import { NotFoundError } from '@orbit/core';
-import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableName, inArray, or, sql } from 'drizzle-orm';
 
 import type { AuthzRepository, RoleActorRow } from '../application/ports.js';
 import type { EffectiveRule } from '../domain/effective.js';
@@ -12,7 +12,9 @@ import { translatePgErrors } from './pg-errors.js';
 /**
  * AuthzRepository — Drizzle üzerinden (ADR-0001/0004: authz tablolarına YALNIZCA bu dosya dokunur;
  * kaynak taraması testi packages/db/test/unit/module-table-ownership.test.ts). Tüm çağrılar çağıranın
- * `db.tenant()` tx'i içinde (RLS); `tenant_id` yazımlarda ctx'ten (WITH CHECK = GUC).
+ * `db.tenant()` tutamağıyla; okuma/güncelleme/silme İKİ hatla izole (BL-94, K-03): RLS + her ifadede
+ * `forTenant(<tablo>, ctx.tx)` (kaynak taraması: packages/db/test/unit/repository-tenant-filter.test.ts);
+ * `tenant_id` yazımlarda ctx'ten (WITH CHECK = GUC).
  * PG hata eşlemesi (plan §5.5): 23505 → ConflictError, 23503 → ValidationError/ConflictError (RESTRICT).
  */
 
@@ -106,44 +108,52 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
   return {
     roles: {
       async list(ctx) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select()
           .from(projectRoles)
+          .where(forTenant(projectRoles, ctx.tx))
           .orderBy(asc(projectRoles.createdAt), asc(projectRoles.id));
         return rows.map(toRole);
       },
       async findById(ctx, roleId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(projectRoles)
-          .where(eq(projectRoles.id, roleId))
+          .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.id, roleId)))
           .limit(1);
         return row ? toRole(row) : null;
       },
       async findBuiltin(ctx, key) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(projectRoles)
-          .where(eq(projectRoles.builtinKey, key))
+          .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.builtinKey, key)))
           .limit(1);
         return row ? toRole(row) : null;
       },
       async findByName(ctx, name) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(projectRoles)
-          .where(sql`lower(${projectRoles.name}) = lower(${name})`)
+          .where(
+            and(forTenant(projectRoles, ctx.tx), sql`lower(${projectRoles.name}) = lower(${name})`),
+          )
           .limit(1);
         return row ? toRole(row) : null;
       },
       async count(ctx) {
-        const [row] = await ctx.tx.select({ count: sql<number>`count(*)::int` }).from(projectRoles);
+        const [row] = await drizzleTx(ctx.tx)
+          .select({ count: sql<number>`count(*)::int` })
+          .from(projectRoles)
+          .where(forTenant(projectRoles, ctx.tx));
         return row?.count ?? 0;
       },
       insert(ctx, role) {
         return translatePgErrors(
           async () => {
-            await ctx.tx.insert(projectRoles).values({ ...role, tenantId: ctx.tenantId });
+            await drizzleTx(ctx.tx)
+              .insert(projectRoles)
+              .values({ ...role, tenantId: ctx.tx.tenantId });
           },
           { unique: ROLE_UNIQUE },
         );
@@ -151,9 +161,9 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
       async insertIfAbsent(ctx, roles) {
         if (roles.length === 0) return 0;
         // hedefsiz DO NOTHING: builtin partial unique VEYA ad çakışması → sessiz (provisioning idempotent)
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .insert(projectRoles)
-          .values(roles.map((role) => ({ ...role, tenantId: ctx.tenantId })))
+          .values(roles.map((role) => ({ ...role, tenantId: ctx.tx.tenantId })))
           .onConflictDoNothing()
           .returning({ id: projectRoles.id });
         return rows.length;
@@ -161,10 +171,10 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
       update(ctx, roleId, patch) {
         return translatePgErrors(
           async () => {
-            const [row] = await ctx.tx
+            const [row] = await drizzleTx(ctx.tx)
               .update(projectRoles)
               .set(patch)
-              .where(eq(projectRoles.id, roleId))
+              .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.id, roleId)))
               .returning();
             return row ? toRole(row) : null;
           },
@@ -172,9 +182,9 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         );
       },
       async delete(ctx, roleId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(projectRoles)
-          .where(eq(projectRoles.id, roleId))
+          .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.id, roleId)))
           .returning({ id: projectRoles.id });
         return rows.length > 0;
       },
@@ -182,14 +192,16 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
 
     roleActors: {
       async listForProject(ctx, projectId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             roleId: projectRoleActors.roleId,
             type: projectRoleActors.actorType,
             id: projectRoleActors.actorId,
           })
           .from(projectRoleActors)
-          .where(eq(projectRoleActors.projectId, projectId))
+          .where(
+            and(forTenant(projectRoleActors, ctx.tx), eq(projectRoleActors.projectId, projectId)),
+          )
           .orderBy(
             asc(projectRoleActors.roleId),
             asc(projectRoleActors.actorType),
@@ -198,35 +210,39 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return rows satisfies RoleActorRow[];
       },
       async listForProjectRole(ctx, projectId, roleId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({ type: projectRoleActors.actorType, id: projectRoleActors.actorId })
           .from(projectRoleActors)
           .where(
-            and(eq(projectRoleActors.projectId, projectId), eq(projectRoleActors.roleId, roleId)),
+            and(
+              forTenant(projectRoleActors, ctx.tx),
+              eq(projectRoleActors.projectId, projectId),
+              eq(projectRoleActors.roleId, roleId),
+            ),
           )
           .orderBy(asc(projectRoleActors.actorType), asc(projectRoleActors.actorId));
         return rows satisfies RoleActor[];
       },
       async listForRole(ctx, roleId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             projectId: projectRoleActors.projectId,
             type: projectRoleActors.actorType,
             id: projectRoleActors.actorId,
           })
           .from(projectRoleActors)
-          .where(eq(projectRoleActors.roleId, roleId));
+          .where(and(forTenant(projectRoleActors, ctx.tx), eq(projectRoleActors.roleId, roleId)));
         return rows;
       },
       insertMany(ctx, projectId, roleId, actors, createdBy) {
         if (actors.length === 0) return Promise.resolve();
         return translatePgErrors(
           async () => {
-            await ctx.tx
+            await drizzleTx(ctx.tx)
               .insert(projectRoleActors)
               .values(
                 actors.map((actor) => ({
-                  tenantId: ctx.tenantId,
+                  tenantId: ctx.tx.tenantId,
                   projectId,
                   roleId,
                   actorType: actor.type,
@@ -262,10 +278,11 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             : []),
         ];
         if (byType.length === 0) return;
-        await ctx.tx
+        await drizzleTx(ctx.tx)
           .delete(projectRoleActors)
           .where(
             and(
+              forTenant(projectRoleActors, ctx.tx),
               eq(projectRoleActors.projectId, projectId),
               eq(projectRoleActors.roleId, roleId),
               or(...byType),
@@ -273,10 +290,11 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           );
       },
       async deleteByActor(ctx, actor) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(projectRoleActors)
           .where(
             and(
+              forTenant(projectRoleActors, ctx.tx),
               eq(projectRoleActors.actorType, actor.type),
               eq(projectRoleActors.actorId, actor.id),
             ),
@@ -285,9 +303,11 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return rows.length;
       },
       async deleteByProject(ctx, projectId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(projectRoleActors)
-          .where(eq(projectRoleActors.projectId, projectId))
+          .where(
+            and(forTenant(projectRoleActors, ctx.tx), eq(projectRoleActors.projectId, projectId)),
+          )
           .returning({ roleId: projectRoleActors.roleId });
         return rows.length;
       },
@@ -295,57 +315,67 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
 
     schemes: {
       async list(ctx) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             scheme: permissionSchemes,
-            projectCount: sql<number>`(SELECT count(*)::int FROM ${projectPermissionSchemes} pps WHERE pps.tenant_id = ${permissionSchemes.tenantId} AND pps.scheme_id = ${permissionSchemes.id})`,
+            // dış sütun açıkça nitelenir (identity groups.list notu)
+            projectCount: sql<number>`(SELECT count(*)::int FROM ${projectPermissionSchemes} WHERE ${forTenant(projectPermissionSchemes, ctx.tx)} AND ${sql.identifier(getTableName(projectPermissionSchemes))}.${sql.identifier('scheme_id')} = ${sql.identifier(getTableName(permissionSchemes))}.${sql.identifier('id')})`,
           })
           .from(permissionSchemes)
+          .where(forTenant(permissionSchemes, ctx.tx))
           .orderBy(asc(permissionSchemes.createdAt), asc(permissionSchemes.id));
         return rows.map((row) => ({ ...toScheme(row.scheme), projectCount: row.projectCount }));
       },
       async findById(ctx, schemeId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(permissionSchemes)
-          .where(eq(permissionSchemes.id, schemeId))
+          .where(and(forTenant(permissionSchemes, ctx.tx), eq(permissionSchemes.id, schemeId)))
           .limit(1);
         return row ? toScheme(row) : null;
       },
       async findDefault(ctx) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(permissionSchemes)
-          .where(eq(permissionSchemes.isDefault, true))
+          .where(and(forTenant(permissionSchemes, ctx.tx), eq(permissionSchemes.isDefault, true)))
           .limit(1);
         return row ? toScheme(row) : null;
       },
       async findByName(ctx, name) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(permissionSchemes)
-          .where(sql`lower(${permissionSchemes.name}) = lower(${name})`)
+          .where(
+            and(
+              forTenant(permissionSchemes, ctx.tx),
+              sql`lower(${permissionSchemes.name}) = lower(${name})`,
+            ),
+          )
           .limit(1);
         return row ? toScheme(row) : null;
       },
       async count(ctx) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select({ count: sql<number>`count(*)::int` })
-          .from(permissionSchemes);
+          .from(permissionSchemes)
+          .where(forTenant(permissionSchemes, ctx.tx));
         return row?.count ?? 0;
       },
       insert(ctx, scheme) {
         return translatePgErrors(
           async () => {
-            await ctx.tx.insert(permissionSchemes).values({ ...scheme, tenantId: ctx.tenantId });
+            await drizzleTx(ctx.tx)
+              .insert(permissionSchemes)
+              .values({ ...scheme, tenantId: ctx.tx.tenantId });
           },
           { unique: SCHEME_UNIQUE },
         );
       },
       async insertDefaultIfAbsent(ctx, scheme) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .insert(permissionSchemes)
-          .values({ ...scheme, isDefault: true, tenantId: ctx.tenantId })
+          .values({ ...scheme, isDefault: true, tenantId: ctx.tx.tenantId })
           .onConflictDoNothing()
           .returning({ id: permissionSchemes.id });
         return rows.length > 0;
@@ -353,10 +383,10 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
       update(ctx, schemeId, patch) {
         return translatePgErrors(
           async () => {
-            const [row] = await ctx.tx
+            const [row] = await drizzleTx(ctx.tx)
               .update(permissionSchemes)
               .set(patch)
-              .where(eq(permissionSchemes.id, schemeId))
+              .where(and(forTenant(permissionSchemes, ctx.tx), eq(permissionSchemes.id, schemeId)))
               .returning();
             return row ? toScheme(row) : null;
           },
@@ -368,10 +398,14 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           async () => {
             // is_default = false koşulu: eşzamanlı setDefault (satır kilidi bekler, WHERE yeni sürümle yeniden
             // değerlendirilir) → 0 satır → uygulama 409; tenant asla varsayılansız kalmaz (security review M1)
-            const rows = await ctx.tx
+            const rows = await drizzleTx(ctx.tx)
               .delete(permissionSchemes)
               .where(
-                and(eq(permissionSchemes.id, schemeId), eq(permissionSchemes.isDefault, false)),
+                and(
+                  forTenant(permissionSchemes, ctx.tx),
+                  eq(permissionSchemes.id, schemeId),
+                  eq(permissionSchemes.isDefault, false),
+                ),
               )
               .returning({ id: permissionSchemes.id });
             return rows.length > 0;
@@ -383,17 +417,24 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return translatePgErrors(
           async () => {
             // mevcut varsayılanı kilitle → önce eskiyi false (partial unique'e takılmamak için), sonra yeniyi true
-            await ctx.tx.execute(
-              sql`SELECT id FROM ${permissionSchemes} WHERE id = ${fromId} FOR UPDATE`,
+            await drizzleTx(ctx.tx).execute(
+              sql`SELECT id FROM ${permissionSchemes}
+                  WHERE ${forTenant(permissionSchemes, ctx.tx)} AND id = ${fromId} FOR UPDATE`,
             );
-            await ctx.tx
+            await drizzleTx(ctx.tx)
               .update(permissionSchemes)
               .set({ isDefault: false, updatedAt: at })
-              .where(and(eq(permissionSchemes.id, fromId), eq(permissionSchemes.isDefault, true)));
-            const rows = await ctx.tx
+              .where(
+                and(
+                  forTenant(permissionSchemes, ctx.tx),
+                  eq(permissionSchemes.id, fromId),
+                  eq(permissionSchemes.isDefault, true),
+                ),
+              );
+            const rows = await drizzleTx(ctx.tx)
               .update(permissionSchemes)
               .set({ isDefault: true, updatedAt: at })
-              .where(eq(permissionSchemes.id, toId))
+              .where(and(forTenant(permissionSchemes, ctx.tx), eq(permissionSchemes.id, toId)))
               .returning({ id: permissionSchemes.id });
             if (rows.length === 0) throw new NotFoundError('Permission scheme not found');
           },
@@ -404,26 +445,26 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
 
     grants: {
       async listForScheme(ctx, schemeId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select()
           .from(permissionGrants)
-          .where(eq(permissionGrants.schemeId, schemeId))
+          .where(and(forTenant(permissionGrants, ctx.tx), eq(permissionGrants.schemeId, schemeId)))
           .orderBy(asc(permissionGrants.createdAt), asc(permissionGrants.id));
         return rows.map(toGrant);
       },
       async count(ctx, schemeId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select({ count: sql<number>`count(*)::int` })
           .from(permissionGrants)
-          .where(eq(permissionGrants.schemeId, schemeId));
+          .where(and(forTenant(permissionGrants, ctx.tx), eq(permissionGrants.schemeId, schemeId)));
         return row?.count ?? 0;
       },
       insert(ctx, grant) {
         return translatePgErrors(
           async () => {
-            await ctx.tx
+            await drizzleTx(ctx.tx)
               .insert(permissionGrants)
-              .values({ ...grant, condition: toConditionColumn(grant), tenantId: ctx.tenantId });
+              .values({ ...grant, condition: toConditionColumn(grant), tenantId: ctx.tx.tenantId });
           },
           { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
         );
@@ -432,26 +473,28 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         if (grants.length === 0) return Promise.resolve();
         return translatePgErrors(
           async () => {
-            await ctx.tx.insert(permissionGrants).values(
-              grants.map((grant) => ({
-                ...grant,
-                condition: toConditionColumn(grant),
-                tenantId: ctx.tenantId,
-              })),
-            );
+            await drizzleTx(ctx.tx)
+              .insert(permissionGrants)
+              .values(
+                grants.map((grant) => ({
+                  ...grant,
+                  condition: toConditionColumn(grant),
+                  tenantId: ctx.tx.tenantId,
+                })),
+              );
           },
           { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
         );
       },
       async insertIfAbsent(ctx, grants) {
         if (grants.length === 0) return 0;
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .insert(permissionGrants)
           .values(
             grants.map((grant) => ({
               ...grant,
               condition: toConditionColumn(grant),
-              tenantId: ctx.tenantId,
+              tenantId: ctx.tx.tenantId,
             })),
           )
           // hedef `condition` DEĞİL `condition_hash`: UNIQUE 0004 ile hash'e taşındı (BL-03); `condition`
@@ -470,26 +513,35 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return rows.length;
       },
       async findById(ctx, schemeId, grantId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select()
           .from(permissionGrants)
-          .where(and(eq(permissionGrants.schemeId, schemeId), eq(permissionGrants.id, grantId)))
+          .where(
+            and(
+              forTenant(permissionGrants, ctx.tx),
+              eq(permissionGrants.schemeId, schemeId),
+              eq(permissionGrants.id, grantId),
+            ),
+          )
           .limit(1);
         return row ? toGrant(row) : null;
       },
       async deleteMany(ctx, grantIds) {
         if (grantIds.length === 0) return 0;
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(permissionGrants)
-          .where(inArray(permissionGrants.id, [...grantIds]))
+          .where(
+            and(forTenant(permissionGrants, ctx.tx), inArray(permissionGrants.id, [...grantIds])),
+          )
           .returning({ id: permissionGrants.id });
         return rows.length;
       },
       async deleteByGrantee(ctx, granteeType, granteeId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(permissionGrants)
           .where(
             and(
+              forTenant(permissionGrants, ctx.tx),
               eq(permissionGrants.granteeType, granteeType),
               eq(permissionGrants.granteeId, granteeId),
             ),
@@ -501,38 +553,55 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
 
     assignments: {
       async get(ctx, projectId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select({
             schemeId: projectPermissionSchemes.schemeId,
             assignedAt: projectPermissionSchemes.assignedAt,
           })
           .from(projectPermissionSchemes)
-          .where(eq(projectPermissionSchemes.projectId, projectId))
+          .where(
+            and(
+              forTenant(projectPermissionSchemes, ctx.tx),
+              eq(projectPermissionSchemes.projectId, projectId),
+            ),
+          )
           .limit(1);
         return row ?? null;
       },
       async listAll(ctx) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             projectId: projectPermissionSchemes.projectId,
             schemeId: projectPermissionSchemes.schemeId,
           })
-          .from(projectPermissionSchemes);
+          .from(projectPermissionSchemes)
+          .where(forTenant(projectPermissionSchemes, ctx.tx));
         return new Map(rows.map((row) => [row.projectId, row.schemeId]));
       },
       async countForScheme(ctx, schemeId) {
-        const [row] = await ctx.tx
+        const [row] = await drizzleTx(ctx.tx)
           .select({ count: sql<number>`count(*)::int` })
           .from(projectPermissionSchemes)
-          .where(eq(projectPermissionSchemes.schemeId, schemeId));
+          .where(
+            and(
+              forTenant(projectPermissionSchemes, ctx.tx),
+              eq(projectPermissionSchemes.schemeId, schemeId),
+            ),
+          );
         return row?.count ?? 0;
       },
       upsert(ctx, { projectId, schemeId, assignedBy, at }) {
         return translatePgErrors(
           async () => {
-            await ctx.tx
+            await drizzleTx(ctx.tx)
               .insert(projectPermissionSchemes)
-              .values({ tenantId: ctx.tenantId, projectId, schemeId, assignedBy, assignedAt: at })
+              .values({
+                tenantId: ctx.tx.tenantId,
+                projectId,
+                schemeId,
+                assignedBy,
+                assignedAt: at,
+              })
               .onConflictDoUpdate({
                 target: [projectPermissionSchemes.tenantId, projectPermissionSchemes.projectId],
                 set: { schemeId, assignedBy, assignedAt: at },
@@ -542,9 +611,14 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         );
       },
       async delete(ctx, projectId) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .delete(projectPermissionSchemes)
-          .where(eq(projectPermissionSchemes.projectId, projectId))
+          .where(
+            and(
+              forTenant(projectPermissionSchemes, ctx.tx),
+              eq(projectPermissionSchemes.projectId, projectId),
+            ),
+          )
           .returning({ projectId: projectPermissionSchemes.projectId });
         return rows.length > 0;
       },
@@ -558,11 +632,12 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
        * ön eki (tenant_id, scheme_id) + project_role_actors_by_actor.
        */
       async loadRules(ctx, query) {
-        const roleSubquery = ctx.tx
+        const roleSubquery = drizzleTx(ctx.tx)
           .select({ roleId: projectRoleActors.roleId })
           .from(projectRoleActors)
           .where(
             and(
+              forTenant(projectRoleActors, ctx.tx),
               eq(projectRoleActors.projectId, query.projectId),
               actorMatches(query.userId, query.groupIds),
             ),
@@ -587,7 +662,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           );
         }
         if (query.isLead) conditions.push(eq(permissionGrants.granteeType, 'project_lead'));
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             permission: permissionGrants.permission,
             granteeType: permissionGrants.granteeType,
@@ -595,7 +670,13 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             condition: permissionGrants.condition,
           })
           .from(permissionGrants)
-          .where(and(eq(permissionGrants.schemeId, query.schemeId), or(...conditions)))
+          .where(
+            and(
+              forTenant(permissionGrants, ctx.tx),
+              eq(permissionGrants.schemeId, query.schemeId),
+              or(...conditions),
+            ),
+          )
           .orderBy(asc(permissionGrants.createdAt), asc(permissionGrants.id));
         return rows.map(toRule);
       },
@@ -615,10 +696,16 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             ),
           );
         }
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .selectDistinct({ schemeId: permissionGrants.schemeId })
           .from(permissionGrants)
-          .where(and(eq(permissionGrants.permission, 'project.browse'), or(...conditions)));
+          .where(
+            and(
+              forTenant(permissionGrants, ctx.tx),
+              eq(permissionGrants.permission, 'project.browse'),
+              or(...conditions),
+            ),
+          );
         return rows.map((row) => row.schemeId);
       },
       async roleProjectIds(ctx, userId, groupIds, defaultSchemeId) {
@@ -628,7 +715,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         const projectScheme = defaultSchemeId
           ? sql<string>`COALESCE(${projectPermissionSchemes.schemeId}, ${defaultSchemeId}::uuid)`
           : sql<string>`${projectPermissionSchemes.schemeId}`;
-        const mine = ctx.tx
+        const mine = drizzleTx(ctx.tx)
           .selectDistinct({
             projectId: projectRoleActors.projectId,
             roleId: projectRoleActors.roleId,
@@ -642,15 +729,16 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
               eq(projectPermissionSchemes.projectId, projectRoleActors.projectId),
             ),
           )
-          .where(actorMatches(userId, groupIds))
+          .where(and(forTenant(projectRoleActors, ctx.tx), actorMatches(userId, groupIds)))
           .as('mine');
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .selectDistinct({ projectId: mine.projectId })
           .from(mine)
           .innerJoin(
             permissionGrants,
             and(
               // Drizzle sql-alias sütununu niteliksiz ("scheme_id") basar → belirsizlik; açık niteleme
+              forTenant(permissionGrants, ctx.tx),
               eq(permissionGrants.schemeId, sql`"mine"."scheme_id"`),
               eq(permissionGrants.permission, 'project.browse'),
               eq(permissionGrants.granteeType, 'project_role'),
@@ -660,11 +748,12 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return rows.map((row) => row.projectId);
       },
       async leadSchemeIds(ctx) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .selectDistinct({ schemeId: permissionGrants.schemeId })
           .from(permissionGrants)
           .where(
             and(
+              forTenant(permissionGrants, ctx.tx),
               eq(permissionGrants.permission, 'project.browse'),
               eq(permissionGrants.granteeType, 'project_lead'),
             ),
@@ -672,7 +761,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return rows.map((row) => row.schemeId);
       },
       async grantsFor(ctx, schemeId, permission) {
-        const rows = await ctx.tx
+        const rows = await drizzleTx(ctx.tx)
           .select({
             permission: permissionGrants.permission,
             granteeType: permissionGrants.granteeType,
@@ -682,6 +771,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .from(permissionGrants)
           .where(
             and(
+              forTenant(permissionGrants, ctx.tx),
               eq(permissionGrants.schemeId, schemeId),
               eq(permissionGrants.permission, permission),
             ),

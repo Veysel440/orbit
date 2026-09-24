@@ -5,7 +5,7 @@ import type { TenantTx } from '@orbit/db';
 import { DEFAULT_SCHEME_GRANTS, DEFAULT_SCHEME_NAME } from '../domain/defaults.js';
 import { BUILTIN_ROLES, type ProjectRole } from '../domain/role.js';
 import type { Grant, PermissionScheme } from '../domain/scheme.js';
-import type { AuthzCtx } from './context.js';
+import { authzCtx, type AuthzCtx } from './context.js';
 import { publishAuthzChanged } from './events.js';
 import type { AuthzRepository, OutboxPort } from './ports.js';
 
@@ -40,7 +40,7 @@ export async function provisionTenantDefaults(
   params: ProvisionParams,
   deps: ProvisionDeps,
 ): Promise<ProvisionResult> {
-  const ctx: AuthzCtx = { tx, tenantId: params.tenantId };
+  const ctx: AuthzCtx = authzCtx(tx, params.tenantId);
   const now = deps.clock.now();
   const actorId = params.actorId ?? null;
 
@@ -104,10 +104,8 @@ export async function provisionTenantDefaults(
   if (created) {
     await publishAuthzChanged(
       deps,
-      actorId
-        ? { tx, tenantId: params.tenantId, actor: { userId: actorId, kind: 'user' } }
-        : { tx },
-      { type: 'tenant_authz', id: params.tenantId },
+      actorId ? { ...ctx, actor: { userId: actorId, kind: 'user' } } : { tx },
+      { type: 'tenant_authz', id: ctx.tenantId },
       {
         kind: 'tenant.provisioned',
         roleIds: BUILTIN_ROLES.map((spec) => roleIds[spec.key]),

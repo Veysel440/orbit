@@ -4,6 +4,7 @@ import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createDb, type DbConnection } from '../../src/client.js';
+import { drizzleTx, type TenantTx } from '../../src/tenant.js';
 import {
   claimUnpublished,
   markProcessed,
@@ -100,13 +101,28 @@ describe('outbox_events: atomicity and tenant guards', () => {
     // Tenant bağlamı YOK: publishToOutbox tenant_id vermez → DEFAULT NULL → NOT NULL kısıtı
     let error: unknown;
     try {
-      await app.db.transaction((tx) => publishToOutbox(tx, input(), { clock }));
+      // DB hattı: tenant_id verilmeyen ham INSERT (publishToOutbox tutamaksız çağrılamaz — aşağıda)
+      await app.db.transaction((tx) =>
+        tx.insert(outboxEvents).values({
+          id: uuidv7(),
+          aggregateType: 'issue',
+          aggregateId: uuidv7(),
+          eventType: 'issue.created',
+          payload: {},
+          occurredAt: clock.now(),
+        }),
+      );
     } catch (e) {
       error = e;
     }
     const pg = pgError(error);
     expect(pg?.code).toBe(NOT_NULL_VIOLATION);
     expect(pg?.message).toMatch(/tenant_id/);
+
+    // Uygulama hattı: db.tenant() tutamağı olmayan tx ile publishToOutbox DB'ye gitmeden reddedilir
+    await expect(
+      app.db.transaction((tx) => publishToOutbox(tx as unknown as TenantTx, input(), { clock })),
+    ).rejects.toThrow(/db\.tenant/);
 
     // Aynı şey ham SQL ile de (drizzle dışı yol)
     const rawApp = postgres(urls.app, { max: 1, onnotice: () => undefined });
@@ -140,7 +156,7 @@ describe('outbox_events: atomicity and tenant guards', () => {
     let error: unknown;
     try {
       await app.tenant(tenantA, (tx) =>
-        tx.insert(outboxEvents).values({
+        drizzleTx(tx).insert(outboxEvents).values({
           id,
           tenantId: tenantB, // sahtecilik denemesi
           aggregateType: 'issue',
@@ -160,7 +176,7 @@ describe('outbox_events: atomicity and tenant guards', () => {
     // Ayrıca: published_at dolu INSERT de reddedilir (relay'i atlatma yok)
     await expect(
       app.tenant(tenantA, (tx) =>
-        tx.insert(outboxEvents).values({
+        drizzleTx(tx).insert(outboxEvents).values({
           id: uuidv7(),
           tenantId: tenantA,
           aggregateType: 'issue',
@@ -326,6 +342,14 @@ describe('outbox relay/consumer primitives (DB level)', () => {
     expect(await markPublished(app.db, [], clock.now())).toBe(0);
   });
 
+  it('markProcessed refuses a key whose tenant differs from the handle before reaching the DB (A1 review sec MEDIUM-2)', async () => {
+    // tek doğruluk kaynağı tutamak: anahtar başka tenant'ı söylüyorsa uygulama hattında TypeError (RLS 42501'e kalmaz)
+    const key = { tenantId: uuidv7(), consumer: 'test.consumer', eventId: uuidv7() };
+    await expect(app.tenant(tenant, (tx) => markProcessed(tx, key))).rejects.toThrow(
+      /markProcessed: key\.tenantId/,
+    );
+  });
+
   it('markProcessed is idempotent per (tenant, consumer, event) and tenant-scoped (RLS)', async () => {
     const eventId = uuidv7();
     const key = { tenantId: tenant, consumer: 'test.consumer', eventId };
@@ -343,10 +367,10 @@ describe('outbox relay/consumer primitives (DB level)', () => {
     // RLS: başka tenant'ın bağlamından satır görünmez; kendi bağlamından görünür
     const other = uuidv7();
     const fromOther = await app.tenant(other, (tx) =>
-      tx.select().from(processedEvents).where(eq(processedEvents.eventId, eventId)),
+      drizzleTx(tx).select().from(processedEvents).where(eq(processedEvents.eventId, eventId)),
     );
     const fromOwn = await app.tenant(tenant, (tx) =>
-      tx.select().from(processedEvents).where(eq(processedEvents.eventId, eventId)),
+      drizzleTx(tx).select().from(processedEvents).where(eq(processedEvents.eventId, eventId)),
     );
     expect(fromOther).toEqual([]);
     expect(fromOwn).toHaveLength(2);

@@ -1,6 +1,6 @@
 import type { Clock, CursorCodec, DomainEventInput, EventEnvelope, Logger } from '@orbit/core';
 import type { MembershipStatus, TokenScope, UserKind } from '@orbit/contracts';
-import type { DbExecutor, TenantTx } from '@orbit/db';
+import type { GlobalExecutor, TenantTx } from '@orbit/db';
 
 import type { Group } from '../domain/group.js';
 import type { Membership } from '../domain/membership.js';
@@ -109,10 +109,10 @@ export interface SessionPurgeBatch {
 export interface IdentityRepository {
   tenants: {
     /** Global okuma: tenant bağlamı gerekmez (login öncesi). */
-    findBySlug(exec: DbExecutor, slug: string): Promise<Tenant | null>;
-    findById(exec: DbExecutor, id: string): Promise<Tenant | null>;
+    findBySlug(exec: GlobalExecutor, slug: string): Promise<Tenant | null>;
+    findById(exec: GlobalExecutor, id: string): Promise<Tenant | null>;
     /** Silinmemiş tüm tenant'lar (purge job gibi tenant tenant yürüyen işler için). */
-    listActive(exec: DbExecutor): Promise<Array<Pick<Tenant, 'id' | 'slug'>>>;
+    listActive(exec: GlobalExecutor): Promise<Array<Pick<Tenant, 'id' | 'slug'>>>;
     insert(tx: TenantTx, tenant: Tenant): Promise<void>;
     update(
       tx: TenantTx,
@@ -121,9 +121,9 @@ export interface IdentityRepository {
     ): Promise<Tenant | null>;
   };
   users: {
-    findById(exec: DbExecutor, id: string): Promise<User | null>;
-    findByEmail(exec: DbExecutor, email: string): Promise<User | null>;
-    findManyByIds(exec: DbExecutor, ids: readonly string[]): Promise<User[]>;
+    findById(exec: GlobalExecutor, id: string): Promise<User | null>;
+    findByEmail(exec: GlobalExecutor, email: string): Promise<User | null>;
+    findManyByIds(exec: GlobalExecutor, ids: readonly string[]): Promise<User[]>;
     insert(tx: TenantTx, user: User): Promise<void>;
     update(
       tx: TenantTx,
@@ -132,7 +132,7 @@ export interface IdentityRepository {
         updatedAt: Date;
       },
     ): Promise<User | null>;
-    findLink(exec: DbExecutor, issuer: string, subject: string): Promise<IdentityLink | null>;
+    findLink(exec: GlobalExecutor, issuer: string, subject: string): Promise<IdentityLink | null>;
     insertLink(tx: TenantTx, link: IdentityLink): Promise<void>;
     touchLink(
       tx: TenantTx,

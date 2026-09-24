@@ -1,4 +1,5 @@
 import { uuidv7, type EventEnvelope } from '@orbit/core';
+import { drizzleTx } from '@orbit/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createConsumerRunner } from '../../src/events/consumer-runner.js';
@@ -66,11 +67,13 @@ describe('consumer runner (real Postgres + Redis)', () => {
           occurredAt: event.occurredAt,
           aggregateId: event.aggregateId,
         });
-        await ctx.tx.insert(probe).values({
-          id: uuidv7(),
-          tenantId: event.tenantId,
-          note: `${name}:${event.eventId}:${ctx.attempt}`,
-        });
+        await drizzleTx(ctx.tx)
+          .insert(probe)
+          .values({
+            id: uuidv7(),
+            tenantId: event.tenantId,
+            note: `${name}:${event.eventId}:${ctx.attempt}`,
+          });
         if (opts.failWith) throw opts.failWith;
         if (failures < (opts.failTimes ?? 0)) {
           failures += 1;

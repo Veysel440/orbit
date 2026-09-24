@@ -1,4 +1,4 @@
-import { assertSessionTimeouts, createDb } from '@orbit/db';
+import { assertAppRole, assertSessionTimeouts, createDb } from '@orbit/db';
 import { createLogger } from '@orbit/logging';
 
 import { buildApp } from './app.js';
@@ -24,6 +24,8 @@ const db = createDb({
   statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
   idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
 });
+// BL-23: rol RLS'e tabi mi (superuser/BYPASSRLS DSN'i boot'ta durdurur; relay gibi `db.db` yolları dahil)
+await assertAppRole(db);
 // ADR-0005 E6: startup GUC'ları gerçekten indi mi (pooler/ops kayması) — uyuşmazlıkta boot durur
 await assertSessionTimeouts(db.sql, {
   statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,

@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto';
 
 import { createCursorCodec, loadDotEnv, systemClock, type Logger } from '@orbit/core';
 import { createTenantProvisioningPort } from '@orbit/authz';
-import { APP_DATABASE_URL_MESSAGE, createDb, isAppDatabaseUrl, type DbConnection } from '@orbit/db';
+import {
+  APP_DATABASE_URL_MESSAGE,
+  assertAppRole,
+  createDb,
+  isAppDatabaseUrl,
+  type DbConnection,
+} from '@orbit/db';
 import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
 import { serializeError } from '@orbit/logging';
 import { z } from 'zod';
@@ -46,9 +52,16 @@ export interface CliContext {
 }
 
 /** OIDC/çerez CLI'da kullanılmaz: stub port'lar; provisioning = authz varsayılanları (tenant:create/provision, seed). */
-export function createCliContext(provisioning?: TenantProvisioningPort): CliContext {
+export async function createCliContext(provisioning?: TenantProvisioningPort): Promise<CliContext> {
   const env = loadCliEnv();
   const db = createDb({ url: env.DATABASE_URL, max: 2, applicationName: 'orbit-api-cli' });
+  // BL-23: seed'in bağlamsız havuz okumaları rol denetimini tetiklemez → CLI girişinde doğrula
+  try {
+    await assertAppRole(db);
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
   const identity = createIdentity({
     clock: systemClock,
     log: cliLog,

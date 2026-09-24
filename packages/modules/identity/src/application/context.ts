@@ -5,7 +5,7 @@ import {
   type MembershipInfo,
   type RequestContext,
 } from '@orbit/contracts';
-import type { TenantTx } from '@orbit/db';
+import { tenantOfHandle, type TenantTx } from '@orbit/db';
 
 /** Tenant tx'i + tenant id — her repository çağrısı bu bağlam içinde (RLS). */
 export interface Ctx {
@@ -23,7 +23,7 @@ export interface CommandCtx extends Ctx {
 export function commandCtx(request: RequestContext, tx: TenantTx): CommandCtx {
   return {
     tx,
-    tenantId: request.tenantId,
+    tenantId: tenantOfHandle(tx, request.tenantId),
     actor: request.actor,
     membership: request.membership,
     requestId: request.requestId,

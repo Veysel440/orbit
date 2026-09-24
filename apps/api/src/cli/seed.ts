@@ -14,7 +14,7 @@ const { values } = parseArgs({
   args: process.argv.slice(2).filter((arg) => arg !== '--'),
   options: { 'with-token': { type: 'boolean', default: false } },
 });
-const ctx = createCliContext();
+const ctx = await createCliContext().catch(fail);
 
 const SLUG = 'acme';
 

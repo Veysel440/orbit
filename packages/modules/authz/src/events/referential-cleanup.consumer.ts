@@ -3,6 +3,7 @@ import { IDENTITY_EVENTS, type CleanupCause } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { z } from 'zod';
 
+import { authzCtx } from '../application/context.js';
 import { publishAuthzChanged } from '../application/events.js';
 import type { AuthzRepository, OutboxPort } from '../application/ports.js';
 import { PROJECT_EVENTS } from '../domain/invalidation.js';
@@ -34,7 +35,7 @@ export function createReferentialCleanupConsumer(
       PROJECT_EVENTS.deleted,
     ],
     async handle(event, ctx) {
-      const actx = { tx: ctx.tx, tenantId: event.tenantId };
+      const actx = authzCtx(ctx.tx, event.tenantId);
       let cause: CleanupCause;
       let removedActors: number;
       let removedGrants = 0;
@@ -95,7 +96,7 @@ export function createReferentialCleanupConsumer(
       await publishAuthzChanged(
         deps,
         { tx: ctx.tx },
-        { type: 'tenant_authz', id: event.tenantId },
+        { type: 'tenant_authz', id: actx.tenantId },
         { kind: 'cleanup', cause, removedActors, removedGrants, removedAssignments },
         invalidate,
       );

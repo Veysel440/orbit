@@ -7,7 +7,8 @@ import {
   type EventEnvelope,
 } from '@orbit/core';
 import type { MembershipStatus, RoleActor } from '@orbit/contracts';
-import { currentTenantId, type DbConnection, type TenantRef, type TenantTx } from '@orbit/db';
+import { tenantOfHandle, type DbConnection, type TenantRef, type TenantTx } from '@orbit/db';
+import { tenantTxStub } from '@orbit/db/testing';
 
 import type { AuthzCtx } from '../application/context.js';
 import type {
@@ -23,31 +24,26 @@ import { grantKey, type Grant, type PermissionScheme } from '../domain/scheme.js
 
 /**
  * Unit testler için DB'siz/Redis'siz sahteler (CLAUDE.md: "repository'yi in-memory fake ile değiştir").
- * `tx` yerine `{ __tenantId }` taşıyan nesne; tenant kapsamı buradan uygulanır. Benzersizlik/FK
+ * `tx` yerine `tenantTxStub()` tutamağı; tenant kapsamı `tx.tenantId`'den uygulanır. Benzersizlik/FK
  * kuralları gerçek şemayla aynı hatalara (Conflict/Validation) eşlenir ki uygulama katmanı aynı yolu görsün.
  */
 
-interface FakeTx {
-  __tenantId: string;
-}
-
-export function tenantOf(tx: unknown): string {
-  const id = (tx as Partial<FakeTx>).__tenantId;
-  if (!id) throw new Error('in-memory: tenant tx bekleniyordu (db.tenant içinde çağır)');
+export function tenantOf(tx: TenantTx): string {
+  const id = (tx as Partial<TenantTx>).tenantId;
+  if (!id) throw new TypeError('in-memory: tenant tx bekleniyordu (db.tenant içinde çağır)');
   return id;
 }
 
-/** Fake tx ise `__tenantId`, gerçek Drizzle tx ise `app.tenant_id` GUC'u (port sahteleri integration'da da kullanılır). */
-export async function resolveTenant(tx: unknown): Promise<string> {
-  const id = (tx as Partial<FakeTx>).__tenantId;
-  if (id) return id;
-  const fromDb = await currentTenantId(tx as TenantTx);
-  if (!fromDb) throw new Error('tenant tx bekleniyordu (db.tenant içinde çağır)');
-  return fromDb;
+/**
+ * Tutamağın tenant'ı — stub (unit) ve gerçek `db.tenant()` tutamağı (integration'da port sahteleri) ikisi de
+ * `tenantId` taşır (BL-11).
+ */
+export async function resolveTenant(tx: TenantTx): Promise<string> {
+  return tenantOf(tx);
 }
 
 export function fakeTx(tenantId: string): TenantTx {
-  return { __tenantId: tenantId } as unknown as TenantTx;
+  return tenantTxStub(tenantId);
 }
 
 export function createInMemoryDb(): DbConnection {
@@ -222,9 +218,8 @@ function clone<T>(value: T): T {
 
 export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepository {
   const t = (ctx: AuthzCtx): string => {
-    const fromTx = tenantOf(ctx.tx);
-    if (fromTx !== ctx.tenantId) throw new Error('in-memory: ctx.tenantId ile tx tenant uyuşmuyor');
-    return fromTx;
+    // gerçek repository filtreyi tutamaktan okur; fake ayrıca bağlamın tutarlılığını (tenantOfHandle) doğrular
+    return tenantOfHandle(ctx.tx, ctx.tenantId, 'in-memory authz');
   };
   const rolesOf = (tenantId: string) =>
     [...store.roles.values()].filter((r) => r.tenantId === tenantId);

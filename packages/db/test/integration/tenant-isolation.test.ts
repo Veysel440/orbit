@@ -5,7 +5,7 @@ import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createDb, type DbConnection } from '../../src/client.js';
-import { RlsBypassRoleError, currentTenantId, withTenant } from '../../src/tenant.js';
+import { RlsBypassRoleError, currentTenantId, drizzleTx, withTenant } from '../../src/tenant.js';
 import { PROBE_TABLE, resolveTestDbUrls } from './env.js';
 
 /**
@@ -42,8 +42,16 @@ describe('db.tenant() + RLS: tenant isolation', () => {
     app = createDb({ url: urls.app, max: 5, applicationName: 'orbit-int-test' });
     truth = postgres(urls.migrator, { max: 1, onnotice: () => undefined });
 
-    await app.tenant(tenantA, (tx) => tx.insert(probe).values({ ...rowA, tenantId: tenantA }));
-    await app.tenant(tenantB, (tx) => tx.insert(probe).values({ ...rowB, tenantId: tenantB }));
+    await app.tenant(tenantA, (tx) =>
+      drizzleTx(tx)
+        .insert(probe)
+        .values({ ...rowA, tenantId: tenantA }),
+    );
+    await app.tenant(tenantB, (tx) =>
+      drizzleTx(tx)
+        .insert(probe)
+        .values({ ...rowB, tenantId: tenantB }),
+    );
   });
 
   afterAll(async () => {
@@ -58,7 +66,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
   });
 
   it("tenant A's client sees only tenant A's rows", async () => {
-    const rows = await app.tenant(tenantA, (tx) => tx.select().from(probe));
+    const rows = await app.tenant(tenantA, (tx) => drizzleTx(tx).select().from(probe));
 
     expect(rows.map((r) => r.id)).toEqual([rowA.id]);
     expect(rows.every((r) => r.tenantId === tenantA)).toBe(true);
@@ -66,7 +74,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
 
   it("reading tenant B's row by primary key through tenant A's client → 0 rows", async () => {
     const rows = await app.tenant(tenantA, (tx) =>
-      tx.select().from(probe).where(eq(probe.id, rowB.id)),
+      drizzleTx(tx).select().from(probe).where(eq(probe.id, rowB.id)),
     );
 
     expect(rows).toEqual([]);
@@ -74,10 +82,14 @@ describe('db.tenant() + RLS: tenant isolation', () => {
 
   it("UPDATE / DELETE of tenant B's row through tenant A's client affect 0 rows", async () => {
     const updated = await app.tenant(tenantA, (tx) =>
-      tx.update(probe).set({ note: 'hijacked' }).where(eq(probe.id, rowB.id)).returning(),
+      drizzleTx(tx)
+        .update(probe)
+        .set({ note: 'hijacked' })
+        .where(eq(probe.id, rowB.id))
+        .returning(),
     );
     const deleted = await app.tenant(tenantA, (tx) =>
-      tx.delete(probe).where(eq(probe.id, rowB.id)).returning(),
+      drizzleTx(tx).delete(probe).where(eq(probe.id, rowB.id)).returning(),
     );
 
     expect(updated).toEqual([]);
@@ -90,7 +102,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
   it("inserting a row tagged with tenant B inside tenant A's transaction is rejected (WITH CHECK)", async () => {
     await expect(
       app.tenant(tenantA, (tx) =>
-        tx.insert(probe).values({ id: uuidv7(), tenantId: tenantB, note: 'smuggled' }),
+        drizzleTx(tx).insert(probe).values({ id: uuidv7(), tenantId: tenantB, note: 'smuggled' }),
       ),
     ).rejects.toSatisfy(isRlsViolation);
 
@@ -102,7 +114,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
   it('moving a row to another tenant via UPDATE is rejected (WITH CHECK)', async () => {
     await expect(
       app.tenant(tenantA, (tx) =>
-        tx.update(probe).set({ tenantId: tenantB }).where(eq(probe.id, rowA.id)),
+        drizzleTx(tx).update(probe).set({ tenantId: tenantB }).where(eq(probe.id, rowA.id)),
       ),
     ).rejects.toSatisfy(isRlsViolation);
 
@@ -130,7 +142,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
     try {
       await single.tenant(tenantA, async (tx) => {
         expect(await currentTenantId(tx)).toBe(tenantA);
-        return tx.select().from(probe);
+        return drizzleTx(tx).select().from(probe);
       });
 
       expect(await currentTenantId(single.db)).toBeNull();
@@ -145,7 +157,9 @@ describe('db.tenant() + RLS: tenant isolation', () => {
     await Promise.all(
       tenants.map((t) =>
         app.tenant(t.tenantId, (tx) =>
-          tx.insert(probe).values({ id: t.id, tenantId: t.tenantId, note: 'concurrent' }),
+          drizzleTx(tx)
+            .insert(probe)
+            .values({ id: t.id, tenantId: t.tenantId, note: 'concurrent' }),
         ),
       ),
     );
@@ -154,7 +168,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
       tenants.map((t) =>
         app.tenant(t.tenantId, async (tx) => ({
           seen: await currentTenantId(tx),
-          rows: await tx.select().from(probe).where(eq(probe.note, 'concurrent')),
+          rows: await drizzleTx(tx).select().from(probe).where(eq(probe.note, 'concurrent')),
         })),
       ),
     );
@@ -166,7 +180,9 @@ describe('db.tenant() + RLS: tenant isolation', () => {
   });
 
   it('accepts a request-context object carrying tenantId', async () => {
-    const rows = await app.tenant({ tenantId: tenantB }, (tx) => tx.select().from(probe));
+    const rows = await app.tenant({ tenantId: tenantB }, (tx) =>
+      drizzleTx(tx).select().from(probe),
+    );
     expect(rows.map((r) => r.id)).toEqual([rowB.id]);
   });
 
@@ -181,12 +197,14 @@ describe('db.tenant() + RLS: tenant isolation', () => {
     const id = uuidv7();
     await expect(
       app.tenant(tenantA, async (tx) => {
-        await tx.insert(probe).values({ id, tenantId: tenantA, note: 'rollback me' });
+        await drizzleTx(tx).insert(probe).values({ id, tenantId: tenantA, note: 'rollback me' });
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
 
-    const rows = await app.tenant(tenantA, (tx) => tx.select().from(probe).where(eq(probe.id, id)));
+    const rows = await app.tenant(tenantA, (tx) =>
+      drizzleTx(tx).select().from(probe).where(eq(probe.id, id)),
+    );
     expect(rows).toEqual([]);
   });
 
@@ -194,7 +212,7 @@ describe('db.tenant() + RLS: tenant isolation', () => {
     const asMigrator = createDb({ url: urls.migrator, max: 1 });
     try {
       await expect(
-        asMigrator.tenant(tenantA, (tx) => tx.select().from(probe)),
+        asMigrator.tenant(tenantA, (tx) => drizzleTx(tx).select().from(probe)),
       ).rejects.toBeInstanceOf(RlsBypassRoleError);
       await expect(withTenant(asMigrator.db, tenantA, async () => 'x')).rejects.toThrow(
         /orbit_migrator.*bypasses row level security/,

@@ -10,7 +10,7 @@ import { asc, inArray, isNull, sql } from 'drizzle-orm';
 
 import type { DbExecutor } from './client.js';
 import { outboxEvents, processedEvents, type OutboxEventRow } from './schema/index.js';
-import type { TenantTx } from './tenant.js';
+import { drizzleTx, tenantOfHandle, type TenantTx } from './tenant.js';
 
 /**
  * Transactional outbox yazma/okuma API'si (ADR-0003). `outbox_events` tablosuna yalnızca bu dosya dokunur.
@@ -41,7 +41,7 @@ export async function publishToOutbox<TPayload>(
   const occurredAt = input.occurredAt ?? deps.clock.now();
 
   // tenant_id bilinçli olarak VERİLMEZ: DB DEFAULT'u app.tenant_id GUC'undan alır, trigger doğrular.
-  const [row] = await tx
+  const [row] = await drizzleTx(tx)
     .insert(outboxEvents)
     .values({
       id: eventId,
@@ -147,9 +147,11 @@ export interface ProcessedEventKey {
  * Handler ile AYNI transaction'da çağrılır; handler hata verirse rollback ile satır da silinir → retry mümkün.
  */
 export async function markProcessed(tx: TenantTx, key: ProcessedEventKey): Promise<boolean> {
-  const rows = await tx
+  // tek doğruluk kaynağı tutamak (A1 review): anahtar başka tenant'ı söylüyorsa RLS'e bırakmadan reddet
+  const tenantId = tenantOfHandle(tx, key.tenantId, 'markProcessed: key.tenantId');
+  const rows = await drizzleTx(tx)
     .insert(processedEvents)
-    .values({ tenantId: key.tenantId, consumer: key.consumer, eventId: key.eventId })
+    .values({ tenantId, consumer: key.consumer, eventId: key.eventId })
     .onConflictDoNothing()
     .returning({ eventId: processedEvents.eventId });
   return rows.length === 1;

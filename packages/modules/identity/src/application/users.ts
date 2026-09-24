@@ -7,7 +7,7 @@ import {
   type UserDto,
   type UserSummary,
 } from '@orbit/contracts';
-import type { DbExecutor } from '@orbit/db';
+import type { GlobalExecutor } from '@orbit/db';
 
 import { csrfTokenFor } from '../domain/csrf.js';
 import { profileChanges } from '../domain/user.js';
@@ -71,7 +71,7 @@ export async function me(
 /** Görüntü verisi (ad/avatar) — M9 display resolver, M10, UI; canlı okunur (plan §8 notu). */
 export async function getDisplayMany(
   deps: IdentityDeps,
-  exec: DbExecutor,
+  exec: GlobalExecutor,
   ids: readonly string[],
 ): Promise<UserSummary[]> {
   if (ids.length === 0) return [];

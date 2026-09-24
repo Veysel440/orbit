@@ -1,7 +1,22 @@
 import { InternalError } from '@orbit/core';
 import type { TokenScope } from '@orbit/contracts';
-import { schema, type DbExecutor, type TenantTx } from '@orbit/db';
-import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { drizzleExecutor, drizzleTx, forTenant, schema, type GlobalExecutor } from '@orbit/db';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableName,
+  gt,
+  ilike,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 
 import { assertPurgeBatchSize } from '../domain/session.js';
 import type { Group } from '../domain/group.js';
@@ -19,8 +34,9 @@ import { translatePgErrors } from './pg-errors.js';
 
 /**
  * IdentityRepository — Drizzle üzerinden (ADR-0001: identity tablolarına yalnızca bu dosya dokunur).
- * Tenant tabloları çağıranın `db.tenant()` tx'i içinde (RLS); global tablolar (tenants/users/user_identities)
- * herhangi bir executor ile okunur.
+ * Tenant tabloları çağıranın `db.tenant()` tutamağıyla okunur/yazılır ve İKİ hatla izole edilir (BL-54, K-03):
+ * RLS policy + her ifadede `forTenant(<tablo>, tx)` (kaynak taraması: packages/db/test/unit/
+ * repository-tenant-filter.test.ts). Global tablolar (tenants/users/user_identities) `GlobalExecutor` ile okunur.
  */
 
 /** Son-admin invariant'ı için advisory lock modül sabiti (iki-int biçim: modül, tenant hash). */
@@ -165,16 +181,24 @@ function toLookup(row: {
 export function createDrizzleIdentityRepository(): IdentityRepository {
   return {
     tenants: {
-      async findBySlug(exec: DbExecutor, slug) {
-        const [row] = await exec.select().from(tenants).where(eq(tenants.slug, slug)).limit(1);
+      async findBySlug(exec: GlobalExecutor, slug) {
+        const [row] = await drizzleExecutor(exec)
+          .select()
+          .from(tenants)
+          .where(eq(tenants.slug, slug))
+          .limit(1);
         return row ? toTenant(row) : null;
       },
-      async findById(exec: DbExecutor, id) {
-        const [row] = await exec.select().from(tenants).where(eq(tenants.id, id)).limit(1);
+      async findById(exec: GlobalExecutor, id) {
+        const [row] = await drizzleExecutor(exec)
+          .select()
+          .from(tenants)
+          .where(eq(tenants.id, id))
+          .limit(1);
         return row ? toTenant(row) : null;
       },
-      async listActive(exec: DbExecutor) {
-        return exec
+      async listActive(exec: GlobalExecutor) {
+        return drizzleExecutor(exec)
           .select({ id: tenants.id, slug: tenants.slug })
           .from(tenants)
           .where(isNull(tenants.deletedAt))
@@ -183,7 +207,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insert: (tx, tenant) =>
         translatePgErrors(
           async () => {
-            await tx.insert(tenants).values({
+            await drizzleTx(tx).insert(tenants).values({
               id: tenant.id,
               slug: tenant.slug,
               name: tenant.name,
@@ -197,27 +221,36 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           { unique: 'Tenant slug zaten kullanımda' },
         ),
       async update(tx, id, patch) {
-        const [row] = await tx.update(tenants).set(patch).where(eq(tenants.id, id)).returning();
+        // `tenants` RLS'siz (global): tek hat tutamak — yalnızca tutamağın kendi tenant satırı güncellenir (A1 review)
+        const [row] = await drizzleTx(tx)
+          .update(tenants)
+          .set(patch)
+          .where(and(eq(tenants.id, id), eq(tenants.id, tx.tenantId)))
+          .returning();
         return row ? toTenant(row) : null;
       },
     },
 
     users: {
-      async findById(exec: DbExecutor, id) {
-        const [row] = await exec.select().from(users).where(eq(users.id, id)).limit(1);
+      async findById(exec: GlobalExecutor, id) {
+        const [row] = await drizzleExecutor(exec)
+          .select()
+          .from(users)
+          .where(eq(users.id, id))
+          .limit(1);
         return row ? toUser(row) : null;
       },
-      async findByEmail(exec: DbExecutor, email) {
-        const [row] = await exec
+      async findByEmail(exec: GlobalExecutor, email) {
+        const [row] = await drizzleExecutor(exec)
           .select()
           .from(users)
           .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
           .limit(1);
         return row ? toUser(row) : null;
       },
-      async findManyByIds(exec: DbExecutor, ids) {
+      async findManyByIds(exec: GlobalExecutor, ids) {
         if (ids.length === 0) return [];
-        const rows = await exec
+        const rows = await drizzleExecutor(exec)
           .select()
           .from(users)
           .where(inArray(users.id, [...ids]));
@@ -226,7 +259,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insert: (tx, user) =>
         translatePgErrors(
           async () => {
-            await tx.insert(users).values({
+            await drizzleTx(tx).insert(users).values({
               id: user.id,
               kind: user.kind,
               email: user.email,
@@ -243,13 +276,17 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       update: (tx, id, patch) =>
         translatePgErrors(
           async () => {
-            const [row] = await tx.update(users).set(patch).where(eq(users.id, id)).returning();
+            const [row] = await drizzleTx(tx)
+              .update(users)
+              .set(patch)
+              .where(eq(users.id, id))
+              .returning();
             return row ? toUser(row) : null;
           },
           { unique: 'Bu e-posta adresi zaten kayıtlı' },
         ),
-      async findLink(exec: DbExecutor, issuer, subject) {
-        const [row] = await exec
+      async findLink(exec: GlobalExecutor, issuer, subject) {
+        const [row] = await drizzleExecutor(exec)
           .select()
           .from(userIdentities)
           .where(and(eq(userIdentities.issuer, issuer), eq(userIdentities.subject, subject)))
@@ -259,50 +296,50 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insertLink: (tx, link) =>
         translatePgErrors(
           async () => {
-            await tx.insert(userIdentities).values(link);
+            await drizzleTx(tx).insert(userIdentities).values(link);
           },
           { unique: 'Bu kimlik zaten bağlı' },
         ),
       async touchLink(tx, id, patch) {
-        await tx.update(userIdentities).set(patch).where(eq(userIdentities.id, id));
+        await drizzleTx(tx).update(userIdentities).set(patch).where(eq(userIdentities.id, id));
       },
     },
 
     members: {
       async find(tx, userId) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .select({ member: tenantMembers, user: users })
           .from(tenantMembers)
           .innerJoin(users, eq(users.id, tenantMembers.userId))
-          .where(eq(tenantMembers.userId, userId))
+          .where(and(forTenant(tenantMembers, tx), eq(tenantMembers.userId, userId)))
           .limit(1);
         return row ? { ...toMembership(row.member), user: toUser(row.user) } : null;
       },
       insert: (tx, membership) =>
         translatePgErrors(
           async () => {
-            await tx.insert(tenantMembers).values(membership);
+            await drizzleTx(tx).insert(tenantMembers).values(membership);
           },
           { unique: 'Kullanıcı zaten üye', foreignKey: 'Kullanıcı ya da tenant bulunamadı' },
         ),
       async update(tx, userId, patch) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .update(tenantMembers)
           .set(patch)
-          .where(eq(tenantMembers.userId, userId))
+          .where(and(forTenant(tenantMembers, tx), eq(tenantMembers.userId, userId)))
           .returning();
         return row ? toMembership(row) : null;
       },
       async delete(tx, userId) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .delete(tenantMembers)
-          .where(eq(tenantMembers.userId, userId))
+          .where(and(forTenant(tenantMembers, tx), eq(tenantMembers.userId, userId)))
           .returning({ userId: tenantMembers.userId });
         return rows.length === 1;
       },
       // keyset (ADR-0007): PK (tenant_id, user_id) / tenant_members_by_status (tenant_id, status, user_id)
       async list(tx, params) {
-        const conditions = [];
+        const conditions: Array<SQL | undefined> = [];
         if (params.status) conditions.push(eq(tenantMembers.status, params.status));
         if (params.kind) conditions.push(eq(users.kind, params.kind));
         if (params.q) {
@@ -319,22 +356,23 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           // users_pkey'i global baştan cursor'a kadar yürürdü (db-specialist ölçümü: 25k satır/460 buffer → ~51/15).
           conditions.push(gt(users.id, params.afterUserId));
         }
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({ member: tenantMembers, user: users })
           .from(tenantMembers)
           .innerJoin(users, eq(users.id, tenantMembers.userId))
-          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .where(and(forTenant(tenantMembers, tx), ...conditions))
           .orderBy(asc(tenantMembers.userId))
           .limit(params.limit);
         return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
       },
       async countOtherActiveAdmins(tx, excludeUserId) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .select({ count: sql<number>`count(*)::int` })
           .from(tenantMembers)
           .innerJoin(users, eq(users.id, tenantMembers.userId))
           .where(
             and(
+              forTenant(tenantMembers, tx),
               eq(tenantMembers.status, 'active'),
               eq(tenantMembers.isTenantAdmin, true),
               eq(users.kind, 'user'),
@@ -344,15 +382,18 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         return row?.count ?? 0;
       },
       async lockAdminGuard(tx) {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(${ADMIN_GUARD_LOCK_KEY}, hashtext(current_setting('app.tenant_id', true)))`,
+        // Anahtar GUC'tan değil tutamaktan (BL-72): `current_setting(…, true)` bağlam yokken NULL → strict fonksiyon
+        // kilitsiz geçiyordu, havuzda önceden set edilmiş bağlantıda '' → tüm bağlamsız çağrılar aynı sahte kilidi
+        // paylaşıyordu. Tutamaksız çağrı `drizzleTx()`'te TypeError. hashtext(uuid metni) eski anahtarla aynı.
+        await drizzleTx(tx).execute(
+          sql`SELECT pg_advisory_xact_lock(${ADMIN_GUARD_LOCK_KEY}, hashtext(${tx.tenantId}::text))`,
         );
       },
       async listActiveUserIds(tx) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({ userId: tenantMembers.userId })
           .from(tenantMembers)
-          .where(eq(tenantMembers.status, 'active'))
+          .where(and(forTenant(tenantMembers, tx), eq(tenantMembers.status, 'active')))
           .orderBy(asc(tenantMembers.userId));
         return rows.map((r) => r.userId);
       },
@@ -360,23 +401,31 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
 
     groups: {
       async findById(tx, id) {
-        const [row] = await tx.select().from(groups).where(eq(groups.id, id)).limit(1);
+        const [row] = await drizzleTx(tx)
+          .select()
+          .from(groups)
+          .where(and(forTenant(groups, tx), eq(groups.id, id)))
+          .limit(1);
         return row ? toGroup(row) : null;
       },
       // keyset (ADR-0007): `(lower(name), id) > ($1, $2)` satır karşılaştırması; sıra `groups_name (tenant_id, lower(name))`.
       // `nameKey` = DB'nin lower(name)'i — cursor anahtarı WHERE ile aynı fonksiyondan (JS toLowerCase ≠ PG lower).
       async list(tx, params) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({
             group: groups,
             nameKey: sql<string>`lower(${groups.name})`,
-            memberCount: sql<number>`(SELECT count(*)::int FROM ${groupMembers} gm WHERE gm.tenant_id = ${groups.tenantId} AND gm.group_id = ${groups.id})`,
+            // dış sütun açıkça nitelenir: Drizzle tek tablolu select'te `"id"` basar (iç tabloya `id` eklenirse sessizce 0)
+            memberCount: sql<number>`(SELECT count(*)::int FROM ${groupMembers} WHERE ${forTenant(groupMembers, tx)} AND ${sql.identifier(getTableName(groupMembers))}.${sql.identifier('group_id')} = ${sql.identifier(getTableName(groups))}.${sql.identifier('id')})`,
           })
           .from(groups)
           .where(
-            params.after
-              ? sql`(lower(${groups.name}), ${groups.id}) > (${params.after.nameKey}, ${params.after.id}::uuid)`
-              : undefined,
+            and(
+              forTenant(groups, tx),
+              params.after
+                ? sql`(lower(${groups.name}), ${groups.id}) > (${params.after.nameKey}, ${params.after.id}::uuid)`
+                : undefined,
+            ),
           )
           .orderBy(sql`lower(${groups.name})`, asc(groups.id))
           .limit(params.limit);
@@ -395,7 +444,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           conditions.push(gt(tenantMembers.userId, params.afterUserId));
           conditions.push(gt(users.id, params.afterUserId));
         }
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({ member: tenantMembers, user: users })
           .from(groupMembers)
           .innerJoin(
@@ -406,47 +455,57 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
             ),
           )
           .innerJoin(users, eq(users.id, groupMembers.userId))
-          .where(and(...conditions))
+          .where(and(forTenant(groupMembers, tx), ...conditions))
           .orderBy(asc(groupMembers.userId))
           .limit(params.limit);
         return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
       },
       async count(tx) {
-        const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(groups);
+        const [row] = await drizzleTx(tx)
+          .select({ count: sql<number>`count(*)::int` })
+          .from(groups)
+          .where(forTenant(groups, tx));
         return row?.count ?? 0;
       },
       insert: (tx, group) =>
         translatePgErrors(
           async () => {
-            await tx.insert(groups).values(group);
+            await drizzleTx(tx).insert(groups).values(group);
           },
           { unique: 'Bu adda bir grup zaten var' },
         ),
       update: (tx, id, patch) =>
         translatePgErrors(
           async () => {
-            const [row] = await tx.update(groups).set(patch).where(eq(groups.id, id)).returning();
+            const [row] = await drizzleTx(tx)
+              .update(groups)
+              .set(patch)
+              .where(and(forTenant(groups, tx), eq(groups.id, id)))
+              .returning();
             return row ? toGroup(row) : null;
           },
           { unique: 'Bu adda bir grup zaten var' },
         ),
       async delete(tx, id) {
-        const rows = await tx.delete(groups).where(eq(groups.id, id)).returning({ id: groups.id });
+        const rows = await drizzleTx(tx)
+          .delete(groups)
+          .where(and(forTenant(groups, tx), eq(groups.id, id)))
+          .returning({ id: groups.id });
         return rows.length === 1;
       },
       async memberIds(tx, groupId) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({ userId: groupMembers.userId })
           .from(groupMembers)
-          .where(eq(groupMembers.groupId, groupId))
+          .where(and(forTenant(groupMembers, tx), eq(groupMembers.groupId, groupId)))
           .orderBy(asc(groupMembers.userId));
         return rows.map((r) => r.userId);
       },
       async groupIdsOf(tx, userId) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select({ groupId: groupMembers.groupId })
           .from(groupMembers)
-          .where(eq(groupMembers.userId, userId))
+          .where(and(forTenant(groupMembers, tx), eq(groupMembers.userId, userId)))
           .orderBy(asc(groupMembers.groupId));
         return rows.map((r) => r.groupId);
       },
@@ -454,30 +513,36 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         translatePgErrors(
           async () => {
             if (userIds.length === 0) return;
-            const [group] = await tx
+            const [group] = await drizzleTx(tx)
               .select({ tenantId: groups.tenantId })
               .from(groups)
-              .where(eq(groups.id, groupId))
+              .where(and(forTenant(groups, tx), eq(groups.id, groupId)))
               .limit(1);
             if (!group) return;
-            await tx.insert(groupMembers).values(
-              userIds.map((userId) => ({
-                tenantId: group.tenantId,
-                groupId,
-                userId,
-                addedBy,
-                createdAt: at,
-              })),
-            );
+            await drizzleTx(tx)
+              .insert(groupMembers)
+              .values(
+                userIds.map((userId) => ({
+                  tenantId: group.tenantId,
+                  groupId,
+                  userId,
+                  addedBy,
+                  createdAt: at,
+                })),
+              );
           },
           { unique: 'Kullanıcı zaten grupta', foreignKey: 'Kullanıcı tenant üyesi değil' },
         ),
       async removeMembers(tx, groupId, userIds) {
         if (userIds.length === 0) return;
-        await tx
+        await drizzleTx(tx)
           .delete(groupMembers)
           .where(
-            and(eq(groupMembers.groupId, groupId), inArray(groupMembers.userId, [...userIds])),
+            and(
+              forTenant(groupMembers, tx),
+              eq(groupMembers.groupId, groupId),
+              inArray(groupMembers.userId, [...userIds]),
+            ),
           );
       },
     },
@@ -486,12 +551,12 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insert: (tx, session) =>
         translatePgErrors(
           async () => {
-            await tx.insert(sessions).values(session);
+            await drizzleTx(tx).insert(sessions).values(session);
           },
           { foreignKey: 'Üyelik bulunamadı' },
         ),
       async findForAuth(tx, secretHash) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .select({ session: sessions, ...authLookupColumns })
           .from(sessions)
           .innerJoin(
@@ -503,44 +568,51 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           )
           .innerJoin(users, eq(users.id, sessions.userId))
           .innerJoin(tenants, eq(tenants.id, sessions.tenantId))
-          .where(eq(sessions.secretHash, secretHash))
+          .where(and(forTenant(sessions, tx), eq(sessions.secretHash, secretHash)))
           .limit(1);
         return row ? { session: toSession(row.session), lookup: toLookup(row) } : null;
       },
       async findById(tx, id) {
-        const [row] = await tx.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        const [row] = await drizzleTx(tx)
+          .select()
+          .from(sessions)
+          .where(and(forTenant(sessions, tx), eq(sessions.id, id)))
+          .limit(1);
         return row ? toSession(row) : null;
       },
       async touch(tx, id, lastSeenAt, ifOlderThan) {
-        await tx
+        await drizzleTx(tx)
           .update(sessions)
           .set({ lastSeenAt })
-          .where(and(eq(sessions.id, id), lt(sessions.lastSeenAt, ifOlderThan)));
+          .where(
+            and(forTenant(sessions, tx), eq(sessions.id, id), lt(sessions.lastSeenAt, ifOlderThan)),
+          );
       },
       async revoke(tx, id, reason, at) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .update(sessions)
           .set({ revokedAt: at, revokeReason: reason })
-          .where(and(eq(sessions.id, id), isNull(sessions.revokedAt)))
+          .where(and(forTenant(sessions, tx), eq(sessions.id, id), isNull(sessions.revokedAt)))
           .returning({ id: sessions.id });
         return rows.length === 1;
       },
       async revokeAllForUser(tx, userId, reason, at, exceptId) {
         const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
         if (exceptId) conditions.push(ne(sessions.id, exceptId));
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .update(sessions)
           .set({ revokedAt: at, revokeReason: reason })
-          .where(and(...conditions))
+          .where(and(forTenant(sessions, tx), ...conditions))
           .returning({ id: sessions.id });
         return rows.map((r) => r.id);
       },
       async listUnrevokedForUser(tx, userId, now) {
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select()
           .from(sessions)
           .where(
             and(
+              forTenant(sessions, tx),
               eq(sessions.userId, userId),
               isNull(sessions.revokedAt),
               gt(sessions.expiresAt, now),
@@ -561,9 +633,10 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         let deleted = 0;
         let done = true;
         for (const branch of branches) {
-          const result = await tx.execute(
+          const result = await drizzleTx(tx).execute(
             sql`DELETE FROM ${sessions} WHERE ctid IN (
-                  SELECT ctid FROM ${sessions} WHERE ${branch} LIMIT ${limit})`,
+                  SELECT ctid FROM ${sessions} WHERE ${forTenant(sessions, tx)} AND ${branch}
+                  LIMIT ${limit})`,
           );
           const count = rowCountOf(result);
           deleted += count;
@@ -578,12 +651,12 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insert: (tx, token) =>
         translatePgErrors(
           async () => {
-            await tx.insert(apiTokens).values(token);
+            await drizzleTx(tx).insert(apiTokens).values(token);
           },
           { foreignKey: 'Üyelik bulunamadı' },
         ),
       async findForAuth(tx, secretHash) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .select({ token: apiTokens, ...authLookupColumns })
           .from(apiTokens)
           .innerJoin(
@@ -595,49 +668,61 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           )
           .innerJoin(users, eq(users.id, apiTokens.userId))
           .innerJoin(tenants, eq(tenants.id, apiTokens.tenantId))
-          .where(eq(apiTokens.secretHash, secretHash))
+          .where(and(forTenant(apiTokens, tx), eq(apiTokens.secretHash, secretHash)))
           .limit(1);
         return row ? { token: toApiToken(row.token), lookup: toLookup(row) } : null;
       },
       async findById(tx, id) {
-        const [row] = await tx.select().from(apiTokens).where(eq(apiTokens.id, id)).limit(1);
+        const [row] = await drizzleTx(tx)
+          .select()
+          .from(apiTokens)
+          .where(and(forTenant(apiTokens, tx), eq(apiTokens.id, id)))
+          .limit(1);
         return row ? toApiToken(row) : null;
       },
       async touch(tx, id, lastUsedAt, ifOlderThan) {
-        await tx
+        await drizzleTx(tx)
           .update(apiTokens)
           .set({ lastUsedAt })
           .where(
             and(
+              forTenant(apiTokens, tx),
               eq(apiTokens.id, id),
               or(isNull(apiTokens.lastUsedAt), lt(apiTokens.lastUsedAt, ifOlderThan)),
             ),
           );
       },
       async revoke(tx, id, at) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .update(apiTokens)
           .set({ revokedAt: at })
-          .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)))
+          .where(and(forTenant(apiTokens, tx), eq(apiTokens.id, id), isNull(apiTokens.revokedAt)))
           .returning();
         return row ? toApiToken(row) : null;
       },
       async listForUser(tx, userId) {
         // yalnızca aktif token'lar: iptal edilenler hiç silinmediği için süzgeçsiz liste sınırsız büyüyordu ve
         // `api_tokens_by_user` partial index'i kullanılamıyordu (BL-48; ölçüm 515 → 4 buffer)
-        const rows = await tx
+        const rows = await drizzleTx(tx)
           .select()
           .from(apiTokens)
-          .where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+          .where(
+            and(
+              forTenant(apiTokens, tx),
+              eq(apiTokens.userId, userId),
+              isNull(apiTokens.revokedAt),
+            ),
+          )
           .orderBy(desc(apiTokens.createdAt));
         return rows.map(toApiToken);
       },
       async countActiveForUser(tx, userId, now) {
-        const [row] = await tx
+        const [row] = await drizzleTx(tx)
           .select({ count: sql<number>`count(*)::int` })
           .from(apiTokens)
           .where(
             and(
+              forTenant(apiTokens, tx),
               eq(apiTokens.userId, userId),
               isNull(apiTokens.revokedAt),
               or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
@@ -648,5 +733,3 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
     },
   };
 }
-
-export type { TenantTx };

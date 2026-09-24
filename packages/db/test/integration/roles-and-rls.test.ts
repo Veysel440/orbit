@@ -188,3 +188,260 @@ describe('database roles and RLS contract', () => {
     expect(renderRlsTemplate('issues')).not.toContain('<table>');
   });
 });
+
+/**
+ * BL-08 / K-04 — `checkRlsCoverage` policy'yi GÖVDESİYLE doğrular: `tenant_isolation` adı yetmez; USING ve
+ * WITH CHECK ifadeleri `rls.sql` şablonundaki kanonik ifadeyle aynı, komut `ALL` (polcmd '*'), PERMISSIVE olmalı ve
+ * tabloda onu OR ile genişleten başka PERMISSIVE policy olmamalı (RESTRICTIVE daraltır → serbest).
+ * Probe tabloları ayrı bir şemada (`checkRlsCoverage(sql, { schema })`) kurulur: `public` raporunu okuyan testler
+ * etkilenmez; şema `afterAll`'da CASCADE ile düşer. Problem metinleri anahtar kelimeyle eşlenir (tam metin değil):
+ * USING · WITH CHECK · command · permissive.
+ */
+describe('checkRlsCoverage validates the tenant_isolation policy body, not just its name (BL-08)', () => {
+  const urls = resolveTestDbUrls();
+  const PROBE_SCHEMA = 'rls_policy_body_probe';
+  /** Şablondaki kanonik ifade (kaynak metin) — policy'ler testte bununla kurulur. */
+  const template = renderRlsTemplate('x');
+  const CANONICAL_USING =
+    /^\s*USING\s+\((.+)\)\s*$/m.exec(template)?.[1] ?? '<no USING in rls.sql>';
+  const CANONICAL_CHECK =
+    /^\s*WITH CHECK\s+\((.+)\);\s*$/m.exec(template)?.[1] ?? '<no WITH CHECK in rls.sql>';
+  /** Migrator, search_path = probe şeması: şablon (şemasız ad) doğrudan probe şemasına uygulanır. */
+  let owner: Sql;
+
+  beforeAll(async () => {
+    owner = postgres(urls.migrator, {
+      max: 1,
+      onnotice: () => undefined,
+      connection: { search_path: PROBE_SCHEMA },
+    });
+    await owner.unsafe(`DROP SCHEMA IF EXISTS ${PROBE_SCHEMA} CASCADE`);
+    await owner.unsafe(`CREATE SCHEMA ${PROBE_SCHEMA}`);
+  });
+
+  afterAll(async () => {
+    await owner.unsafe(`DROP SCHEMA IF EXISTS ${PROBE_SCHEMA} CASCADE`);
+    await owner.end({ timeout: 5 });
+  });
+
+  /** tenant_id + ENABLE + FORCE + GRANT (şablonun policy dışındaki her şeyi) + verilen policy DDL'i. */
+  const createProbe = async (table: string, policies: string): Promise<void> => {
+    await owner.unsafe(`
+      CREATE TABLE ${table} (id uuid PRIMARY KEY, tenant_id uuid NOT NULL);
+      ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${APP_ROLE};
+      ${policies}
+    `);
+  };
+
+  const problemsOf = async (table: string): Promise<string[] | undefined> => {
+    const reports = await checkRlsCoverage(owner, { schema: PROBE_SCHEMA });
+    return reports.find((r) => r.table === table)?.problems;
+  };
+
+  it('extracts the canonical USING / WITH CHECK expression from rls.sql (fixture sanity)', () => {
+    // Arrange / Act / Assert
+    expect({ using: CANONICAL_USING, check: CANONICAL_CHECK }).toEqual({
+      using: "tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid",
+      check: "tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid",
+    });
+  });
+
+  it('flags tenant_isolation whose USING is (true) — the policy exists by name but isolates nothing', async () => {
+    // Arrange
+    await createProbe(
+      'body_using_true',
+      `CREATE POLICY ${TENANT_POLICY_NAME} ON body_using_true USING (true) WITH CHECK (${CANONICAL_CHECK});`,
+    );
+
+    // Act
+    const problems = await problemsOf('body_using_true');
+
+    // Assert
+    expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/\bUSING\b/)]));
+  });
+
+  it('flags tenant_isolation without a WITH CHECK expression', async () => {
+    // Arrange
+    await createProbe(
+      'body_no_check',
+      `CREATE POLICY ${TENANT_POLICY_NAME} ON body_no_check USING (${CANONICAL_USING});`,
+    );
+
+    // Act
+    const problems = await problemsOf('body_no_check');
+
+    // Assert
+    expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/WITH CHECK/)]));
+  });
+
+  it('flags tenant_isolation restricted to FOR SELECT (polcmd is not ALL: writes are unguarded)', async () => {
+    // Arrange
+    await createProbe(
+      'body_for_select',
+      `CREATE POLICY ${TENANT_POLICY_NAME} ON body_for_select FOR SELECT USING (${CANONICAL_USING});`,
+    );
+
+    // Act
+    const problems = await problemsOf('body_for_select');
+
+    // Assert
+    expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/command/i)]));
+  });
+
+  it('flags an extra PERMISSIVE policy next to a correct tenant_isolation (permissive policies are OR-ed: it widens access)', async () => {
+    // Arrange
+    await createProbe(
+      'body_extra_permissive',
+      `CREATE POLICY ${TENANT_POLICY_NAME} ON body_extra_permissive
+         USING (${CANONICAL_USING}) WITH CHECK (${CANONICAL_CHECK});
+       CREATE POLICY open_door ON body_extra_permissive USING (true);`,
+    );
+
+    // Act
+    const problems = await problemsOf('body_extra_permissive');
+
+    // Assert
+    expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/permissive/i)]));
+  });
+
+  it('accepts an extra RESTRICTIVE policy next to a correct tenant_isolation (AND-ed: it only narrows)', async () => {
+    // Arrange
+    await createProbe(
+      'body_extra_restrictive',
+      `CREATE POLICY ${TENANT_POLICY_NAME} ON body_extra_restrictive
+         USING (${CANONICAL_USING}) WITH CHECK (${CANONICAL_CHECK});
+       CREATE POLICY only_live ON body_extra_restrictive AS RESTRICTIVE USING (id IS NOT NULL);`,
+    );
+
+    // Act
+    const problems = await problemsOf('body_extra_restrictive');
+
+    // Assert
+    expect(problems).toEqual([]);
+  });
+
+  it('accepts a table set up with renderRlsTemplate (positive control)', async () => {
+    // Arrange
+    await owner.unsafe(`CREATE TABLE body_template (id uuid PRIMARY KEY, tenant_id uuid NOT NULL)`);
+    await owner.unsafe(renderRlsTemplate('body_template'));
+
+    // Act
+    const problems = await problemsOf('body_template');
+
+    // Assert
+    expect(problems).toEqual([]);
+  });
+
+  describe('RLS bypass paths next to the policy (A1 review, security MEDIUM-3)', () => {
+    const tenantTable = async (table: string): Promise<void> => {
+      await owner.unsafe(`CREATE TABLE ${table} (id uuid PRIMARY KEY, tenant_id uuid NOT NULL)`);
+      await owner.unsafe(renderRlsTemplate(table));
+    };
+
+    it('flags a view over a tenant table that orbit_app can read without security_invoker (runs with the owner, BYPASSRLS)', async () => {
+      // Arrange
+      await tenantTable('bypass_base_v');
+      await owner.unsafe(
+        `CREATE VIEW bypass_view AS SELECT * FROM bypass_base_v; GRANT SELECT ON bypass_view TO ${APP_ROLE};`,
+      );
+
+      // Act
+      const problems = await problemsOf('bypass_view');
+
+      // Assert
+      expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/security_invoker/)]));
+    });
+
+    it('accepts a security_invoker view (RLS is evaluated as the caller)', async () => {
+      // Arrange
+      await tenantTable('bypass_base_iv');
+      await owner.unsafe(
+        `CREATE VIEW invoker_view WITH (security_invoker = true) AS SELECT * FROM bypass_base_iv;
+         GRANT SELECT ON invoker_view TO ${APP_ROLE};`,
+      );
+
+      // Act
+      const problems = await problemsOf('invoker_view');
+
+      // Assert
+      expect(problems ?? []).toEqual([]);
+    });
+
+    it('flags a materialized view orbit_app can read (no RLS at all)', async () => {
+      // Arrange
+      await tenantTable('bypass_base_mv');
+      await owner.unsafe(
+        `CREATE MATERIALIZED VIEW bypass_matview AS SELECT * FROM bypass_base_mv;
+         GRANT SELECT ON bypass_matview TO ${APP_ROLE};`,
+      );
+
+      // Act
+      const problems = await problemsOf('bypass_matview');
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringMatching(/materialized view/i)]),
+      );
+    });
+
+    it('flags a SECURITY DEFINER function orbit_app can execute (PUBLIC EXECUTE by default)', async () => {
+      // Arrange
+      await owner.unsafe(
+        `CREATE FUNCTION bypass_secdef() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT 1::bigint'`,
+      );
+
+      // Act
+      const problems = await problemsOf('bypass_secdef');
+
+      // Assert
+      expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/SECURITY DEFINER/)]));
+    });
+
+    it('flags a SECURITY DEFINER trigger function even when EXECUTE is revoked (triggers skip the EXECUTE check)', async () => {
+      // Arrange — delta review sec LOW-3: EXECUTE koşuluna bağlı tarama bu yolu görmüyordu
+      await owner.unsafe(
+        `CREATE FUNCTION bypass_secdef_trg() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+           AS 'BEGIN RETURN NEW; END';
+         REVOKE EXECUTE ON FUNCTION bypass_secdef_trg() FROM PUBLIC;`,
+      );
+
+      // Act
+      const problems = await problemsOf('bypass_secdef_trg');
+
+      // Assert
+      expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/SECURITY DEFINER/)]));
+    });
+
+    it('flags TRUNCATE granted to orbit_app on a tenant table (TRUNCATE is not subject to RLS)', async () => {
+      // Arrange
+      await tenantTable('bypass_truncate');
+      await owner.unsafe(`GRANT TRUNCATE ON bypass_truncate TO ${APP_ROLE}`);
+
+      // Act
+      const problems = await problemsOf('bypass_truncate');
+
+      // Assert
+      expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/TRUNCATE/)]));
+    });
+  });
+
+  it('version lock: PG deparses the template USING and WITH CHECK to the same canonical text (a PG upgrade that changes it must fail loudly)', async () => {
+    // Arrange
+    await owner.unsafe(`CREATE TABLE body_deparse (id uuid PRIMARY KEY, tenant_id uuid NOT NULL)`);
+    await owner.unsafe(renderRlsTemplate('body_deparse'));
+
+    // Act
+    const [row] = await owner<{ qual: string; with_check: string }[]>`
+      SELECT pg_get_expr(p.polqual, p.polrelid)      AS qual,
+             pg_get_expr(p.polwithcheck, p.polrelid) AS with_check
+      FROM pg_policy p
+      WHERE p.polrelid = ${`${PROBE_SCHEMA}.body_deparse`}::regclass AND p.polname = ${TENANT_POLICY_NAME}`;
+
+    // Assert
+    const canonical =
+      "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
+    expect(row).toEqual({ qual: canonical, with_check: canonical });
+  });
+});

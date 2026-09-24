@@ -1,6 +1,6 @@
 import type { Clock, Logger } from '@orbit/core';
 import type { Actor, RequestContext } from '@orbit/contracts';
-import type { TenantTx } from '@orbit/db';
+import { tenantOfHandle, type TenantTx } from '@orbit/db';
 
 import type {
   AuthzCacheStore,
@@ -22,8 +22,18 @@ export interface CommandCtx extends AuthzCtx {
   requestId?: string | null;
 }
 
+/** Tutamaktan bağlam (provisioning, consumer'lar); `claimedTenantId` verilirse tutamakla eşit olmalı. */
+export function authzCtx(tx: TenantTx, claimedTenantId?: string): AuthzCtx {
+  return { tx, tenantId: tenantOfHandle(tx, claimedTenantId) };
+}
+
 export function commandCtx(request: RequestContext, tx: TenantTx): CommandCtx {
-  return { tx, tenantId: request.tenantId, actor: request.actor, requestId: request.requestId };
+  return {
+    tx,
+    tenantId: tenantOfHandle(tx, request.tenantId),
+    actor: request.actor,
+    requestId: request.requestId,
+  };
 }
 
 export interface L1Options {

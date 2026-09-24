@@ -18,7 +18,7 @@ import {
   type DevLoginResponse,
   type RequestContext,
 } from '@orbit/contracts';
-import type { DbConnection, TenantTx } from '@orbit/db';
+import { tenantOfHandle, type DbConnection, type TenantTx } from '@orbit/db';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
@@ -67,7 +67,7 @@ function lenientCtx(
 ): CommandCtx & { auth: AuthState } {
   return {
     tx,
-    tenantId: auth.tenantId,
+    tenantId: tenantOfHandle(tx, auth.tenantId),
     actor: actorOf(auth),
     membership: { status: auth.membership.status, isTenantAdmin: auth.membership.isTenantAdmin },
     requestId,

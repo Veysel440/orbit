@@ -1,6 +1,6 @@
 import { uuidv7 } from '@orbit/core';
 import { IDENTITY_EVENTS } from '@orbit/contracts';
-import { schema } from '@orbit/db';
+import { drizzleTx, schema } from '@orbit/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { commandCtx } from '../../src/index.js';
@@ -69,20 +69,26 @@ describe('identity — real Postgres + mock IdP', () => {
         name: 'secret',
       }),
     );
-    const seenFromA = await h.db.tenant(a.tenantId, (tx) => tx.select().from(schema.groups));
+    const seenFromA = await h.db.tenant(a.tenantId, (tx) =>
+      drizzleTx(tx).select().from(schema.groups),
+    );
     expect(seenFromA).toEqual([]);
-    const seenFromB = await h.db.tenant(b.tenantId, (tx) => tx.select().from(schema.groups));
+    const seenFromB = await h.db.tenant(b.tenantId, (tx) =>
+      drizzleTx(tx).select().from(schema.groups),
+    );
     expect(seenFromB.map((g) => g.id)).toEqual([groupB.id]);
 
     await expect(
       h.db.tenant(a.tenantId, (tx) =>
-        tx.insert(schema.groups).values({ id: uuidv7(), tenantId: b.tenantId, name: 'smuggled' }),
+        drizzleTx(tx)
+          .insert(schema.groups)
+          .values({ id: uuidv7(), tenantId: b.tenantId, name: 'smuggled' }),
       ),
     ).rejects.toSatisfy((e) => pgCode(e) === '42501');
 
     await expect(
       h.db.tenant(a.tenantId, (tx) =>
-        tx
+        drizzleTx(tx)
           .insert(schema.groupMembers)
           .values({ tenantId: a.tenantId, groupId: groupB.id, userId: a.adminUserId }),
       ),

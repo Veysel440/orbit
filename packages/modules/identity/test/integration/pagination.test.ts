@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { uuidv7 } from '@orbit/core';
 import type { Page } from '@orbit/contracts';
-import { schema } from '@orbit/db';
+import { drizzleTx, schema } from '@orbit/db';
 import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -333,7 +333,7 @@ describe('identity — keyset pagination (real Postgres, ADR-0007)', () => {
         return { p50: pct(50), p95: pct(95), p99: pct(99), max: sorted[sorted.length - 1] ?? 0 };
       };
       const baseline = await timed(() =>
-        h.db.tenant(t.tenantId, (tx) => tx.execute(sql`SELECT 1`)),
+        h.db.tenant(t.tenantId, (tx) => drizzleTx(tx).execute(sql`SELECT 1`)),
       );
       const keyset = await timed(() =>
         h.db.tenant(t.tenantId, (tx) =>
@@ -342,7 +342,7 @@ describe('identity — keyset pagination (real Postgres, ADR-0007)', () => {
       );
       const offsetRun = await timed(() =>
         h.db.tenant(t.tenantId, (tx) =>
-          tx
+          drizzleTx(tx)
             .select({ member: tenantMembers, user: users })
             .from(tenantMembers)
             .innerJoin(users, eq(users.id, tenantMembers.userId))
@@ -352,7 +352,7 @@ describe('identity — keyset pagination (real Postgres, ADR-0007)', () => {
         ),
       );
       const explain = async (query: string) =>
-        (await h.db.tenant(t.tenantId, (tx) => tx.execute(sql.raw(query))))
+        (await h.db.tenant(t.tenantId, (tx) => drizzleTx(tx).execute(sql.raw(query))))
           .map((row) => String(Object.values(row as Record<string, unknown>)[0]))
           .join('\n    ');
       // repo ile aynı şekil: sınır hem tm hem users tarafına (planner eşitlik sınıfından `>` türetmez)

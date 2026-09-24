@@ -7,6 +7,7 @@ import {
   parseGucMs,
   type DbConnection,
 } from '../../src/client.js';
+import { drizzleTx } from '../../src/tenant.js';
 import { resolveTestDbUrls } from './env.js';
 
 /**
@@ -41,7 +42,7 @@ describe('connection timeouts (statement_timeout / idle_in_transaction_session_t
              current_setting('idle_in_transaction_session_timeout') AS idle`;
     expect(row).toEqual({ statement_timeout: '1500ms', idle: '2500ms' });
     const inTx = await db.tenant('01920000-0000-7000-8000-000000000001', (tx) =>
-      tx.execute(sql`SELECT current_setting('statement_timeout') AS statement_timeout`),
+      drizzleTx(tx).execute(sql`SELECT current_setting('statement_timeout') AS statement_timeout`),
     );
     expect(JSON.stringify(inTx)).toContain('1500ms');
     const [defaults] = await plain.sql<{ statement_timeout: string }[]>`

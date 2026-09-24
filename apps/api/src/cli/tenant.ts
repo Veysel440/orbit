@@ -22,7 +22,7 @@ const { values, positionals } = parseArgs({
 });
 
 const command = positionals[0] ?? process.env['ORBIT_TENANT_COMMAND'] ?? 'create';
-const ctx = createCliContext();
+const ctx = await createCliContext().catch(fail);
 
 try {
   if (command === 'create') {

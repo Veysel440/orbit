@@ -1,6 +1,7 @@
 /**
- * @orbit/db/testing — integration test yardımcıları. YALNIZCA test dosyalarından import edilir
- * (apps/<x>/src taraması migrator DSN'inin uygulama koduna sızmasını zaten engeller).
+ * @orbit/db/testing — test yardımcıları. YALNIZCA test dosyalarından ve modüllerin `src/testing/` fake'lerinden
+ * (`tenantTxStub`) import edilir; üretim `src/**` import etmez (apps/<x>/src taraması migrator DSN'inin uygulama
+ * koduna sızmasını zaten engeller).
  * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
  */
 import { loadDotEnv } from '@orbit/core';
@@ -10,6 +11,15 @@ import postgres from 'postgres';
 import { migrateUp } from '../migrations/runner.js';
 import { MIGRATIONS_DIR } from '../paths.js';
 import { renderRlsTemplate } from '../rls.js';
+import { createTenantTxStub, type TenantTx } from '../tenant.js';
+
+/**
+ * In-memory fake'ler için `TenantTx` tutamağı (içinde Drizzle tx yok): fake repository `tx.tenantId`'yi okur;
+ * gerçek repository'ye verilirse `drizzleTx()` `TypeError` fırlatır.
+ */
+export function tenantTxStub(tenantId: string): TenantTx {
+  return createTenantTxStub(tenantId);
+}
 
 export interface TestDbUrls {
   /** Uygulama rolü (orbit_app) → test DB. Test edilen davranış bu bağlantıyla üretilir. */

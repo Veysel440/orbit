@@ -164,7 +164,7 @@ describe('effective-loader', () => {
   it('L1 is bounded (insertion-order eviction)', async () => {
     const h = createHarness({ l1MaxEntries: 2 });
     // loader kendi L1'ini kurdu; yeni loader ile sınırı test etmek yerine L1Cache'i doğrudan dene
-    const { L1Cache } = await import('../../../src/index.js');
+    const { L1Cache } = await import('../../../src/application/l1-cache.js');
     const l1 = new L1Cache<number>(h.clock, 1000, 2);
     l1.set('a', 1);
     l1.set('b', 2);

@@ -145,7 +145,6 @@ export {
   type MemoryCacheStore,
 } from './infrastructure/memory-cache-store.js';
 export { createStubProjectsPort } from './infrastructure/stub-projects-port.js';
-export { L1Cache } from './infrastructure/l1-cache.js';
 
 // ---- events (worker) ----
 export {

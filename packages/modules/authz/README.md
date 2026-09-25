@@ -16,9 +16,9 @@ src/
 │                               effective (EffectiveRules + evaluate — karar sırası §6.4), browse (küme cebiri), invalidation (event → gen), defaults (Ek B)
 ├── application/                ports, context (AuthzCtx/CommandCtx), effective-loader (L1 → L2 gen token'ları → DB; FAIL-SAFE),
 │                               decision (404/403 politikası), users-with-permission, roles/schemes/grants/project-authz komutları
-│                               (her biri aynı tx'te tam 1 `authz.changed`), provisioning
+│                               (her biri aynı tx'te tam 1 `authz.changed`), provisioning, l1-cache
 ├── infrastructure/             drizzle-authz-repository (5 tablo; tek dokunan dosya), redis-cache-store (ioredis), memory-cache-store,
-│                               l1-cache, stub-projects-port, pg-errors
+│                               stub-projects-port, pg-errors
 ├── events/                     authz.cache-invalidator, authz.referential-cleanup, buildAuthzConsumers (adaptörler dışarıdan)
 ├── http/routes.ts              registerAuthzRoutes(app, { db, authz }) — /permissions, /project-roles, /permission-schemes[/default|/:id/grants],
 │                               /projects/:idOrKey/{permission-scheme,roles,roles/:roleId/actors,permissions/me}, /me/browsable-projects

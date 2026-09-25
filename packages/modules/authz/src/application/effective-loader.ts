@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { computeBrowsable } from '../domain/browse.js';
 import { EffectiveRulesSchema, type EffectiveRules } from '../domain/effective.js';
-import { L1Cache } from '../infrastructure/l1-cache.js';
+import { L1Cache } from './l1-cache.js';
 import { cacheKeys, type CacheKeys } from './cache-keys.js';
 import type { AuthzCtx, AuthzDeps } from './context.js';
 

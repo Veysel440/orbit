@@ -73,7 +73,7 @@ describe('authz stub projects port: "known iff assigned" on real Postgres + Redi
       ...(payload ? { payload } : {}),
     });
 
-  const countKeys = async (kind: 'gen' | 'eff'): Promise<number> => {
+  const countKeys = async (kind: 'gen' | 'gen:p' | 'eff'): Promise<number> => {
     let found = 0;
     let cursor = '0';
     do {
@@ -176,5 +176,48 @@ describe('authz stub projects port: "known iff assigned" on real Postgres + Redi
     // Assert
     expect(res.statusCode).toBe(200);
     expect((await countKeys('eff')) - before).toBeGreaterThanOrEqual(1);
+  });
+
+  /**
+   * A3 · BL-187 (security HIGH): uuid harf varyantları ayrı cache anahtarına düşüyordu — atamalı (bilinen) proje ×
+   * 2^harf sayısı kadar `gen:p` (TTL 24 saat) + `eff` anahtarı (BL-93 yüzeyi) ve invalidation'ın atladığı bayat
+   * girdiler. Sözleşme: anahtarlar kanonik küçük harf → tüm varyantlar tek `gen:p` + tek `eff` anahtarına düşer.
+   */
+  it('50 letter-case variants of one assigned project id: all 200 with identical bodies, at most one gen:p and one eff key are written', async () => {
+    // Arrange: harf konumları üzerinde bit maskesi → 50 farklı varyant (k = 0 tamamen küçük harf)
+    const projectId = '0199abcd-efab-7cde-bfab-cdefabcdefab';
+    const letterAt = [...projectId].flatMap((ch, i) => (/[a-f]/.test(ch) ? [i] : []));
+    const variant = (k: number) =>
+      [...projectId]
+        .map((ch, i) => {
+          const bit = letterAt.indexOf(i);
+          return bit >= 0 && (k >> bit) & 1 ? ch.toUpperCase() : ch;
+        })
+        .join('');
+    const variants = Array.from({ length: 50 }, (_, k) => variant(k));
+    expect(new Set(variants).size).toBe(50);
+    const assigned = await as(admin, 'PUT', `/projects/${projectId}/permission-scheme`, {
+      schemeId: defaultSchemeId,
+    });
+    expect(assigned.statusCode).toBe(200);
+    const before = { genP: await countKeys('gen:p'), eff: await countKeys('eff') };
+    const responses: Array<{ status: number; body: unknown }> = [];
+
+    // Act: 5 × 10 paralel (havuz 5)
+    for (let batch = 0; batch < 5; batch += 1) {
+      const results = await Promise.all(
+        variants
+          .slice(batch * 10, batch * 10 + 10)
+          .map((id) => as(member, 'GET', `/projects/${id}/permissions/me`)),
+      );
+      responses.push(...results.map((res) => ({ status: res.statusCode, body: res.json() })));
+    }
+    const after = { genP: await countKeys('gen:p'), eff: await countKeys('eff') };
+
+    // Assert
+    expect(responses).toEqual(Array.from({ length: 50 }, () => responses[0]));
+    expect(responses[0]?.status).toBe(200);
+    expect(after.genP - before.genP).toBeLessThanOrEqual(1);
+    expect(after.eff - before.eff).toBeLessThanOrEqual(1);
   });
 });

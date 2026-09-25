@@ -54,7 +54,8 @@ export interface ProjectAuthzApi {
   ): Promise<{ schemeId: string; adminUserIds: string[] }>;
 }
 
-const ProjectId = z.uuid();
+/** Kanonik küçük harf (BL-187): event projectId'si ve cache anahtarı tek metin. */
+const ProjectId = z.uuid().transform((id) => id.toLowerCase());
 const RoleId = z.uuid();
 
 const actorKey = (actor: RoleActor): string => `${actor.type}:${actor.id}`;
@@ -101,7 +102,7 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
 
   return {
     async resolveProjectId(ctx, idOrKey) {
-      if (isUuid(idOrKey)) return idOrKey;
+      if (isUuid(idOrKey)) return idOrKey.toLowerCase();
       const project = await inTx(ctx, (txCtx) => deps.projects.findByKey(txCtx.tx, idOrKey));
       if (!project) throw new NotFoundError('Project not found');
       return project.id;

@@ -289,8 +289,10 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
       l1Browse.clear();
     },
 
-    async load(ctx, userId, projectId) {
+    async load(ctx, rawUserId, rawProjectId) {
       const tenantId = tenantOfCtx(ctx);
+      const userId = rawUserId.toLowerCase();
+      const projectId = rawProjectId.toLowerCase();
       const l1Key = `${tenantId}:${userId}:${projectId}`;
       const l1 = l1Eff.get(l1Key);
       if (l1) {
@@ -326,8 +328,9 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
       return entry;
     },
 
-    async loadBrowsable(ctx, userId) {
+    async loadBrowsable(ctx, rawUserId) {
       const tenantId = tenantOfCtx(ctx);
+      const userId = rawUserId.toLowerCase();
       const l1Key = `${tenantId}:${userId}`;
       const l1 = l1Browse.get(l1Key);
       if (l1) {

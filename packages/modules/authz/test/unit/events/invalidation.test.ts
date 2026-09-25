@@ -329,6 +329,48 @@ describe('consumers', () => {
     expect(bumps.map((entry) => entry.ttlSec)).toEqual([86_400, 86_400, 86_400]);
   });
 
+  it('cache-invalidator bumps the lower-case gen keys for UPPER-case project/user targets (BL-187: case variants share one key)', async () => {
+    // Arrange
+    const clock = new FixedClock();
+    const calls: CacheCall[] = [];
+    const cache = recordingCache(createMemoryCacheStore(clock), [], calls);
+    const [invalidator] = buildTestAuthzConsumers({
+      cache,
+      clock,
+      log: silentLogger,
+      keyPrefix: 'test:authz',
+      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+      outbox: createInMemoryOutbox({ clock }).port,
+    });
+    const tenantId = uuidv7();
+    const project = '0199aaaa-bbbb-7ccc-addd-eeeeffffaaaa';
+    const user = '0199fedc-ba98-7fed-bcba-fedcba987654';
+
+    // Act
+    await invalidator!.handle(
+      envelope(tenantId, AUTHZ_EVENTS.changed, {
+        change: {
+          kind: 'project_scheme.assigned',
+          projectId: project.toUpperCase(),
+          schemeId: null,
+          previousSchemeId: p1,
+        },
+        invalidate: { projectIds: [project.toUpperCase()], userIds: [user.toUpperCase()] },
+      }),
+      { tx: fakeTx(tenantId), log: silentLogger, clock, attempt: 1 },
+    );
+
+    // Assert
+    const bumped = calls
+      .filter((call) => call.op === 'setMany')
+      .flatMap((call) => call.entries ?? [])
+      .map((entry) => entry.key)
+      .sort();
+    expect(bumped).toEqual(
+      [`test:authz:gen:p:${tenantId}:${project}`, `test:authz:gen:u:${tenantId}:${user}`].sort(),
+    );
+  });
+
   it('referential-cleanup deletes actors/grants/assignments and publishes cleanup once (idempotent)', async () => {
     const h = createHarness();
     const [, cleanup] = buildTestAuthzConsumers({

@@ -13,10 +13,11 @@ import {
 import {
   buildTestAuthzConsumers,
   createInMemoryAuthzRepository,
+  createInMemoryAuthzStore,
   createInMemoryOutbox,
   fakeTx,
 } from '../../../src/testing/index.js';
-import { createHarness } from '../helpers.js';
+import { createHarness, recordingCache, type CacheCall } from '../helpers.js';
 
 const u1 = uuidv7();
 const u2 = uuidv7();
@@ -289,6 +290,43 @@ describe('consumers', () => {
     expect(cache.get(keys.genUser(tenantId, u1))).not.toBeNull();
     expect(invalidator!.name).toBe('authz.cache-invalidator');
     expect(invalidator!.eventTypes).toContain(IDENTITY_EVENTS.groupDeleted);
+  });
+
+  it('cache-invalidator bumps gens with the 24 h default TTL when genTtlSec is not given (K-19 · BL-93)', async () => {
+    // Arrange
+    const clock = new FixedClock();
+    const calls: CacheCall[] = [];
+    const cache = recordingCache(createMemoryCacheStore(clock), [], calls);
+    const [invalidator] = buildTestAuthzConsumers({
+      cache,
+      clock,
+      log: silentLogger,
+      keyPrefix: 'test:authz',
+      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+      outbox: createInMemoryOutbox({ clock }).port,
+    });
+    const tenantId = uuidv7();
+
+    // Act
+    await invalidator!.handle(
+      envelope(tenantId, AUTHZ_EVENTS.changed, {
+        change: {
+          kind: 'project_scheme.assigned',
+          projectId: p1,
+          schemeId: null,
+          previousSchemeId: p1,
+        },
+        invalidate: { projectIds: [p1], browse: true, userIds: [u1] },
+      }),
+      { tx: fakeTx(tenantId), log: silentLogger, clock, attempt: 1 },
+    );
+
+    // Assert
+    const bumps = calls
+      .filter((call) => call.op === 'setMany')
+      .flatMap((call) => call.entries ?? []);
+    expect(bumps).toHaveLength(3);
+    expect(bumps.map((entry) => entry.ttlSec)).toEqual([86_400, 86_400, 86_400]);
   });
 
   it('referential-cleanup deletes actors/grants/assignments and publishes cleanup once (idempotent)', async () => {

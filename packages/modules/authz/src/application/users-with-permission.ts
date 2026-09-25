@@ -1,7 +1,7 @@
 import { PermissionSchema, parseOrThrow, type AuthzScope, type Permission } from '@orbit/contracts';
 import { z } from 'zod';
 
-import type { AuthzCtx, AuthzDeps } from './context.js';
+import type { AuthzCtx, AuthzDeps, AuthzLoadCtx } from './context.js';
 import type { DecisionApi } from './decision.js';
 
 export type UsersWithPermissionResult =
@@ -10,10 +10,11 @@ export type UsersWithPermissionResult =
 export interface UsersWithPermissionApi {
   /**
    * M10 fan-out: verilen kullanıcıları (≤ 5000) izne göre süzer; kullanıcı başına `effective` (cache),
-   * issue-aware. Aktör `kind: 'user'` (token scope yok).
+   * issue-aware. Aktör `kind: 'user'` (token scope yok). `AuthzReadCtx` ile miss'ler kısa tx'lerde koşar ve L2'yi
+   * doldurur (BL-188) — worker fan-out'u tek uzun tx tutmasın.
    */
   filterUsersWithPermission(
-    ctx: AuthzCtx,
+    ctx: AuthzLoadCtx,
     userIds: readonly string[],
     permission: Permission,
     scope: AuthzScope,

@@ -15,23 +15,25 @@ import {
 import { z } from 'zod';
 
 import { effectivePermissionKinds, evaluate } from '../domain/effective.js';
-import type { AuthzCtx, AuthzDeps } from './context.js';
+import { inTx, type AuthzDeps, type AuthzLoadCtx } from './context.js';
 import type { EffectiveLoader } from './effective-loader.js';
 
 /**
  * Nokta kararları (plan §7.2). Girdiler zod ile doğrulanır (modüller arası çağrıda da — ilke #6),
  * etkin kurallar loader'dan (cache), karar `evaluate()` (saf). Karar fonksiyonları FIRLATMAZ (assert hariç).
+ * Hepsi `AuthzLoadCtx` alır (BL-188): okuma yolu `AuthzReadCtx` ile L1/L2 hit'te tx açmaz ve L2'yi doldurur;
+ * komut tx'i (`AuthzCtx`) L2'yi okur, yalnızca L1 yazar (K-20).
  */
 export interface DecisionApi {
-  can(ctx: AuthzCtx, actor: Actor, permission: Permission, scope: AuthzScope): Promise<boolean>;
+  can(ctx: AuthzLoadCtx, actor: Actor, permission: Permission, scope: AuthzScope): Promise<boolean>;
   canAny(
-    ctx: AuthzCtx,
+    ctx: AuthzLoadCtx,
     actor: Actor,
     permissions: readonly Permission[],
     scope: AuthzScope,
   ): Promise<boolean>;
   explain(
-    ctx: AuthzCtx,
+    ctx: AuthzLoadCtx,
     actor: Actor,
     permission: Permission,
     scope: AuthzScope,
@@ -40,16 +42,16 @@ export interface DecisionApi {
    * Red: `permission === 'project.browse'` ∨ aktör projeyi göremiyor → `NotFoundError` (varlık sızdırmamak);
    * görüyor ama izni yok → `ForbiddenError { details: { permission, projectId } }`. `hideAsNotFound:false` → her red 403.
    */
-  assert(ctx: AuthzCtx, actor: Actor, permission: Permission, scope: AuthzScope): Promise<void>;
+  assert(ctx: AuthzLoadCtx, actor: Actor, permission: Permission, scope: AuthzScope): Promise<void>;
   /** Üyelik + bayrak (identity port'undan TAZE okunur; komutlar nadirdir) + API token'da `admin` scope. */
-  isTenantAdmin(ctx: AuthzCtx, actor: Actor): Promise<boolean>;
-  assertTenantAdmin(ctx: AuthzCtx, actor: Actor): Promise<void>;
+  isTenantAdmin(ctx: AuthzLoadCtx, actor: Actor): Promise<boolean>;
+  assertTenantAdmin(ctx: AuthzLoadCtx, actor: Actor): Promise<void>;
   effectivePermissions(
-    ctx: AuthzCtx,
+    ctx: AuthzLoadCtx,
     actor: Actor,
     projectId: string,
   ): Promise<EffectivePermissionDto[]>;
-  browsableProjects(ctx: AuthzCtx, actor: Actor): Promise<BrowsableProjectsDto>;
+  browsableProjects(ctx: AuthzLoadCtx, actor: Actor): Promise<BrowsableProjectsDto>;
 }
 
 const PermissionList = z.array(PermissionSchema).min(1).max(10);
@@ -68,7 +70,9 @@ export function createDecisionApi(deps: AuthzDeps, loader: EffectiveLoader): Dec
 
   const isTenantAdmin: DecisionApi['isTenantAdmin'] = async (ctx, rawActor) => {
     const actor = parseOrThrow(ActorSchema, rawActor, 'Geçersiz aktör');
-    const membership = await deps.identity.getMembership(ctx.tx, actor.userId);
+    const membership = await inTx(ctx, (txCtx) =>
+      deps.identity.getMembership(txCtx.tx, actor.userId),
+    );
     if (!membership || membership.status !== 'active' || !membership.isTenantAdmin) return false;
     return actor.tokenScopes === undefined || scopeCovers(actor.tokenScopes, 'admin');
   };

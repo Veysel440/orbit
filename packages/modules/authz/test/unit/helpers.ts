@@ -2,8 +2,16 @@ import { join } from 'node:path';
 
 import { FixedClock, silentLogger, type Logger } from '@orbit/core';
 import type { Actor } from '@orbit/contracts';
+import type { TenantTx } from '@orbit/db';
 
-import { createMemoryCacheStore, type AuthzModule, type CommandCtx } from '../../src/index.js';
+// `authzReadCtx` / `AuthzReadCtx`: K-20 tembel bağlam (A3)
+import { authzReadCtx, type AuthzReadCtx } from '../../src/application/context.js';
+import {
+  createMemoryCacheStore,
+  type AuthzCacheStore,
+  type AuthzModule,
+  type CommandCtx,
+} from '../../src/index.js';
 import {
   buildWorld,
   createFakeIdentityPort,
@@ -47,6 +55,78 @@ export function capturingLogger(): CapturingLogger {
   };
 }
 
+/** Loader'ın L2 deposuna yaptığı bir çağrı (kaydedici sarmalayıcı; testin kendi `h.cache.*` çağrıları hariç). */
+export interface CacheCall {
+  op: 'mget' | 'set' | 'setMany' | 'setIfAbsent' | 'readWithGens';
+  key: string;
+  value?: string;
+  ttlSec?: number;
+  entries?: ReadonlyArray<{ key: string; value: string; ttlSec: number }>;
+}
+
+/**
+ * Kaydedici `AuthzCacheStore` sarmalayıcısı: her çağrı `calls`'a ve ortak olay günlüğüne (`cache:<op>`) düşer;
+ * `intercept` (verilirse) asıl depodan ÖNCE koşar (yarış senaryosu: okuma ile üretim arasında başka yazar).
+ */
+export function recordingCache(
+  inner: AuthzCacheStore,
+  events: string[],
+  calls: CacheCall[],
+  hooks: { intercept?: (call: CacheCall) => Promise<void> | void } = {},
+): AuthzCacheStore {
+  const record = async (call: CacheCall): Promise<void> => {
+    calls.push(call);
+    events.push(`cache:${call.op}`);
+    await hooks.intercept?.(call);
+  };
+  return {
+    async mget(keys) {
+      await record({ op: 'mget', key: keys[0] ?? '' });
+      return inner.mget(keys);
+    },
+    async set(key, value, ttlSec) {
+      await record({ op: 'set', key, value, ttlSec });
+      return inner.set(key, value, ttlSec);
+    },
+    async setMany(entries) {
+      await record({ op: 'setMany', key: entries[0]?.key ?? '', entries });
+      return inner.setMany(entries);
+    },
+    async setIfAbsent(key, value, ttlSec) {
+      await record({ op: 'setIfAbsent', key, value, ttlSec });
+      return inner.setIfAbsent(key, value, ttlSec);
+    },
+    async readWithGens(dataKey, genKeys) {
+      await record({ op: 'readWithGens', key: dataKey });
+      return inner.readWithGens(dataKey, genKeys);
+    },
+  };
+}
+
+/** `withTx` casusu: açılış/kapanış sayısı + olay günlüğü (`tx:open` / `tx:close`, kapanış promise çözülmeden önce). */
+export interface TxSpy {
+  opened: number;
+  closed: number;
+}
+
+export function spyWithTx(
+  tenantId: string,
+  events: string[],
+): { spy: TxSpy; withTx: <T>(fn: (tx: TenantTx) => Promise<T>) => Promise<T> } {
+  const spy: TxSpy = { opened: 0, closed: 0 };
+  const withTx = async <T>(fn: (tx: TenantTx) => Promise<T>): Promise<T> => {
+    spy.opened += 1;
+    events.push('tx:open');
+    try {
+      return await fn(fakeTx(tenantId));
+    } finally {
+      spy.closed += 1;
+      events.push('tx:close');
+    }
+  };
+  return { spy, withTx };
+}
+
 export interface Harness {
   world: World;
   authz: AuthzModule;
@@ -54,7 +134,17 @@ export interface Harness {
   repo: AuthzRepository;
   clock: FixedClock;
   log: CapturingLogger;
+  /** İç bellek deposu (test doğrudan yazar/okur; `failNext`/`onCall`). Loader bunu kaydedici üzerinden görür. */
   cache: ReturnType<typeof createMemoryCacheStore>;
+  /** Loader'ın depo çağrıları (kaydedici). */
+  cacheCalls: CacheCall[];
+  /** Ortak olay günlüğü: `cache:<op>` + `tx:open`/`tx:close` (sıra kilidi). */
+  events: string[];
+  /** Kaydedici kancası: loader'ın depo çağrısından önce koşar. */
+  hooks: { intercept?: (call: CacheCall) => Promise<void> | void };
+  countCalls(op: CacheCall['op']): number;
+  /** K-20 tembel bağlam: `authzReadCtx(tenantId, withTx)` + casus (her çağrı yeni casus). */
+  readCtx(): { ctx: AuthzReadCtx; tx: TxSpy };
   store: ReturnType<typeof seedWorldStore>;
   outbox: ReturnType<typeof createInMemoryOutbox>;
   identityState: ReturnType<typeof seedWorldPorts>['identity'];
@@ -71,6 +161,9 @@ export interface HarnessOptions {
   hideAsNotFound?: boolean;
   /** WARN seyreltme aralığı; varsayılan 0 (her hata loglanır). */
   cacheWarnIntervalMs?: number;
+  /** Verilmezse modül varsayılanı (K-19: gen 86 400 s, L2 300 s). */
+  l2TtlSec?: number;
+  genTtlSec?: number;
   seed?: boolean;
   log?: Logger;
 }
@@ -80,13 +173,16 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const clock = new FixedClock('2026-09-15T12:00:00.000Z');
   const log = capturingLogger();
   const cache = createMemoryCacheStore(clock);
+  const events: string[] = [];
+  const cacheCalls: CacheCall[] = [];
+  const hooks: Harness['hooks'] = {};
   const store = options.seed === false ? createInMemoryAuthzStore() : seedWorldStore(world);
   const outbox = createInMemoryOutbox({ clock });
   const { identity, projects } = seedWorldPorts(world);
   const { authz, repo } = createTestAuthz({
     clock,
     log: options.log ?? log,
-    cache,
+    cache: recordingCache(cache, events, cacheCalls, hooks),
     identity: createFakeIdentityPort(identity),
     projects: createFakeProjectsPort(projects),
     repo: createInMemoryAuthzRepository(store),
@@ -96,6 +192,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       keyPrefix: 'test:authz',
       hideAsNotFound: options.hideAsNotFound ?? true,
       cacheWarnIntervalMs: options.cacheWarnIntervalMs ?? 0,
+      ...(options.l2TtlSec !== undefined ? { l2TtlSec: options.l2TtlSec } : {}),
+      ...(options.genTtlSec !== undefined ? { genTtlSec: options.genTtlSec } : {}),
     },
   });
   const db = createInMemoryDb();
@@ -106,6 +204,14 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     clock,
     log,
     cache,
+    cacheCalls,
+    events,
+    hooks,
+    countCalls: (op) => cacheCalls.filter((call) => call.op === op).length,
+    readCtx: () => {
+      const { spy, withTx } = spyWithTx(world.tenantId, events);
+      return { ctx: authzReadCtx(world.tenantId, withTx), tx: spy };
+    },
     store,
     outbox,
     identityState: identity,

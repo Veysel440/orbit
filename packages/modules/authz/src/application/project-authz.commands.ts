@@ -10,7 +10,13 @@ import {
 } from '@orbit/contracts';
 import { z } from 'zod';
 
-import type { AuthzCtx, AuthzDeps, CommandCtx } from './context.js';
+import {
+  inTx,
+  type AuthzCtx,
+  type AuthzDeps,
+  type AuthzLoadCtx,
+  type CommandCtx,
+} from './context.js';
 import type { DecisionApi } from './decision.js';
 import { publishAuthzChanged } from './events.js';
 import { requireScheme } from './schemes.commands.js';
@@ -20,7 +26,7 @@ export interface ProjectAuthzApi {
    * http `:projectIdOrKey` → id: uuid ise olduğu gibi (varlık kontrolü yok — K8), değilse
    * `ProjectsReadPort.findByKey` (yoksa 404). Yetki denetimi yapmaz; "önce yetki" sırası BL-101'de.
    */
-  resolveProjectId(ctx: CommandCtx, idOrKey: string): Promise<string>;
+  resolveProjectId(ctx: AuthzLoadCtx, idOrKey: string): Promise<string>;
   /** `{ schemeId, inherited }` — satır yoksa tenant varsayılanı (`inherited: true`). Yetki: `project.browse` (aktör projeyi göremiyorsa 404). */
   getScheme(ctx: CommandCtx, projectId: string): Promise<ProjectSchemeDto>;
   assignScheme(
@@ -96,7 +102,7 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
   return {
     async resolveProjectId(ctx, idOrKey) {
       if (isUuid(idOrKey)) return idOrKey;
-      const project = await deps.projects.findByKey(ctx.tx, idOrKey);
+      const project = await inTx(ctx, (txCtx) => deps.projects.findByKey(txCtx.tx, idOrKey));
       if (!project) throw new NotFoundError('Project not found');
       return project.id;
     },

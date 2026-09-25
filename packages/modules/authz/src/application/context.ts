@@ -1,4 +1,4 @@
-import type { Clock, Logger, OutboxPort } from '@orbit/core';
+import { InternalError, type Clock, type Logger, type OutboxPort } from '@orbit/core';
 import type { Actor, RequestContext } from '@orbit/contracts';
 import { tenantOfHandle, type TenantTx } from '@orbit/db';
 
@@ -9,10 +9,63 @@ import type {
   ProjectsReadPort,
 } from './ports.js';
 
-/** Her çağrı tenant tx'i içinde (RLS). Cache hit yolunda `tx` kullanılmaz ama sözleşme sabittir (§7.1). */
+/**
+ * Tx'i çağıran açmış bağlam (RLS): komutlar. Loader bu bağlamda L2'yi okur ama gen üretmez / L2 yazmaz (yalnızca
+ * L1) — commit'lenmemiş durum paylaşımlı Redis'e girmez (K-20, ADR-0004). Okuma handler'ları (M1 dahil) yetkiyi
+ * `AuthzReadCtx` ile, veri tx'inden ÖNCE alır; L2'yi yalnızca o yol doldurur.
+ */
 export interface AuthzCtx {
   tx: TenantTx;
   tenantId: string;
+}
+
+const READ_CTX: unique symbol = Symbol('orbit.AuthzReadCtx');
+
+/**
+ * Tembel okuma bağlamı (K-20, BL-124/144): tx yalnızca cache miss'te açılır (`withTx`, her çağrı ayrı kısa
+ * tx); L1/L2 hit'te hiç açılmaz. Loader L2 yazımını ve gen üretimini `withTx` çözüldükten SONRA (post-commit)
+ * yapar → Redis gecikmesi havuz bağlantısını "idle in transaction" tutmaz.
+ */
+export interface AuthzReadCtx {
+  /** Opak marka: yalnızca `authzReadCtx()` üretir (kanonik tenant + tutamak denetimi atlanamasın). */
+  readonly [READ_CTX]: true;
+  readonly tenantId: string;
+  withTx<T>(fn: (tx: TenantTx) => Promise<T>): Promise<T>;
+}
+
+export type AuthzLoadCtx = AuthzCtx | AuthzReadCtx;
+
+export type TenantTxRunner = <T>(fn: (tx: TenantTx) => Promise<T>) => Promise<T>;
+
+/**
+ * `tenantId` kanonik küçük harf (cache anahtarı ile tutamak aynı metni görsün); `withTx`'in verdiği tutamak
+ * başka tenant'a aitse `InternalError` (tenantOfHandle) — anahtar ile RLS bağlamı ayrışamaz.
+ */
+export function authzReadCtx(tenantId: string, withTx: TenantTxRunner): AuthzReadCtx {
+  const canonical = tenantId.toLowerCase();
+  return {
+    [READ_CTX]: true,
+    tenantId: canonical,
+    withTx: (fn) => withTx(async (tx) => fn(checkedHandle(tx, canonical))),
+  };
+}
+
+function checkedHandle(tx: TenantTx, tenantId: string): TenantTx {
+  tenantOfHandle(tx, tenantId, 'authzReadCtx');
+  return tx;
+}
+
+export function isReadCtx(ctx: AuthzLoadCtx): ctx is AuthzReadCtx {
+  return READ_CTX in ctx;
+}
+
+/** Bağlamın tx'inde koşar: tembel bağlam kısa bir tx açar, eager bağlam mevcut tx'i kullanır. */
+export function inTx<T>(ctx: AuthzLoadCtx, fn: (ctx: AuthzCtx) => Promise<T>): Promise<T> {
+  if (isReadCtx(ctx)) return ctx.withTx((tx) => fn(authzCtx(tx, ctx.tenantId)));
+  if (!('tx' in ctx) || !ctx.tx) {
+    throw new InternalError('authz: bağlam ne authzReadCtx() ne de tx taşıyan AuthzCtx');
+  }
+  return fn(ctx);
 }
 
 /** Komut bağlamı: outbox `actorId`/`requestId` ve yetki denetimi için aktör. */
@@ -45,13 +98,13 @@ export interface L1Options {
 export interface AuthzOptions {
   /** L2 (Redis) veri TTL'i, saniye (varsayılan 300). */
   l2TtlSec: number;
-  /** Generation token TTL'i, saniye (varsayılan 30 gün). */
+  /** Generation token TTL'i, saniye (varsayılan 24 saat — K-19; K7: `genTtlSec ≥ l2TtlSec`). */
   genTtlSec: number;
   /** Redis anahtar ön eki (varsayılan `orbit:authz`; testler `orbit-test:<uuid>:authz`). */
   keyPrefix: string;
   /** `assert()` reddinde projeyi göremeyen aktöre 404 (varsayılan true; false → her red 403). */
   hideAsNotFound: boolean;
-  /** Cache erişilemez uyarısı en çok bu sıklıkta loglanır (log fırtınası olmasın). */
+  /** Loader WARN'larının (cache erişilemez, bozuk L2, tavan, katalog dışı izin, atamasız proje) seyreltme aralığı. */
   cacheWarnIntervalMs: number;
 }
 

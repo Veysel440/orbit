@@ -15,7 +15,8 @@ export interface AuthzConsumersOptions {
 }
 
 export const DEFAULT_KEY_PREFIX = 'orbit:authz';
-export const DEFAULT_GEN_TTL_SEC = 30 * 24 * 60 * 60;
+/** K-19: 24 saat (eskiden 30 gün) — terk edilen gen anahtarı paylaşımlı Redis'te bir günde düşer; K7 `≥ l2TtlSec`. */
+export const DEFAULT_GEN_TTL_SEC = 24 * 60 * 60;
 
 /** Adaptörler dışarıdan: üretimde `createAuthzConsumers` (index.ts), testte `@orbit/authz/testing`. */
 export function buildAuthzConsumers(

@@ -3,6 +3,7 @@ import { describe, expectTypeOf, it } from 'vitest';
 import type {
   AuthzModule,
   CreateAuthzOptions,
+  createStubProjectsPort,
   createTenantProvisioningPort,
   provisionTenantDefaults,
 } from '../../src/index.js';
@@ -34,5 +35,9 @@ describe('authz public surface (BL-45, type level)', () => {
     expectTypeOf<ProvisionDeps>().not.toHaveProperty('outbox');
     expectTypeOf<ProvisioningPortDeps>().not.toHaveProperty('repo');
     expectTypeOf<ProvisioningPortDeps>().not.toHaveProperty('outbox');
+  });
+
+  it('public createStubProjectsPort keeps its zero-argument signature (A3 · K-19: repo is bound inside)', () => {
+    expectTypeOf<Parameters<typeof createStubProjectsPort>>().toEqualTypeOf<[]>();
   });
 });

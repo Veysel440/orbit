@@ -7,6 +7,7 @@ import {
   type AuthzModule,
 } from '@orbit/authz';
 import {
+  authzReadCtx,
   buildTestAuthzConsumers,
   createFakeIdentityPort,
   createFakeIdentityState,
@@ -46,6 +47,17 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
   const canBrowse = (api: AuthzModule = authz) =>
     h.db.tenant(tenantId, (tx) =>
       api.can({ tx, tenantId }, bobActor, 'project.browse', { projectId }),
+    );
+  /**
+   * A3 (K-20): API tarafında L2'yi (gen'ler + girdi) yalnızca tembel okuma bağlamı doldurur (post-commit; HTTP
+   * okuma uçlarının yolu). `can()` çağıranın tx'iyle (AuthzCtx) gelir → yalnızca L1. Senaryolar L2'ye dayandığı için
+   * önce bu yolla doldurulur.
+   */
+  const fillL2 = (api: AuthzModule = authz) =>
+    api.loader.load(
+      authzReadCtx(tenantId, (fn) => h.db.tenant(tenantId, fn)),
+      bob,
+      projectId,
     );
   const setDevActors = (actors: Array<{ type: 'user'; id: string }>) =>
     h.db.tenant(tenantId, (tx) =>
@@ -122,6 +134,11 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
     });
 
   it('#6 revocation is effective within 1 s: setRoleActors → relay → invalidator → can() flips; only p+b+u gens change', async () => {
+    await fillL2();
+    await authz.loader.loadBrowsable(
+      authzReadCtx(tenantId, (fn) => h.db.tenant(tenantId, fn)),
+      bob,
+    );
     expect(await canBrowse()).toBe(true);
     const keys = cacheKeys(keyPrefix);
     const before = await h.redis.mget(
@@ -175,7 +192,8 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
     await setDevActors([{ type: 'user', id: bob }]);
     await relay().tick();
     await runner(h.redis).drain(CACHE_INVALIDATOR_NAME); // sağlıklı yol: gen bump
-    expect(await canBrowse(api)).toBe(true); // L2'ye 2 s TTL ile yazıldı
+    await fillL2(api); // L2'ye 2 s TTL ile yazıldı (tembel okuma bağlamı, post-commit)
+    expect(await canBrowse(api)).toBe(true); // L2 hit
 
     // kesinti: consumer'ın Redis'i ölü
     const dead = new Redis('redis://127.0.0.1:1', {

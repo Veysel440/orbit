@@ -4,7 +4,13 @@ import type { DbConnection, TenantTx } from '@orbit/db';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
-import { commandCtx, type CommandCtx } from '../application/context.js';
+import {
+  authzReadCtx,
+  commandCtx,
+  type AuthzLoadCtx,
+  type AuthzReadCtx,
+  type CommandCtx,
+} from '../application/context.js';
 import type { AuthzModule } from '../module.js';
 
 declare module 'fastify' {
@@ -36,7 +42,9 @@ const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };
 /**
  * authz HTTP uçları (plan §9; OpenAPI tag `authz`). Prefix yok. Tümü `member` seviyesi (identity pipeline'ı
  * `request.ctx`'i doldurur); yetki denetimi application katmanında (tenant admin / project.admin / browse).
- * Her handler kendi `db.tenant(ctx, …)` tx'ini açar; gövde/param zod ile (422); AppError → error-mapper.
+ * Yazma/listeleme handler'ları kendi `db.tenant(ctx, …)` tx'ini açar; karar okuma uçları (`permissions/me`,
+ * `browsable-projects`) tembel bağlamla (tx yalnızca miss'te), `/permissions` (sabit katalog) tx'siz. Gövde/param
+ * zod ile (422); AppError → error-mapper.
  */
 export async function registerAuthzRoutes(
   app: FastifyInstance,
@@ -54,7 +62,23 @@ export async function registerAuthzRoutes(
     return db.tenant(rc, (tx: TenantTx) => fn(commandCtx(rc, tx), rc));
   };
 
-  const resolveProjectId = (ctx: CommandCtx, idOrKey: string): Promise<string> =>
+  /**
+   * Okuma uçları (K-20, BL-144; ADR-0004 "her handler kendi tx'ini açar" istisnası): tx yalnızca cache miss'te,
+   * application'ın istediği anda açılır; L1/L2 hit'te hiç açılmaz, L2 yazımı tx commit'lendikten sonra.
+   */
+  const withReadCtx = <T>(
+    request: FastifyRequest,
+    fn: (ctx: AuthzReadCtx, rc: RequestContext) => Promise<T>,
+  ): Promise<T> => {
+    const rc = getContext(request);
+    if (!rc) throw new UnauthorizedError();
+    return fn(
+      authzReadCtx(rc.tenantId, (work) => db.tenant(rc, work)),
+      rc,
+    );
+  };
+
+  const resolveProjectId = (ctx: AuthzLoadCtx, idOrKey: string): Promise<string> =>
     authz.projectAuthz.resolveProjectId(ctx, idOrKey);
 
   await app.register(async (scope) => {
@@ -63,9 +87,11 @@ export async function registerAuthzRoutes(
     });
 
     // ---------- katalog ----------
-    scope.get('/permissions', async (request) =>
-      withCtx(request, async () => ({ permissions: authz.catalog })),
-    );
+    // katalog sabit: yalnızca kimlik gerekir, tx/cache yok
+    scope.get('/permissions', async (request) => {
+      if (!getContext(request)) throw new UnauthorizedError();
+      return { permissions: authz.catalog };
+    });
 
     // ---------- roller ----------
     scope.get('/project-roles', async (request) =>
@@ -167,15 +193,15 @@ export async function registerAuthzRoutes(
     });
     scope.get('/projects/:projectIdOrKey/permissions/me', async (request) => {
       const { projectIdOrKey } = parseOrThrow(ProjectParams, request.params);
-      return withCtx(request, async (ctx) => {
+      return withReadCtx(request, async (ctx, rc) => {
         const projectId = await resolveProjectId(ctx, projectIdOrKey);
-        return { permissions: await authz.effectivePermissions(ctx, ctx.actor, projectId) };
+        return { permissions: await authz.effectivePermissions(ctx, rc.actor, projectId) };
       });
     });
 
     // ---------- me ----------
     scope.get('/me/browsable-projects', async (request) =>
-      withCtx(request, (ctx) => authz.browsableProjects(ctx, ctx.actor)),
+      withReadCtx(request, (ctx, rc) => authz.browsableProjects(ctx, rc.actor)),
     );
   });
 }

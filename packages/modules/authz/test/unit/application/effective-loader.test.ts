@@ -34,10 +34,11 @@ describe('effective-loader', () => {
     expect(h.authz.loader.stats.l1Hits).toBeGreaterThanOrEqual(50);
   });
 
+  // A3 (K-20): L2 dolumu yalnızca tembel okuma bağlamında (post-commit); AuthzCtx (çağıranın tx'i) L2'ye yazmaz
   it('gen keys are created with SET NX GET on first use; L1 expiry falls through to L2 (not DB)', async () => {
     const h = createHarness({ l1TtlMs: 500 });
     const scope = { projectId: h.world.projects.P1.id };
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, scope.projectId);
     expect(h.cache.get(keys.genTenant(h.world.tenantId))).not.toBeNull();
     expect(h.cache.get(keys.genUser(h.world.tenantId, h.world.users.bob))).not.toBeNull();
     expect(h.cache.get(keys.genProject(h.world.tenantId, scope.projectId))).not.toBeNull();
@@ -54,16 +55,17 @@ describe('effective-loader', () => {
   it('gen bump invalidates the L2 entry → recompute', async () => {
     const h = createHarness({ l1TtlMs: 0 }); // L2-only
     const scope = { projectId: h.world.projects.P1.id };
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    const load = () => h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, scope.projectId);
+    await load();
     const rulesBefore = h.store.calls.loadRules;
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await load();
     expect(h.store.calls.loadRules).toBe(rulesBefore); // L2 hit
 
     await h.cache.set(keys.genProject(h.world.tenantId, scope.projectId), 'bumped', 60);
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await load();
     expect(h.store.calls.loadRules).toBe(rulesBefore + 1);
     // yeniden yazılan girdi yeni gen'i taşır → sonraki okuma hit
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await load();
     expect(h.store.calls.loadRules).toBe(rulesBefore + 1);
   });
 
@@ -79,10 +81,10 @@ describe('effective-loader', () => {
         h.cache.set(genKey, 'bumped-during-compute', 60).catch(() => undefined);
       }
     };
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, scope.projectId);
     h.cache.onCall = undefined;
     const rulesBefore = h.store.calls.loadRules;
-    await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, scope.projectId);
     expect(h.store.calls.loadRules).toBe(rulesBefore + 1); // eski gen'li değer reddedildi
   });
 
@@ -105,9 +107,15 @@ describe('effective-loader', () => {
       const h = createHarness();
       const scope = { projectId: h.world.projects.P1.id };
       h.cache.failNext(1, new Error('ECONNREFUSED 127.0.0.1:6379'));
+      const browse = { permission: 'project.browse', kind: 'always' };
 
-      expect(await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope)).toBe(true);
-      expect(await h.authz.can(h.ctx(), h.actor('dave'), 'project.browse', scope)).toBe(false); // gerçek red, deny değil
+      // A3 (K-20): L2 dolumu tembel okuma bağlamında; ikinci (sağlıklı) çağrı L2'ye yazar
+      expect(
+        await h.authz.effectivePermissions(h.readCtx().ctx, h.actor('bob'), scope.projectId),
+      ).toContainEqual(browse);
+      expect(
+        await h.authz.effectivePermissions(h.readCtx().ctx, h.actor('dave'), scope.projectId),
+      ).toEqual([]); // gerçek red (browse yok), deny değil
 
       expect(failSafeWarnings(h)).toHaveLength(1);
       expect(h.authz.loader.stats.cacheErrors).toBe(1);
@@ -129,7 +137,10 @@ describe('effective-loader', () => {
           h.cache.failNext(1, new Error('command timed out'));
         }
       };
-      expect(await h.authz.can(h.ctx(), h.actor('ivan'), 'issue.create', scope)).toBe(true);
+      // A3 (K-20): L2 yazımı yalnızca tembel okuma bağlamında (post-commit) denenir
+      expect(
+        await h.authz.effectivePermissions(h.readCtx().ctx, h.actor('ivan'), scope.projectId),
+      ).toContainEqual({ permission: 'issue.create', kind: 'always' });
       h.cache.onCall = undefined;
       expect(h.log.warnings().some((w) => (w.obj as { op?: string }).op === 'write')).toBe(true);
     });
@@ -144,9 +155,9 @@ describe('effective-loader', () => {
       }
       expect(h.authz.loader.stats.cacheErrors).toBe(10);
       expect(failSafeWarnings(h)).toHaveLength(1); // seyreltilmiş
-      // Redis geri geldi → L2 tekrar dolar
+      // Redis geri geldi → L2 tekrar dolar (A3/K-20: tembel okuma bağlamıyla, post-commit)
       h.cache.failNext(0);
-      await h.authz.can(h.ctx(), h.actor('bob'), 'project.browse', scope);
+      await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, scope.projectId);
       expect(h.cache.keys().some((k) => k.includes(':eff:'))).toBe(true);
     });
 

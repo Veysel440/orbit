@@ -1,13 +1,14 @@
-import { createMemoryCacheStore, createStubProjectsPort, type ProvisionResult } from '@orbit/authz';
+import { createMemoryCacheStore, type ProjectsReadPort, type ProvisionResult } from '@orbit/authz';
 import {
   createInMemoryAuthzRepository,
   createInMemoryAuthzStore,
   createTestAuthz,
   fakeTx,
   provisionTenantDefaultsWith,
+  type AuthzRepository,
   type InMemoryAuthzStore,
 } from '@orbit/authz/testing';
-import { FixedClock, silentLogger, uuidv7 } from '@orbit/core';
+import { FixedClock, isUuid, silentLogger, uuidv7 } from '@orbit/core';
 import { DEFAULT_SESSION_POLICY, type IdentityModule } from '@orbit/identity';
 import {
   createFakeOidcPort,
@@ -29,6 +30,28 @@ import { buildApp, type IdentityHttpSettings } from '../../src/app.js';
 import type { RateLimiter } from '../../src/rate-limit/limiter.js';
 import { createMemoryRateLimiter } from '../../src/rate-limit/memory-rate-limiter.js';
 import { DEFAULT_RATE_LIMIT_POLICY, type RateLimitPolicy } from '../../src/rate-limit/policy.js';
+
+/**
+ * A3 · K-19 (BL-93): üretimdeki `createStubProjectsPort()` Drizzle repository'yi içeride bağlar (imza
+ * aynı) → in-memory fixture'da kullanılamaz. Aynı sözleşmenin in-memory ikizi: proje yalnızca uuid VE scheme
+ * ataması varsa bilinir (`{ id, key: id, leadId: null, archived: false }`), `findByKey` null, `listAll` boş.
+ * Eski (her uuid'yi bilen) stub ile karar farkı yok (lead her iki durumda null); fark yalnızca gen/L2 yazımında.
+ */
+function assignedOnlyProjectsPort(repo: Pick<AuthzRepository, 'assignments'>): ProjectsReadPort {
+  return {
+    async findById(tx, projectId) {
+      if (!isUuid(projectId)) return null;
+      const assignment = await repo.assignments.get({ tx, tenantId: tx.tenantId }, projectId);
+      return assignment ? { id: projectId, key: projectId, leadId: null, archived: false } : null;
+    },
+    async findByKey() {
+      return null;
+    },
+    async listAll() {
+      return [];
+    },
+  };
+}
 
 export interface FixtureRateLimit {
   /** Verilmeyen gruplar varsayılan politikadan. */
@@ -136,13 +159,14 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
   });
   // authz: in-memory repo + memory cache (identity'nin fake tx'i `{ __tenantId }` ile uyumlu)
   const authzStore = createInMemoryAuthzStore();
+  const authzRepo = createInMemoryAuthzRepository(authzStore);
   const { authz } = createTestAuthz({
     clock,
     log: silentLogger,
     cache: createMemoryCacheStore(clock),
     identity: identity.readPort,
-    projects: createStubProjectsPort(),
-    repo: createInMemoryAuthzRepository(authzStore),
+    projects: assignedOnlyProjectsPort(authzRepo),
+    repo: authzRepo,
     outbox: createInMemoryOutbox({ clock }).port,
     options: { hideAsNotFound: options.hideAsNotFound ?? true },
   });

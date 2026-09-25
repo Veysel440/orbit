@@ -12,7 +12,9 @@ import {
   type ProvisionResult,
 } from './application/provisioning.js';
 import { buildAuthzConsumers, type AuthzConsumersOptions } from './events/consumers.js';
+import type { ProjectsReadPort } from './application/ports.js';
 import { createDrizzleAuthzRepository } from './infrastructure/drizzle-authz-repository.js';
+import { createStubProjectsPort as buildStubProjectsPort } from './infrastructure/stub-projects-port.js';
 import {
   buildAuthzDeps,
   buildAuthzModule,
@@ -72,8 +74,15 @@ export type {
   ProjectsReadPort,
   RoleActorRow,
 } from './application/ports.js';
-export type { AuthzCtx, AuthzOptions, CommandCtx, L1Options } from './application/context.js';
-export { commandCtx } from './application/context.js';
+export type {
+  AuthzCtx,
+  AuthzLoadCtx,
+  AuthzOptions,
+  AuthzReadCtx,
+  CommandCtx,
+  L1Options,
+} from './application/context.js';
+export { authzReadCtx, commandCtx } from './application/context.js';
 export type { DecisionApi } from './application/decision.js';
 export type { EffectiveLoader } from './application/effective-loader.js';
 export type { RolesApi } from './application/roles.commands.js';
@@ -144,7 +153,10 @@ export {
   createMemoryCacheStore,
   type MemoryCacheStore,
 } from './infrastructure/memory-cache-store.js';
-export { createStubProjectsPort } from './infrastructure/stub-projects-port.js';
+/** M1'e kadar projects port'u: atamalı uuid = bilinen proje (K-19); Drizzle repo içeride bağlanır. */
+export function createStubProjectsPort(): ProjectsReadPort {
+  return buildStubProjectsPort(createDrizzleAuthzRepository());
+}
 
 // ---- events (worker) ----
 export {

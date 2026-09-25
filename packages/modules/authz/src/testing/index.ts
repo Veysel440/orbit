@@ -26,6 +26,7 @@ export {
   type TestAuthz,
 } from './factory.js';
 export type { AuthzRepository } from '../application/ports.js';
+export { authzReadCtx, type AuthzReadCtx } from '../application/context.js';
 export { seedWorldPorts, seedWorldStore, seedWorldWithCommands } from './seed.js';
 export {
   DEFAULT_GRANTS,

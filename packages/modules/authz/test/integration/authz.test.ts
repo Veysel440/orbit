@@ -14,6 +14,8 @@ import { resolveTestDbUrls } from '@orbit/db/testing';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+// K-20 tembel okuma bağlamı (A3 sözleşmesi): L2 dolumu yalnızca bununla (post-commit)
+import { authzReadCtx } from '../../src/application/context.js';
 import { DEFAULT_SCHEME_GRANT_COUNT, cacheKeys, provisionTenantDefaults } from '../../src/index.js';
 import {
   EXPECTED_BROWSABLE,
@@ -41,6 +43,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await h.close();
 });
+
+/** A3 (K-20): tembel okuma bağlamı — tx yalnızca cache miss'te, `db.tenant` ile açılır. */
+const readCtxOf = (tenantId: string) => authzReadCtx(tenantId, (fn) => h.db.tenant(tenantId, fn));
 
 const ctxOf =
   (tenantId: string) => (tx: Parameters<Parameters<Harness['db']['tenant']>[1]>[0]) => ({
@@ -250,6 +255,10 @@ describe('#5 full-stack permission matrix (real Postgres + Redis)', () => {
       );
     }
     expect(h.identity.calls.getMembership).toBe(before);
+    // A3 (K-20): AuthzCtx yolu (yukarıdaki geçişler) L2'ye yazmaz; L2 dolumu tembel okuma bağlamıyla — taze L1'li örnek
+    await h
+      .withSettings({})
+      .loader.load(readCtxOf(world.tenantId), world.users.bob, world.projects.P1.id);
     const keys = await h.keys();
     expect(keys.some((k) => k.includes(':eff:'))).toBe(true);
     expect(keys.some((k) => k.includes(':gen:t:'))).toBe(true);
@@ -292,6 +301,10 @@ describe('#6 invalidation through the consumer (gen tokens)', () => {
       h.db.tenant(world.tenantId, (tx) =>
         h.authz.can({ tx, tenantId: world.tenantId }, bob, 'project.browse', { projectId: p1 }),
       );
+    // A3 (K-20): gen'leri/L2'yi tembel okuma bağlamı üretir (AuthzCtx yalnızca L1) → önce L2'yi doldur
+    h.authz.loader.clearL1();
+    await h.authz.loader.load(readCtxOf(world.tenantId), bob.userId, p1);
+    await h.authz.loader.loadBrowsable(readCtxOf(world.tenantId), bob.userId);
     expect(await can()).toBe(true);
     const [genT, genU, genP, genB] = await h.redis.mget(
       keys.genTenant(world.tenantId),
@@ -506,6 +519,8 @@ describe('#10 performance (measurement only — thresholds to be decided; no ass
     );
     // L2-only (L1 kapalı): her çağrı Redis pipeline (1 RTT) — aynı cache/repo, L1 ttl 0 olan ayrı örnek
     const l2Only = h.withSettings({ l1: { ttlMs: 0 } });
+    // A3 (K-20): L2'yi tembel okuma bağlamı doldurur (AuthzCtx yalnızca L1)
+    await l2Only.loader.load(readCtxOf(world.tenantId), bob.userId, scope.projectId);
     const l2 = await measure(2_000, () =>
       l2Only.can(
         { tx: fakeTx(world.tenantId), tenantId: world.tenantId },

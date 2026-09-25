@@ -1,7 +1,7 @@
 // authz modül gövdesi — İÇ (BL-45): yalnızca `src/index.ts` (üretim adaptörleri) ve `src/testing/` (fake'ler)
 // çağırır. `deps` torbası burada kurulur ve API'lere bağlanır; modül nesnesi onu DIŞA AÇMAZ.
 
-import type { Clock, Logger, OutboxPort } from '@orbit/core';
+import { InternalError, type Clock, type Logger, type OutboxPort } from '@orbit/core';
 import type { TenantTx } from '@orbit/db';
 
 import type { AuthzDeps, AuthzOptions, L1Options } from './application/context.js';
@@ -54,6 +54,13 @@ export const DEFAULT_AUTHZ_OPTIONS: AuthzOptions = {
 };
 
 export function buildAuthzDeps(options: CreateAuthzOptions, adapters: AuthzAdapters): AuthzDeps {
+  const merged: AuthzOptions = { ...DEFAULT_AUTHZ_OPTIONS, ...options.options };
+  if (merged.genTtlSec < merged.l2TtlSec) {
+    // K7: L2 girdisi taşıdığı gen'lerden uzun yaşamamalı — yanlış ayar kurulumda reddedilir, sessizce koşmaz
+    throw new InternalError(
+      `authz: genTtlSec (${merged.genTtlSec}) l2TtlSec'ten (${merged.l2TtlSec}) kısa olamaz (K7)`,
+    );
+  }
   return {
     clock: options.clock,
     log: options.log,
@@ -63,7 +70,7 @@ export function buildAuthzDeps(options: CreateAuthzOptions, adapters: AuthzAdapt
     projects: options.projects,
     cache: options.cache,
     l1: { ...DEFAULT_L1, ...options.l1 },
-    options: { ...DEFAULT_AUTHZ_OPTIONS, ...options.options },
+    options: merged,
   };
 }
 

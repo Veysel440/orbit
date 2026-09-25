@@ -112,6 +112,8 @@ export interface AuthzRepository {
   schemes: {
     list(ctx: AuthzCtx): Promise<Array<PermissionScheme & { projectCount: number }>>;
     findById(ctx: AuthzCtx, schemeId: string): Promise<PermissionScheme | null>;
+    /** Satır kilidi (`FOR NO KEY UPDATE`): grant yazan komutlar sayı/bütçe denetimini sıraya dizer (BL-189). */
+    findByIdForUpdate(ctx: AuthzCtx, schemeId: string): Promise<PermissionScheme | null>;
     findDefault(ctx: AuthzCtx): Promise<PermissionScheme | null>;
     findByName(ctx: AuthzCtx, name: string): Promise<PermissionScheme | null>;
     count(ctx: AuthzCtx): Promise<number>;

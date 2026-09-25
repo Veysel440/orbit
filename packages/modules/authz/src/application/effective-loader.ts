@@ -10,7 +10,7 @@ import { inTx, isReadCtx, type AuthzCtx, type AuthzDeps, type AuthzLoadCtx } fro
 import { L1Cache } from './l1-cache.js';
 
 /**
- * Etkin kurallar / browsable cache orkestrasyonu (plan §7.5; A3: K-19, K-20).
+ * Etkin kurallar / browsable cache orkestrasyonu (plan §7.5; A3: K-19, K-20, K-49).
  *
  *  L1 (process içi, TTL 500 ms) → L2 (Redis; tek pipeline "gens + data", 1 RTT) → DB.
  *  Gen'ler HESAPLAMADAN ÖNCE okunur; yazılan değer o gen'leri taşır → hesap sırasında bump olduysa
@@ -69,6 +69,8 @@ interface L2Read<T> {
 
 type Parsed<T> = { ok: true; value: T | null } | { ok: false };
 
+const utf8 = new TextEncoder();
+
 /** Tek WARN kaynağı için seyreltme: ilk olay hemen, sonrakiler aralık dolunca `suppressed` sayısıyla. */
 function throttledWarn(
   deps: Pick<AuthzDeps, 'clock' | 'log' | 'options'>,
@@ -113,6 +115,7 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
     'authz cache erişilemiyor: DB fallback (fail-safe), yalnızca L1 yazılır',
   );
   const warnCorrupt = throttledWarn(deps, 'authz L2 girdisi bozuk: yok sayıldı, DB fallback');
+  const warnOversize = throttledWarn(deps, 'authz L2 değeri bayt tavanını aşıyor: yalnızca L1');
   const warnUnknownPermission = throttledWarn(
     deps,
     'authz: katalog dışı izinli grant satırı yok sayıldı',
@@ -168,7 +171,7 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
 
   /**
    * Post-commit L2 dolumu: okuma anında eksik gen'leri SET NX GET ile üretir (K7: asla paylaşılan varsayılan
-   * yok); biri adayımızdan farklı dönerse araya yazar girmiştir → yazma.
+   * yok); biri adayımızdan farklı dönerse araya yazar girmiştir → yazma. Değer tavanı (K-49) aşılırsa yazma.
    */
   async function fillL2(
     dataKey: string,
@@ -189,6 +192,11 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
       const ready = gens.filter((gen): gen is string => gen !== null);
       if (ready.length !== genKeys.length) return;
       const value = JSON.stringify(build(ready));
+      const bytes = utf8.encode(value).length;
+      if (bytes > options.l2MaxValueBytes) {
+        warnOversize({ key: dataKey, bytes, limit: options.l2MaxValueBytes });
+        return;
+      }
       await cache.set(dataKey, value, options.l2TtlSec);
     } catch (error) {
       cacheFailed(error, 'write');

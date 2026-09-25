@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import {
   assertGrantLimit,
+  assertSchemeConditionBudget,
   diffGrants,
   grantKey,
   validateGrantSpec,
@@ -84,11 +85,12 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
 
     async add(ctx, rawSchemeId, rawInput) {
       await decisions.assertTenantAdmin(ctx, ctx.actor);
-      const scheme = await requireScheme(deps, ctx, rawSchemeId);
+      const scheme = await requireScheme(deps, ctx, rawSchemeId, 'lock'); // BL-189: sayı/bütçe denetimi sıralı
       const spec = validateGrantSpec(parseOrThrow(GrantInput, rawInput));
       await assertGranteesExist(ctx, [spec]);
       const current = await repo.grants.listForScheme(ctx, scheme.id);
       assertGrantLimit(current.length, 1);
+      assertSchemeConditionBudget([...current, spec]);
       const key = grantKey(spec);
       const duplicate = current.find((grant) => grantKey(grant) === key);
       if (duplicate) {
@@ -127,13 +129,15 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
 
     async replace(ctx, rawSchemeId, rawInput) {
       await decisions.assertTenantAdmin(ctx, ctx.actor);
-      const scheme = await requireScheme(deps, ctx, rawSchemeId);
+      const scheme = await requireScheme(deps, ctx, rawSchemeId, 'lock'); // BL-189
       const input = parseOrThrow(ReplaceGrantsInput, rawInput);
       const specs = input.grants.map(validateGrantSpec);
       await assertGranteesExist(ctx, specs);
       const current = await repo.grants.listForScheme(ctx, scheme.id);
       const { toAdd, toRemove } = diffGrants(current, specs);
       assertGrantLimit(current.length - toRemove.length, toAdd.length);
+      const removed = new Set(toRemove);
+      assertSchemeConditionBudget([...current.filter((g) => !removed.has(g)), ...toAdd]);
       if (toAdd.length === 0 && toRemove.length === 0) return { added: [], removed: [] };
       const now = deps.clock.now();
       if (toRemove.length > 0)

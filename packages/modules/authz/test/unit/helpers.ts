@@ -164,8 +164,12 @@ export interface HarnessOptions {
   /** Verilmezse modül varsayılanı (K-19: gen 86 400 s, L2 300 s). */
   l2TtlSec?: number;
   genTtlSec?: number;
+  /** K-49 L2 değer tavanı (A3 sözleşmesi; verilmezse modül varsayılanı 512 KiB). */
+  l2MaxValueBytes?: number;
   seed?: boolean;
   log?: Logger;
+  /** Repository dekoratörü (çağrı kaydı / sıra kilidi; A3 BL-189); verilmezse in-memory repo olduğu gibi. */
+  wrapRepo?: (repo: AuthzRepository) => AuthzRepository;
 }
 
 export function createHarness(options: HarnessOptions = {}): Harness {
@@ -185,7 +189,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     cache: recordingCache(cache, events, cacheCalls, hooks),
     identity: createFakeIdentityPort(identity),
     projects: createFakeProjectsPort(projects),
-    repo: createInMemoryAuthzRepository(store),
+    repo: (options.wrapRepo ?? ((repo: AuthzRepository) => repo))(
+      createInMemoryAuthzRepository(store),
+    ),
     outbox: outbox.port,
     l1: { ttlMs: options.l1TtlMs ?? 500, maxEntries: options.l1MaxEntries ?? 1000 },
     options: {
@@ -194,6 +200,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       cacheWarnIntervalMs: options.cacheWarnIntervalMs ?? 0,
       ...(options.l2TtlSec !== undefined ? { l2TtlSec: options.l2TtlSec } : {}),
       ...(options.genTtlSec !== undefined ? { genTtlSec: options.genTtlSec } : {}),
+      ...(options.l2MaxValueBytes !== undefined
+        ? { l2MaxValueBytes: options.l2MaxValueBytes }
+        : {}),
     },
   });
   const db = createInMemoryDb();

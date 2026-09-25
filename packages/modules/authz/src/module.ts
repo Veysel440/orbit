@@ -2,6 +2,7 @@
 // çağırır. `deps` torbası burada kurulur ve API'lere bağlanır; modül nesnesi onu DIŞA AÇMAZ.
 
 import { InternalError, type Clock, type Logger, type OutboxPort } from '@orbit/core';
+import { SCHEME_CONDITION_MAX_BYTES } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
 import type { AuthzDeps, AuthzOptions, L1Options } from './application/context.js';
@@ -48,6 +49,8 @@ export const DEFAULT_L1: L1Options = { ttlMs: 500, maxEntries: 20_000 };
 export const DEFAULT_AUTHZ_OPTIONS: AuthzOptions = {
   l2TtlSec: 300,
   genTtlSec: DEFAULT_GEN_TTL_SEC,
+  // K-49: scheme koşul bütçesi + kural zarfı (≤ 1000 kural) sığar; bütçe değişirse tavan da değişir
+  l2MaxValueBytes: 2 * SCHEME_CONDITION_MAX_BYTES,
   keyPrefix: DEFAULT_KEY_PREFIX,
   hideAsNotFound: true,
   cacheWarnIntervalMs: 30_000,

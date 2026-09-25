@@ -127,6 +127,11 @@ export const GrantConditionSchema = z
  * açık: koşul authz L1/L2 cache'ine (L2 Redis rate limiter ile paylaşımlı) kural başına kopyalanarak akıyor.
  */
 export const CONDITION_MAX_BYTES = 16 * 1024;
+/**
+ * Scheme başına TOPLAM koşul baytı (K-49, BL-175): grant başına tavan × `MAX_GRANTS_PER_SCHEME` 16 MB'lık bir
+ * scheme'e izin veriyordu; o yük L1/L2 (paylaşımlı Redis), outbox payload'ı ve yanıtlara kopyalanır. Aynı ölçü.
+ */
+export const SCHEME_CONDITION_MAX_BYTES = 16 * CONDITION_MAX_BYTES;
 /** Savunma katmanı: bugünkü şema yapısal olarak derinlik 3 üretir (dizi → nesne → dizi → dize). */
 export const CONDITION_MAX_DEPTH = 4;
 /** `details.reason` (emsal: `CURSOR_INVALID`) — istemci "koşulu küçült" mesajını kod üzerinden ayırt eder. */

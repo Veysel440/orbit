@@ -9,6 +9,7 @@ import {
 import { z } from 'zod';
 
 import {
+  assertSchemeConditionBudget,
   assertSchemeDeletable,
   assertSchemeLimit,
   type Grant,
@@ -35,9 +36,13 @@ export async function requireScheme(
   deps: Pick<AuthzDeps, 'repo'>,
   ctx: AuthzCtx,
   rawSchemeId: string,
+  mode: 'read' | 'lock' = 'read',
 ): Promise<PermissionScheme> {
   const schemeId = parseOrThrow(SchemeId, rawSchemeId, 'Geçersiz scheme id');
-  const scheme = await deps.repo.schemes.findById(ctx, schemeId);
+  const scheme =
+    mode === 'lock'
+      ? await deps.repo.schemes.findByIdForUpdate(ctx, schemeId)
+      : await deps.repo.schemes.findById(ctx, schemeId);
   if (!scheme) throw new NotFoundError('Permission scheme not found');
   return scheme;
 }
@@ -77,6 +82,9 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
       const source = input.copyFromSchemeId
         ? await requireScheme(deps, ctx, input.copyFromSchemeId)
         : null;
+      const sourceGrants = source ? await repo.grants.listForScheme(ctx, source.id) : [];
+      // K-49: kopya bütçeyi aşan eski veriyi çoğaltamaz; kontrol her yazımdan ÖNCE
+      assertSchemeConditionBudget(sourceGrants);
       const now = deps.clock.now();
       const scheme: PermissionScheme = {
         id: uuidv7(),
@@ -88,7 +96,7 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
       };
       await repo.schemes.insert(ctx, scheme);
       if (source) {
-        const copied: Grant[] = (await repo.grants.listForScheme(ctx, source.id)).map((grant) => ({
+        const copied: Grant[] = sourceGrants.map((grant) => ({
           ...grant,
           id: uuidv7(),
           schemeId: scheme.id,

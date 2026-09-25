@@ -470,6 +470,36 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
         expect(await run(env, (ctx) => env.repo.schemes.findById(ctx, open.id))).toEqual(open);
       },
 
+    // BL-189: grants.add/replace scheme'i kilitli okur (Drizzle FOR NO KEY UPDATE); görünür sonuç findById ile aynı
+    'schemes.findByIdForUpdate returns the own tenant’s scheme unchanged': async (env) => {
+      // Arrange
+      const scheme = makeScheme({ name: 'Locked', description: 'd' });
+      await seed(env, { schemes: [scheme] });
+
+      // Act
+      const found = await run(env, (ctx) => env.repo.schemes.findByIdForUpdate(ctx, scheme.id));
+
+      // Assert
+      expect(found).toEqual(scheme);
+    },
+
+    'schemes.findByIdForUpdate of another tenant’s scheme or an unknown id → null': async (env) => {
+      // Arrange
+      const scheme = makeScheme({ name: 'Private' });
+      await seed(env, { schemes: [scheme] });
+      const otherTenant = uuidv7();
+
+      // Act
+      const seen = await env.inTenant(
+        (tx) => env.repo.schemes.findByIdForUpdate(env.ctx(tx), scheme.id),
+        otherTenant,
+      );
+      const unknown = await run(env, (ctx) => env.repo.schemes.findByIdForUpdate(ctx, uuidv7()));
+
+      // Assert
+      expect({ seen, unknown }).toEqual({ seen: null, unknown: null });
+    },
+
     'schemes.update of an unknown scheme id → null': async (env) => {
       // Act
       const updated = await run(env, (ctx) =>

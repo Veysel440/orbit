@@ -3,6 +3,7 @@ import {
   DYNAMIC_GRANTEE_TYPES,
   GRANTEE_TYPES_WITH_ID,
   MAX_GRANTS_PER_SCHEME,
+  SCHEME_CONDITION_MAX_BYTES,
   type GrantCondition,
   type GrantInput,
   type GranteeType,
@@ -117,6 +118,32 @@ export function assertGrantLimit(currentCount: number, adding: number): void {
       {
         path: 'grants',
         message: `Scheme başına en çok ${MAX_GRANTS_PER_SCHEME} grant`,
+        code: 'limit',
+      },
+    ]);
+  }
+}
+
+const utf8 = new TextEncoder();
+
+/** Bir koşulun bütçe ölçüsü (contracts `CONDITION_MAX_BYTES` ile aynı: JSON'un UTF-8 baytı); boş koşul 0. */
+export function conditionBytes(condition: readonly GrantCondition[]): number {
+  return condition.length === 0 ? 0 : utf8.encode(JSON.stringify(condition)).length;
+}
+
+/**
+ * Scheme başına toplam koşul bütçesi (K-49, BL-175): verilen grant kümesi scheme'in YENİ hâlidir (add: mevcut +
+ * yeni; replace: sonuç kümesi; copyFrom: kopyalanan). Aşım → 422; bütçeyi aşan eski scheme'i küçülten replace geçer.
+ */
+export function assertSchemeConditionBudget(
+  grants: readonly { condition: readonly GrantCondition[] }[],
+): void {
+  const total = grants.reduce((sum, grant) => sum + conditionBytes(grant.condition), 0);
+  if (total > SCHEME_CONDITION_MAX_BYTES) {
+    throw new ValidationError('Scheme koşul bütçesi aşıldı', [
+      {
+        path: 'grants',
+        message: `Scheme başına koşullar toplamı en çok ${SCHEME_CONDITION_MAX_BYTES} bayt (${total})`,
         code: 'limit',
       },
     ]);

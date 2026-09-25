@@ -100,6 +100,8 @@ export interface AuthzOptions {
   l2TtlSec: number;
   /** Generation token TTL'i, saniye (varsayılan 24 saat — K-19; K7: `genTtlSec ≥ l2TtlSec`). */
   genTtlSec: number;
+  /** L2'ye yazılacak serileştirilmiş değerin bayt tavanı (varsayılan 512 KiB — K-49); aşan değer yalnızca L1. */
+  l2MaxValueBytes: number;
   /** Redis anahtar ön eki (varsayılan `orbit:authz`; testler `orbit-test:<uuid>:authz`). */
   keyPrefix: string;
   /** `assert()` reddinde projeyi göremeyen aktöre 404 (varsayılan true; false → her red 403). */

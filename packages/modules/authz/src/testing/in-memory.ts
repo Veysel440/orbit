@@ -364,6 +364,11 @@ export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzR
         const row = store.schemes.get(schemeId);
         return row && row.tenantId === t(ctx) ? strip(row) : null;
       },
+      /** Tek iş parçacıklı fake'te kilit yok; semantik findById ile aynı. */
+      async findByIdForUpdate(ctx, schemeId) {
+        const row = store.schemes.get(schemeId);
+        return row && row.tenantId === t(ctx) ? strip(row) : null;
+      },
       async findDefault(ctx) {
         const row = schemesOf(t(ctx)).find((s) => s.isDefault);
         return row ? strip(row) : null;

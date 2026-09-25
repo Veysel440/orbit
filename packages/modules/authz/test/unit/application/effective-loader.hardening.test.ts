@@ -26,6 +26,7 @@ import { createHarness, type Harness } from '../helpers.js';
  *  - K-19 / BL-93: gen TTL 30 gün → 24 saat; K7 `genTtlSec ≥ l2TtlSec` kurulumda zorunlu
  *  - BL-106: "scheme ataması yok" WARN'ı global seyreltme (proje başına Map yok), bastırılan sayı alanı
  *  - BL-110: bozuk L2 değeri → `stats.parseErrors` + seyreltilmiş WARN; katalog dışı izinli kural düşürülür
+ *  - K-49: `l2MaxValueBytes` L2 değer tavanı (aşımda yalnızca L1, seyreltilmiş WARN)
  */
 const keys = cacheKeys('test:authz');
 const WARN_INTERVAL_MS = 30_000;
@@ -280,5 +281,63 @@ describe('rules with a permission outside the catalog (BL-110)', () => {
     // Assert
     expect(h.authz.loader.stats).toMatchObject({ l2Hits: 1, parseErrors: 0 });
     expect(read.tx.opened).toBe(0);
+  });
+});
+
+describe('L2 value size cap (K-49)', () => {
+  /** Varsayılan tavanla yazılan (bob, P2) girdisinin serileştirilmiş bayt uzunluğu (gen'ler uuidv7 → sabit uzunluk). */
+  async function measuredEntryBytes(): Promise<number> {
+    const h = createHarness();
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, h.world.projects.P2.id);
+    const written = h.cacheCalls.find((call) => call.op === 'set');
+    if (!written?.value) throw new Error('referans girdi L2ye yazılmadı');
+    return new TextEncoder().encode(written.value).length;
+  }
+
+  it('the default l2MaxValueBytes is 512 KiB', () => {
+    expect(DEFAULT_AUTHZ_OPTIONS).toMatchObject({ l2MaxValueBytes: 512 * 1024 });
+  });
+
+  it('an entry serialized over the cap is not written to L2 and is served from L1', async () => {
+    // Arrange
+    const h = createHarness({ l2MaxValueBytes: 64, cacheWarnIntervalMs: WARN_INTERVAL_MS });
+    const read = h.readCtx();
+
+    // Act
+    const first = await h.authz.loader.load(read.ctx, h.world.users.bob, h.world.projects.P2.id);
+    const second = await h.authz.loader.load(read.ctx, h.world.users.bob, h.world.projects.P2.id);
+
+    // Assert
+    expect(h.countCalls('set')).toBe(0);
+    expect(read.tx.opened).toBe(1);
+    expect(second).toEqual(first);
+    expect(first).toEqual(effectiveRulesFor(h.world, 'bob', 'P2'));
+  });
+
+  it('oversized-entry WARNs are throttled within one interval', async () => {
+    // Arrange
+    const h = createHarness({ l2MaxValueBytes: 64, cacheWarnIntervalMs: WARN_INTERVAL_MS });
+
+    // Act
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, h.world.projects.P2.id);
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.ivan, h.world.projects.P2.id);
+
+    // Assert
+    expect(h.log.warnings()).toHaveLength(1);
+  });
+
+  it.each([
+    ['a value exactly at the cap is written', 0, 1],
+    ['a value one byte over the cap is not written', -1, 0],
+  ])('%s', async (_label, capOffset, expectedSets) => {
+    // Arrange
+    const bytes = await measuredEntryBytes();
+    const h = createHarness({ l2MaxValueBytes: bytes + capOffset });
+
+    // Act
+    await h.authz.loader.load(h.readCtx().ctx, h.world.users.bob, h.world.projects.P2.id);
+
+    // Assert
+    expect(h.countCalls('set')).toBe(expectedSets);
   });
 });

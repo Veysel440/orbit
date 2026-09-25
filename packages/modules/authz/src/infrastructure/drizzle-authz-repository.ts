@@ -334,6 +334,17 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .limit(1);
         return row ? toScheme(row) : null;
       },
+      async findByIdForUpdate(ctx, schemeId) {
+        // NO KEY UPDATE: grant insert'lerinin FK `FOR KEY SHARE` kilidiyle çakışmaz; aynı scheme'in grant
+        // yazıcılarını sıraya dizer (BL-189)
+        const [row] = await drizzleTx(ctx.tx)
+          .select()
+          .from(permissionSchemes)
+          .where(and(forTenant(permissionSchemes, ctx.tx), eq(permissionSchemes.id, schemeId)))
+          .limit(1)
+          .for('no key update');
+        return row ? toScheme(row) : null;
+      },
       async findDefault(ctx) {
         const [row] = await drizzleTx(ctx.tx)
           .select()

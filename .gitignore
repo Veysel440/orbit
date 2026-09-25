@@ -21,6 +21,7 @@ apps/web/next-env.d.ts
 coverage/
 playwright-report/
 test-results/
+tools/measure/a3/results/
 
 # env
 .env

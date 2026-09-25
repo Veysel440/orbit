@@ -26,7 +26,7 @@ satır düzenlemesiyle yapılır. Tur kayıtları ve ayrıntı ayrı dosyalarda:
 | Dosya | İçerik |
 |---|---|
 | [`2026-09/tur-1.md`](2026-09/tur-1.md) … [`tur-4.md`](2026-09/tur-4.md) | Dört denetim turu: bulgu tabloları (dosya:satır, kanıt, öneri), ERTELENDİ, "Denetlendi — uygun", test envanteri, tur özeti (BL-01…157) |
-| [`2026-09/g1-a.md`](2026-09/g1-a.md) · [`2026-09/g2-a.md`](2026-09/g2-a.md) · [`2026-09/a1.md`](2026-09/a1.md) · [`2026-09/a2.md`](2026-09/a2.md) | Düzeltme turları: kapsam, ölçüm, review kapıları, commit'ler; review'dan açılan BL-158…166 / BL-167…179 / BL-180…183 / BL-184…186 |
+| [`2026-09/g1-a.md`](2026-09/g1-a.md) · [`2026-09/g2-a.md`](2026-09/g2-a.md) · [`2026-09/a1.md`](2026-09/a1.md) · [`2026-09/a2.md`](2026-09/a2.md) · [`2026-09/a3.md`](2026-09/a3.md) | Düzeltme turları: kapsam, ölçüm, review kapıları, commit'ler; review'dan açılan BL-158…166 / BL-167…179 / BL-180…183 / BL-184…186 / BL-187…190 |
 | [`2026-09/ozet-2026-09-19.md`](2026-09/ozet-2026-09-19.md) | Eski özet (tarihsel): kapılar, ciddiyet sayımı, **ERTELENDİ — konsolide** izleme listesi, triyaj grupları G1–G4, yöntem notları |
 | [`2026-09/kararlar.md`](2026-09/kararlar.md) | 43 + 8 karar kalemi: öneri, etki, onay kutusu |
 | [`backlog.md`](backlog.md) | `/fix` review'larından gelen LOW kalemler (BL satırı açılmaz), izci kuralıyla kapanır |
@@ -36,9 +36,9 @@ Tur dosyalarındaki `durum` sütunları 2026-09-23'te dondu (tarihsel). Yeni tur
 
 ## Özet — 2026-09-24
 
-**186 bulgu** (taban BL-01…157 + düzeltme turu review'ları BL-158…186): **kapatıldı 43** · **açık 133** · **ertelendi 9**
-(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 11 ·
-Düşük 122**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 43: BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
+**190 bulgu** (taban BL-01…157 + düzeltme turu review'ları BL-158…190): **kapatıldı 52** · **açık 128** · **ertelendi 9**
+(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 10 ·
+Düşük 118** (BL-190: A3 kilit analizinden, açık → A5). [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 52 (A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
 (BL-03/05/26/48/49/50/167/168/169/170) · A1 11 (BL-08/10/11/23/54/72/94 + review'dan açılıp kapanan BL-180…183) · A2 9 (BL-02/45/46/47/115 + yan kazanım BL-118 +
 review'dan açılıp kapanan BL-184…186).
 
@@ -62,8 +62,8 @@ kalemleri BL-165/175/176 = **16**.
 değişiklikte kapatır. Ertelenen ve M1 kabul kriterine dönen kalemler M1 öncesi sayılmaz. Bir karar değişirse ilgili satırın M1/kademe
 değeri bu kurallarla yeniden hesaplanır.
 
-**M1 öncesi kalan: 50 bulgu** (A2 sonrası; başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 22 · Orta 11 ·
-migration/şema 10 · flaky 10 · önkoşul/aynı değişiklik 2 · kullanıcı kararı 1. **Kademe A 32 · Kademe B 18.** M1 sonrasına
+**M1 öncesi kalan: 45 bulgu** (A3 sonrası; başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 19 · Orta 10 ·
+migration/şema 10 · flaky 10 · önkoşul/aynı değişiklik 0 · kullanıcı kararı 1. **Kademe A 27 · Kademe B 18.** M1 sonrasına
 (izci) kalan açık: 83.
 
 **Kademe** ([`/fix`](../../.claude/skills/fix/SKILL.md)): **A** = tek eksende Orta+, tüm güvenlik bulguları, düzeltmesi
@@ -77,15 +77,15 @@ yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 aj
 |---|---|---|---|---|
 | A1 | A | Tenant izolasyonu — iki hat + kapılar — **tamamlandı** ([a1](2026-09/a1.md)) | BL-11, BL-54, BL-94, BL-08, BL-10, BL-23, BL-72 | K-02/03/04 ✓ |
 | A2 | A | Taban port'ları / modül sınırı — **tamamlandı** ([a2](2026-09/a2.md); kalıp: [Yeni modül kalıbı](../modules/README.md#yeni-modül-kalıbı)) | BL-02, BL-45, BL-46, BL-47, BL-115 | — |
-| A3 | A | authz Redis/tx yolu — erişilebilirlik | BL-93, BL-106, BL-124, BL-144, BL-175, BL-110 | K-19/20/49 ✓ |
+| A3 | A | authz Redis/tx yolu — erişilebilirlik — **tamamlandı** ([a3](2026-09/a3.md)) | BL-93, BL-106, BL-124, BL-144, BL-175, BL-110 | K-19/20/49 ✓ |
 | A4 | A | identity kimlik/oturum yüzeyi | BL-55, BL-64, BL-68, BL-69, BL-70, BL-158 | K-05/06/07/42 ✓ |
-| A5 | A | api/CLI sertleştirme | BL-132, BL-140, BL-141, BL-159, BL-162, BL-22, BL-139 | K-10/11/43/46 ✓ |
-| A6 | A | contracts girdi + event payload'ları | BL-176, BL-160, BL-92, BL-91 | K-44 ✓ |
+| A5 | A | api/CLI sertleştirme | BL-132, BL-140, BL-141, BL-159, BL-162, BL-22, BL-139, BL-190 (+ izci BG-40, BG-42) | K-10/11/43/46 ✓ |
+| A6 | A | contracts girdi + event payload'ları | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32) | K-44 ✓ |
 | A7 | A | DB: hak/migration + identity sayım/toplu port | BL-18, BL-177, BL-51, BL-52, BL-53 | K-17 ✓ |
 | A8 | A | Test kilitleri + log maliyeti | BL-31, BL-79, BL-109, BL-165 | K-40/47 ✓ |
 | B1 | B | Flaky/zaman + migration aracı/şema senkronu | BL-36, BL-42, BL-80, BL-90, BL-116, BL-138, BL-153, BL-155, BL-156 · BL-13, BL-24, BL-25, BL-34, BL-40, BL-171, BL-172, BL-178 · authz barrel BL-103 (+ izci: BL-14/15/16/38 aynı `runner`/`outbox`/`parse` dosyaları, BL-100 + BG-01 aynı authz dosya grubu) | K-32/35/37/39 ✓ |
 
-**Tahmin: 9 tur** (A 8 × 4–7 bulgu + B 1 × 18–24 bulgu, izci dahil; A1, A2 bitti → kalan 7) — eski triyajın ≈ 12 turu, ertelenen ve M1 sonrasına
+**Tahmin: 9 tur** (A 8 × 4–7 bulgu + B 1 × 18–24 bulgu, izci dahil; A1–A3 bitti → kalan 6) — eski triyajın ≈ 12 turu, ertelenen ve M1 sonrasına
 kalan kalemler çıkınca. A1 ve A2 M1'in kopyalayacağı kalıpları (repository `tenant_id` hattı, `OutboxPort`,
 modül `deps` yüzeyi) sabitlediği için önce; A3 paylaşımlı Redis erişilebilirliği.
 
@@ -191,7 +191,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-90 | identity | Düşük (flaky adayı) | test | açık | — | tur-2 | **evet** (flaky) | B |
 | BL-91 | authz | MAJOR (Orta) | arch | açık | — | tur-3 | **evet** (Orta) | A |
 | BL-92 | authz+contracts | MAJOR / LOW (teyit ×2) | arch+sec | açık | — | tur-3 | **evet** (Orta+sec) | A |
-| BL-93 | authz+api | MEDIUM (Düşük) | sec | açık · karar: düzelt (K-19) | — | tur-3 | **evet** (sec) | A |
+| BL-93 | authz+api | MEDIUM (Düşük) | sec | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-3 | — | — |
 | BL-94 | authz | MEDIUM [karar gerekli] | sec | kapatıldı 2026-09-23 (A1) | e944315 | tur-3 | — | — |
 | BL-95 | authz | MINOR [karar gerekli] | arch | ertelendi 2026-09-23 (K-28) | — | tur-3 | hayır | — |
 | BL-96 | authz | MINOR | arch | açık | — | tur-3 | hayır | B |
@@ -204,11 +204,11 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-103 | authz | MINOR [karar gerekli] | arch | açık · karar: düzelt (K-32) | — | tur-3 | **evet** (kullanıcı) | B |
 | BL-104 | authz+api | MINOR | arch | açık | — | tur-3 | hayır | B |
 | BL-105 | authz | MINOR | arch | açık | — | tur-3 | hayır | B |
-| BL-106 | authz+api | MINOR / Düşük (teyit ×2) [karar gerekli] | arch+db | açık · karar: düzelt (K-19) | — | tur-3 | **evet** (BL-93 ile) | A |
+| BL-106 | authz+api | MINOR / Düşük (teyit ×2) [karar gerekli] | arch+db | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-3 | — | — |
 | BL-107 | authz | MINOR | arch | açık | — | tur-3 | hayır | B |
 | BL-108 | authz | LOW [karar gerekli] | sec | M1 kabul kriteri (K-12) | — | tur-3 | hayır | — |
 | BL-109 | api (authz uçları) | LOW (test boşluğu) | sec | açık | — | tur-3 | **evet** (sec) | A |
-| BL-110 | authz | LOW | sec | açık | — | tur-3 | **evet** (sec) | A |
+| BL-110 | authz | LOW | sec | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-3 | — | — |
 | BL-111 | authz | Düşük | db | açık | — | tur-3 | hayır | B |
 | BL-112 | authz+db | Düşük [karar gerekli] | db | ertelendi 2026-09-23 (K-24) | — | tur-3 | hayır | — |
 | BL-113 | authz | Düşük | db | açık | — | tur-3 | hayır | B |
@@ -222,7 +222,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-121 | authz | Düşük (test boşluğu, risk O) | test | açık | — | tur-3 | hayır | B |
 | BL-122 | authz | Düşük | test | açık | — | tur-3 | hayır | B |
 | BL-123 | authz | Düşük (test boşluğu, risk O) | test | açık | — | tur-3 | hayır | B |
-| BL-124 | authz+api | Orta [karar gerekli] | db | açık · karar: düzelt (K-20) | — | tur-4 | **evet** (Orta) | A |
+| BL-124 | authz+api | Orta [karar gerekli] | db | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-4 | — | — |
 | BL-125 | api | MEDIUM (Düşük) | sec | kapatıldı 2026-09-20 (G1-a) | 7067989 | tur-4 | — | — |
 | BL-126 | identity+api+worker | MINOR [karar gerekli] | arch | açık · karar: (a) ADR notu (K-26) | — | tur-4 | hayır | B |
 | BL-127 | api+worker | MINOR [karar gerekli] | arch | açık · karar: kısmi düzelt (K-33) | — | tur-4 | hayır | B |
@@ -242,7 +242,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-141 | api | LOW | sec | açık | — | tur-4 | **evet** (sec) | A |
 | BL-142 | web (prod bağımlılığı) | LOW | sec | kapatıldı 2026-09-20 (G1-a) | ce3b8ad | tur-4 | — | — |
 | BL-143 | db (dev bağımlılığı) | LOW (bilgi) | sec | kapatıldı 2026-09-20 (G1-a) | ce3b8ad | tur-4 | — | — |
-| BL-144 | authz+api | Düşük [karar gerekli] | db | açık · karar: düzelt (K-20) | — | tur-4 | **evet** (BL-124 ile) | A |
+| BL-144 | authz+api | Düşük [karar gerekli] | db | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-4 | — | — |
 | BL-145 | worker+db | Düşük [karar gerekli] | db | ertelendi 2026-09-23 (K-21) | — | tur-4 | hayır | — |
 | BL-146 | worker | Düşük | db | açık | — | tur-4 | hayır | B |
 | BL-147 | worker | Düşük [karar gerekli] | db | ertelendi 2026-09-23 (K-22) | — | tur-4 | hayır | — |
@@ -273,7 +273,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-172 | db (test) | Düşük | db | açık | — | g2-a | **evet** (şema) | B |
 | BL-173 | identity | Düşük | db | açık | — | g2-a | hayır | B |
 | BL-174 | db+authz | Düşük (bilgi) | db | açık | — | g2-a | hayır | B |
-| BL-175 | authz | Orta [karar gerekli] | sec | açık · karar: düzelt (K-49) | — | g2-a | **evet** (Orta+sec) | A |
+| BL-175 | authz | Orta [karar gerekli] | sec | kapatıldı 2026-09-24 (A3) | c1ebfbf | g2-a | — | — |
 | BL-176 | contracts | Orta | sec | açık | — | g2-a | **evet** (Orta+sec) | A |
 | BL-177 | db | Düşük | sec | açık | — | g2-a | **evet** (sec+şema) | A |
 | BL-178 | contracts+db (test) | Düşük | arch | açık | — | g2-a | **evet** (şema) | B |
@@ -285,3 +285,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-184 | db (testing) | MAJOR (Orta) | arch | kapatıldı 2026-09-24 (A2) | 5e8da38 · 52c5fed | a2 | — | — |
 | BL-185 | docs (ADR-0001) | MAJOR (Orta) | arch | kapatıldı 2026-09-24 (A2) | 580d751 | a2 | — | — |
 | BL-186 | worker | MAJOR (Orta) | arch | kapatıldı 2026-09-24 (A2) | 23ea0e3 | a2 | — | — |
+| BL-187 | authz | HIGH (Orta) | sec | kapatıldı 2026-09-24 (A3) | 5d4dd96 | a3 | — | — |
+| BL-188 | authz | MAJOR / Orta (teyit ×2) | arch+db | kapatıldı 2026-09-24 (A3) | edfbb1d | a3 | — | — |
+| BL-189 | authz+db | MAJOR / LOW / Düşük (teyit ×3) | arch+sec+db | kapatıldı 2026-09-24 (A3) | c1ebfbf | a3 | — | — |
+| BL-190 | authz+api | Orta | db | açık | — | a3 | **evet** (Orta) | A |

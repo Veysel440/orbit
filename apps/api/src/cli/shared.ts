@@ -1,6 +1,12 @@
 import { randomBytes } from 'node:crypto';
 
-import { createCursorCodec, loadDotEnv, systemClock, type Logger } from '@orbit/core';
+import {
+  ForbiddenError,
+  createCursorCodec,
+  loadDotEnv,
+  systemClock,
+  type Logger,
+} from '@orbit/core';
 import { createTenantProvisioningPort } from '@orbit/authz';
 import {
   APP_DATABASE_URL_MESSAGE,
@@ -22,14 +28,48 @@ const cliEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 });
 
-export function loadCliEnv(env: NodeJS.ProcessEnv = process.env): z.infer<typeof cliEnvSchema> {
-  loadDotEnv();
+export type CliEnv = z.infer<typeof cliEnvSchema>;
+
+/** `.env` yalnızca `process.env` doğrulanırken yüklenir; enjekte ortamda okunmaz (global ortam kirlenmesin). */
+export function loadCliEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  { dotEnv = env === process.env }: { dotEnv?: boolean } = {},
+): CliEnv {
+  if (dotEnv) loadDotEnv();
   const result = cliEnvSchema.safeParse(env);
   if (!result.success) {
     const issues = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Geçersiz CLI yapılandırması — ${issues}`);
   }
   return result.data;
+}
+
+/**
+ * Yalnızca geliştirme/test CLI'ı (seed — K-11, BL-139): production'da `ORBIT_CONFIRM_SEED=yes` (birebir) olmadan ret.
+ * `db:reset`'in `ORBIT_CONFIRM_RESET` guard'ıyla (K-10) aynı aile; mesaj operatöre yönelik (`ForbiddenError`).
+ */
+export function assertDevOnlyAllowed(env: {
+  NODE_ENV?: string | undefined;
+  ORBIT_CONFIRM_SEED?: string | undefined;
+}): void {
+  if (env.NODE_ENV === 'production' && env.ORBIT_CONFIRM_SEED !== 'yes') {
+    throw new ForbiddenError(
+      "Bu CLI yalnızca geliştirme içindir; production'da çalıştırmak için ORBIT_CONFIRM_SEED=yes ver",
+    );
+  }
+}
+
+/**
+ * `--with-token` production'da hiç (onaylı seed'de bile): düz metin token stdout'a / CI loguna yazılır (BL-139 notu,
+ * A5a security review). Seed bunu `createCliContext`'ten önce (kabuk NODE_ENV) ve sonra (`.env` dahil NODE_ENV) çağırır.
+ */
+export function assertSeedTokenAllowed(
+  env: { NODE_ENV?: string | undefined },
+  withToken: boolean,
+): void {
+  if (withToken && env.NODE_ENV === 'production') {
+    throw new ForbiddenError("--with-token production'da kullanılamaz (token CI loguna düşer)");
+  }
 }
 
 /** `err` alanı pino ile aynı maskeden geçer (sürücü `params`, iç içe sırlar — BL-01); diğer alanlar olduğu gibi. */
@@ -48,12 +88,30 @@ export const cliLog: Logger = {
 export interface CliContext {
   db: DbConnection;
   identity: IdentityModule;
+  /** Ayrıştırılmış ortam (`process.env` ile çalışırken `.env` dahil; enjekte ortamda yalnızca o). */
+  env: CliEnv;
   close(): Promise<void>;
 }
 
+export interface CliContextOptions {
+  /** authz varsayılanları (tenant:create/provision, seed); verilmezse `createTenantProvisioningPort`. */
+  provisioning?: TenantProvisioningPort;
+  /** Yalnızca geliştirme CLI'ı (seed): production'da onaysız ise DB'ye BAĞLANMADAN ret (K-11). */
+  devOnly?: boolean;
+  /** Test: ortam (varsayılan `process.env`). */
+  env?: NodeJS.ProcessEnv;
+}
+
 /** OIDC/çerez CLI'da kullanılmaz: stub port'lar; provisioning = authz varsayılanları (tenant:create/provision, seed). */
-export async function createCliContext(provisioning?: TenantProvisioningPort): Promise<CliContext> {
-  const env = loadCliEnv();
+export async function createCliContext(options: CliContextOptions = {}): Promise<CliContext> {
+  const rawEnv = options.env ?? process.env;
+  // onay yalnızca kabuk ortamından: `.env` yüklenmeden ÖNCE okunur (dosyaya yazılan satır kalıcı onay olmasın)
+  const shellConfirm = rawEnv['ORBIT_CONFIRM_SEED'];
+  const env = loadCliEnv(rawEnv, { dotEnv: options.env === undefined });
+  // NODE_ENV `.env` dahil (daha kısıtlayıcı), onay kabuktan; DB'ye BAĞLANMADAN
+  if (options.devOnly) {
+    assertDevOnlyAllowed({ NODE_ENV: env.NODE_ENV, ORBIT_CONFIRM_SEED: shellConfirm });
+  }
   const db = createDb({ url: env.DATABASE_URL, max: 2, applicationName: 'orbit-api-cli' });
   // BL-23: seed'in bağlamsız havuz okumaları rol denetimini tetiklemez → CLI girişinde doğrula
   try {
@@ -84,9 +142,10 @@ export async function createCliContext(provisioning?: TenantProvisioningPort): P
     csrfKey: randomBytes(32),
     oidcSettings: { redirectUri: 'http://localhost/unused', scopes: 'openid', trustEmail: false },
     webUrl: 'http://localhost:3000',
-    provisioning: provisioning ?? createTenantProvisioningPort({ clock: systemClock, log: cliLog }),
+    provisioning:
+      options.provisioning ?? createTenantProvisioningPort({ clock: systemClock, log: cliLog }),
   });
-  return { db, identity, close: () => db.close() };
+  return { db, identity, env, close: () => db.close() };
 }
 
 export function fail(error: unknown): never {

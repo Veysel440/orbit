@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 
 import { commandCtx } from '@orbit/identity';
 
-import { createCliContext, fail } from './shared.js';
+import { assertSeedTokenAllowed, createCliContext, fail } from './shared.js';
 
 /**
  * pnpm db:seed [-- --with-token] → geliştirme verisi (identity planı §9.3). Idempotent: `acme` varsa atlar.
@@ -14,7 +14,21 @@ const { values } = parseArgs({
   args: process.argv.slice(2).filter((arg) => arg !== '--'),
   options: { 'with-token': { type: 'boolean', default: false } },
 });
-const ctx = await createCliContext().catch(fail);
+const withToken = values['with-token'];
+// --with-token production'da hiç (token CI loguna düşer): kabuk NODE_ENV ile bağlanmadan, `.env` dahil ile yazmadan önce
+try {
+  assertSeedTokenAllowed(process.env, withToken);
+} catch (error) {
+  fail(error);
+}
+// K-11 (BL-139): yalnızca geliştirme — production'da ORBIT_CONFIRM_SEED=yes olmadan DB'ye bağlanmadan ret
+const ctx = await createCliContext({ devOnly: true }).catch(fail);
+try {
+  assertSeedTokenAllowed(ctx.env, withToken);
+} catch (error) {
+  await ctx.close();
+  fail(error);
+}
 
 const SLUG = 'acme';
 
@@ -61,7 +75,7 @@ try {
       });
       await ctx.identity.groups.setMembers(cctx, dev.id, { userIds: [bob.user.id, dave.user.id] });
       const bot = await ctx.identity.serviceAccounts.create(cctx, { name: 'ci-bot' });
-      if (values['with-token']) {
+      if (withToken) {
         const token = await ctx.identity.serviceAccounts.tokens.create(cctx, bot.user.id, {
           name: 'seed',
           scopes: ['read', 'write'],

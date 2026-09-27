@@ -335,7 +335,7 @@ interface OidcPort {
 interface TenantProvisioningPort { provision(tx: TenantTx, p: { tenantId: string; actorId: string | null }): Promise<void>; }   // authz.provisionTenantDefaults (P3); P2'de no-op + warn
 interface FlowCookieCodec { seal(payload: FlowState, ttlSec): Promise<string>; open(token: string): Promise<FlowState | null>; }   // jose JWE
 ```
-authz'ye verilen: `IdentityReadPort { getMembership(tx, userId); getGroupIdsOf(tx, userId); listGroupMemberIds(tx, groupId); listActiveMemberIds(tx) }` — `identity.readPort` (authz planı §7.4 birebir). Ek public okuma: `users.getDisplayMany(tx, ids) → { id, name, avatarUrl, kind }[]` (M9 display resolver, M10, UI), `users.resolve(tx, q) → UserSummary[]` (M4 `assignee = "ahmet"` çözümü; ad/e-posta, ≤ 20 sonuç, aktif üyeler).
+authz'ye verilen: `IdentityReadPort { getMembership(tx, userId); getGroupIdsOf(tx, userId); listGroupMemberIds(tx, groupId); listActiveMemberIds(tx) }` — `identity.readPort` (authz planı §7.4 birebir). Ek public okuma: `users.getDisplayMany(tx, ids) → { id, name, avatarUrl, kind }[]` (M9 display resolver, M10, UI; tenant tx içinde yalnızca bu tenant'ın üyeleri, `invited` → sabit placeholder — A4 BG-44), `users.resolve(tx, q) → UserSummary[]` (M4 `assignee = "ahmet"` çözümü; ad/e-posta, ≤ 20 sonuç, aktif üyeler).
 
 ### 7.3 Komutlar (zod → invariant → repository → aynı tx `publishToOutbox`)
 | Komut | Girdi | Çıktı | Yetki | Event |
@@ -346,7 +346,7 @@ authz'ye verilen: `IdentityReadPort { getMembership(tx, userId); getGroupIdsOf(t
 | `auth.completeLogin` | `{ flow, callbackUrl, ip, userAgent, existingSessionCookie? }` | `Result<{ sessionCookie, returnTo }, LoginRejection>` (fırlatmaz: red de tx'i **commit** eder ki `auth.login_failed` outbox'ta kalsın) | public | `user.created`? `user.updated`? `tenant_member.updated`(invited→active)? `auth.session_revoked`(rotated, varsa) `auth.session_created`; red: `auth.login_failed { reason, email? }` |
 | `auth.devLogin` | `{ tenantSlug, email, name? }` | `{ sessionCookie }` | flag (K14) | OIDC ile aynı (method 'dev') |
 | `auth.logout` | – | – | session | `auth.session_revoked { reason: 'logout' }` |
-| `auth.revokeSession` / `revokeAllSessions` | `{ sessionId }` / `{ userId }` | – | sahibi / tenant admin | `auth.session_revoked` |
+| `auth.revokeSession` / `revokeOtherSessions` | `{ sessionId }` / – | – | sahibi (session) | `auth.session_revoked` — yönetici `revokeAllSessions { userId }` A4'te (BL-64) çağıransız ve yetkisiz olduğu için kaldırıldı; gerekirse v2'de `DELETE /members/:userId/sessions` + `assertTenantAdmin` ile |
 | `members.invite` | `{ email, name?, isTenantAdmin? }` | `MemberDto` | tenant admin | `user.created`?, `tenant_member.invited { userId, email, isTenantAdmin, invitedBy }` |
 | `members.suspend` / `reinstate` | `{ userId }` | `MemberDto` | tenant admin (son admin → 409; suspend advisory lock alır) | `tenant_member.updated { userId, status, isTenantAdmin, previous }` — oturum/token satırları **iptal edilmez** (tenantContext 403 verir; geri alma sorunsuz) |
 | `members.setTenantAdmin` | `{ userId, isTenantAdmin }` | `MemberDto` | tenant admin (servis hesabı → 422; demote lock alır) | `tenant_member.updated` |
@@ -354,9 +354,10 @@ authz'ye verilen: `IdentityReadPort { getMembership(tx, userId); getGroupIdsOf(t
 | `users.updateProfile` | `{ name?, avatarUrl?, locale?, timezone? }` | `UserDto` | kendisi | `user.updated { userId, changes }` |
 | `groups.create/update/delete` | `{ name, description? }` / `{ groupId, … }` / `{ groupId }` | `GroupDto` | tenant admin | `group.created/updated`, `group.deleted { groupId, memberIds }` (silmeden önce okunur) |
 | `groups.setMembers` / `addMember` / `removeMember` | `{ groupId, userIds }` (replace) / `{ groupId, userId }` | `{ added, removed }` | tenant admin | `group_members.changed { groupId, added[], removed[], bulk }` (K11; tek komut = tek event; `added ∪ removed` > 500 ise listeler boş + `bulk: true` → authz tenant gen bump; aynı kural `group.deleted.memberIds`) |
-| `apiTokens.create` | `{ name, scopes, expiresAt? }` | `{ token: plaintext, dto }` | kendisi; servis hesabı için tenant admin | `api_token.created { tokenId, userId, name, scopes }` |
+| `apiTokens.create` / `list` | `{ name, scopes, expiresAt? }` / – | `{ token: plaintext, dto }` / `ApiTokenDto[]` | yalnızca kendisi (session); servis hesabı adına yalnızca `serviceAccounts.tokens.*` (BL-192) | `api_token.created { tokenId, userId, name, scopes }` |
 | `apiTokens.revoke` | `{ tokenId }` | – | sahibi / tenant admin | `api_token.revoked { tokenId }` |
 | `serviceAccounts.create` / `remove` | `{ name }` / `{ userId }` | `UserDto`+`MemberDto` | tenant admin | `user.created { kind:'service' }` + `tenant_member.updated(active)`; remove = `members.remove` |
+| `serviceAccounts.tokens.list` / `create` / `revoke` | `{ userId }` / `{ userId, name, scopes, expiresAt? }` / `{ userId, tokenId }` | `ApiTokenDto[]` / `{ token, dto }` / – | tenant admin; hedef `kind = 'service'` değilse ya da token `userId`'ye ait değilse 404 (K-07, BL-70) | `apiTokens.*` ile aynı |
 
 Yetki kontrolü application katmanında `assertTenantAdmin(ctx)` (identity'nin kendi üyelik bilgisiyle — authz'ye bağımlılık yok; tenant admin bayrağı identity'nindir). Komut girdi/çıktı zod şemaları `@orbit/contracts/identity` altında adlandırılır (`InviteMemberInput`, `UpdateMemberInput`, `GroupInput`, `SetGroupMembersInput`, `CreateApiTokenInput`, `CreateServiceAccountInput`, `UpdateProfileInput`, `TenantSettingsSchema`; DTO'lar `UserSummary`, `MemberDto`, `GroupDto`, `ApiTokenDto`, `SessionDto`, `MeResponse`) — limitler (ad 100, e-posta 254, scopes katalog, `expiresAt` ≤ 2 yıl) şemalarda. M9 geldiğinde `audit.record(tx, …)` hook noktası komut gövdesinde.
 

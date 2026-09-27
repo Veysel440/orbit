@@ -84,6 +84,20 @@ Gereksinimler:
 - `user.updated` yalnızca komutun çalıştığı tenant'ın outbox'ına yazılır; kullanıcı görüntü verisi diğer modüllerce canlı okunur ya da kısa TTL ile cache'lenir.
 - OIDC dışı sosyal login / parola yok (spec: "Şifre yok (OIDC)").
 - Güvenlik sertleştirme (rate limit, çift-token CSRF, header'lar, log redaction) M7-P4'e bağımlı — M7-P4 ile uygulandı (ek karar).
+- **ERTELENDİ (A4, 2026-09-27; BG-47 — kullanıcı kararı: kabul edilen kalıntı):** `users` global olduğu için davet yanıtı ve
+  `invited` üye satırı global `user.id`'yi taşır. Profil gizlenir (K-05: admin e-postanın yerel kısmı, diğerleri
+  `INVITED_MEMBER_DISPLAY_NAME`), ama id bir yan kanaldır: (1) UUIDv7'nin ilk 48 biti **oluşturma zamanıdır** — id
+  `invitedAt`'ten eskiyse global hesap daha önce yaratılmıştır (başka tenant, önceki bir davet ya da bu tenant'tan
+  çıkarılmış eski üyelik — `users` satırı silinmez) ve hesabın **açılış tarihi** okunur; (2) iki tenant'ın üyeleri aynı id
+  ile kişiyi eşleştirebilir; (3) yeni/mevcut kullanıcı yolunda küçük zamanlama farkı (ek `users` insert + `user.created`
+  outbox). Kapsam: **aktif sorgulama** (keyfi e-postayı davet edip id'ye bakmak) yalnızca tenant admin
+  (`POST /members/invite`, `admin` rate-limit kovası); **pasif okuma** (id → oluşturma zamanı, korelasyon) tenant'ın her
+  aktif üyesine açık — `GET /members`, `GET /members/:userId`, `GET /groups/:id/members` (read-scope Bearer dahil);
+  aktif üyelerin id'leri de aynı kanalı taşır. Kalıcı çözüm v2: tenant başına üye takma kimliği (dış API'de global
+  `user.id` yerine). Kabul kapsamı (2026-09-27, kullanıcı): aktif sorgulama admin, pasif okuma her aktif üye.
+  **Yeniden değerlendirme tetikleyicisi:** kamuya açık kayıt (self-servis sign-up / açık davet bağlantısı) ya da tenant'lar
+  arası kullanıcı gizliliği (bir tenant'ın, kullanıcılarının başka tenant'larla eşleştirilemeyeceğini) isteyen bir müşteri —
+  ikisinden biri gelince bu risk yeniden açılır ve takma kimlik v2 öne çekilir.
 
 ## Doğrulama
 
@@ -108,7 +122,7 @@ Gereksinimler:
 | CLI / seed | `apps/api/src/cli/{tenant,seed}.ts` uygulama rolüyle (dar env şeması: `DATABASE_URL`); `pnpm tenant:create`, `pnpm tenant:provision`, `pnpm db:seed` (idempotent; `--with-token` ile `ci-bot` token'ı); `packages/db` seed'i kaldırıldı |
 | Worker | `identity.purge-sessions` BullMQ job scheduler (`0 3 * * *`), tenant tenant `db.tenant()` içinde silme |
 | Test | in-process mock IdP (`@orbit/identity/testing` `startMockIdp`: discovery/JWKS RS256/authorize/token PKCE+tek kullanımlık code/userinfo) gerçek `openid-client` adaptörüne karşı; `issueTestSession` oturumu doğrudan yazar (e2e için HTTP yüzeyi gerekmez) |
-| Ertelenen | zod-openapi üretimi, tenant silme akışı, `GET /me/tenants` (v2), tenant başına IdP (v2). Rate limit (ADR-0006), cursor (ADR-0007), CSRF token / helmet / CORS / log redaction / Redis AUTH / DB zaman aşımları (aşağıdaki ek karar) M7-P4'te **uygulandı** |
+| Ertelenen | zod-openapi üretimi, tenant silme akışı, `GET /me/tenants` (v2), tenant başına IdP (v2), tenant başına üye takma kimliği (v2; A4 BG-47 — "Olumsuz / kabul edilen riskler"). Rate limit (ADR-0006), cursor (ADR-0007), CSRF token / helmet / CORS / log redaction / Redis AUTH / DB zaman aşımları (aşağıdaki ek karar) M7-P4'te **uygulandı** |
 
 ## Ek karar (M7-P4, 2026-09-16) — HTTP sertleştirme
 

@@ -52,7 +52,7 @@ Sayfalar arasında ekleme/silme olsa da satır kaybı/çifti olmaz (sıralama an
 
 | Uç | Sıralama | Süzgeçler |
 |---|---|---|
-| `GET /members` | `user_id` (uuidv7 ≈ katılım sırası) | `status`, `q` (ad ILIKE; e-posta yalnızca tenant admin için aranır — gizli e-posta `q` ile keşfedilemez) |
+| `GET /members` | `user_id` (uuidv7 ≈ katılım sırası) | `status`, `q` (ad ILIKE; e-posta yalnızca tenant admin için aranır — gizli e-posta `q` ile keşfedilemez; `invited` satırın adı hiç aranmaz: admin olmayanın `q`'su davetliyi eşleştirmez, admin davetliyi yalnızca e-postayla bulur) |
 | `GET /groups` | `lower(name)`, `id` | – |
 | `GET /groups/:id/members` | `user_id` | – |
 | `GET /service-accounts` | `user_id` | – (yalnızca `kind = service`) |
@@ -67,7 +67,30 @@ Sınırlı listeler (`/project-roles` ≤ 100, `/permission-schemes` ≤ 200, `/
 | Oturum çerezi | `Cookie: orbit_sid=<tenantId>.<secret>` (prod'da `__Host-orbit_sid`; `HttpOnly; SameSite=Lax; Path=/; Secure`) | OIDC login (`GET /auth/oidc/start?tenant=<slug>`) ile verilir; absolute 30 gün, idle 7 gün. **CSRF (ADR-0005 E1):** `GET /me` (ve `POST /auth/dev/login`) yanıtındaki `csrfToken` (oturuma bağlı HMAC, oturum başına sabit), çerezle gelen **mutasyon** isteklerinde (POST/PUT/PATCH/DELETE, `/auth/logout` dahil) `X-CSRF-Token` başlığı olarak geri gönderilir. Başlık yok → 403 `CSRF_TOKEN_MISSING`, uyuşmuyor/başka oturumun token'ı → 403 `CSRF_TOKEN_INVALID`. **Muaf:** Bearer API token (çerez dikkate alınmaz), `GET/HEAD/OPTIONS`. Ek çerez yok; `X-Requested-With` artık istenmez |
 | API token | `Authorization: Bearer orbt_<tenantId>_<secret>` | `POST /me/api-tokens` ile bir kez gösterilir; `scopes ⊆ {read, write, admin}` izin kümesini daraltır; Bearer varsa çerez dikkate alınmaz, geçersiz Bearer çereze düşmez |
 
-Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `authenticated` (`/auth/logout`, `/me`, `/me/sessions*` — askıdaki üye de erişir), `member` (geri kalan her şey; aktif üyelik şart). Auth/me/token yanıtları `Cache-Control: no-store`.
+Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `authenticated` (`/auth/logout`, `GET /me`, `/me/sessions*` — askıdaki üye de erişir; `PATCH /me` `member`), `member` (geri kalan her şey; aktif üyelik şart). Auth/me/token yanıtları `Cache-Control: no-store`.
+
+**Yalnızca oturum (çerez; Bearer → 403 `SESSION_REQUIRED`, scope fark etmez):** `POST /auth/logout`, `PATCH /me`,
+`GET/DELETE /me/sessions[/:id]` (K-06 — sızan token oturum listesini/IP-UA'yı okuyamaz, profili değiştiremez), token üretimi
+(`POST /me/api-tokens`, `POST /service-accounts/:userId/api-tokens` — route düzeyinde, gövde doğrulamasından önce; A4
+kullanıcı kararı: çalınan token kendini kalıcılaştıramaz). `GET /me/api-tokens` ve `DELETE /me/api-tokens/:id` Bearer'a bilerek açık
+(`read` / `write` scope).
+
+**Üye profili (`MemberDto.user`, BL-55):** `status = invited` satırı gerçek profili taşımaz — kullanıcı tenant'lar arası
+globaldir, başka tenant'taki ad/avatar sızmasın ve davet yanıtının profili yeni/mevcut hesabı ayırt ettirmesin (`user.id`
+global ve UUIDv7 olduğu için id ve hesabın oluşturma zamanı kanalı — üye listesini okuyabilen her aktif üyeye açık — kabul
+edilen kalıntıdır; ADR-0005 "kabul edilen riskler"). E-postayı görebilen (tenant admin;
+`GET /members/:id`'de kendisi) `name` = e-postanın yerel kısmı görür, göremeyen `name = "Davetli üye"`
+(`INVITED_MEMBER_DISPLAY_NAME`); her iki durumda `avatarUrl: null`. Gerçek profil ilk girişte (`active`) görünür. Davet yanıtı
+(`POST /members/invite`) aynı kurala uyar. `PATCH /members/:userId` davetlinin durumunu değiştirmez (`invited → *` → **422**
+`VALIDATION`); HTTP'de aktivasyon yalnızca ilk girişte (seed/CLI: `members.activate`). `DELETE /service-accounts/:userId`
+de yalnızca servis hesabını siler (insan üye → 404; üye çıkarma `DELETE /members/:userId`).
+
+**Servis hesabı token uçları (K-07):** `GET/POST /service-accounts/:userId/api-tokens`, `DELETE …/api-tokens/:id` — tenant admin
+değil → 403; `:userId` servis hesabı değil (insan üye, admin'in kendisi dahil) ya da üye değil → **404**; iptalde token
+`:userId`'ye ait değilse → **404**. Kendi token'ları yalnızca `/me/api-tokens` üzerinden.
+
+**API token üst sınırı:** kullanıcı başına 50 aktif token; aşım **422** `VALIDATION` — eşzamanlı üretimlerde de (kullanıcı
+başına advisory lock, BG-21).
 
 > ### ⚠️ Dağıtım kısıtı — web ve API **aynı site** olmalı
 >
@@ -83,7 +106,7 @@ Route seviyeleri: `public` (`/health`, `/auth/oidc/*`, `/auth/dev/login`), `auth
 | Kimlik bilgisi yok / geçersiz / süresi dolmuş / üyelik silinmiş (oturum CASCADE) | **401** `UNAUTHORIZED` (+ çerez temizlenir) |
 | Üyelik askıda | **403** `FORBIDDEN`, `details.reason = MEMBERSHIP_SUSPENDED` (oturum iptal edilmez; `/me` ve `/auth/logout` çalışır) |
 | Tenant silinmiş (`deleted_at`) | login start'ta **404**; doğrulanmış özne için **403** `TENANT_UNAVAILABLE` |
-| Login: üye değil / e-posta doğrulanmamış / akış geçersiz | tarayıcı akışı → `WEB_URL/login?error=NOT_A_MEMBER \| EMAIL_NOT_VERIFIED \| FLOW_INVALID` |
+| Login: üye değil / e-posta doğrulanmamış / akış geçersiz / IdP yanıtı doğrulanamadı | tarayıcı akışı → `WEB_URL/login?error=NOT_A_MEMBER \| EMAIL_NOT_VERIFIED \| FLOW_INVALID \| IDP_ERROR` (`IDP_ERROR`: code exchange hatası ya da `sub` UTF-8 1..255 bayt / `iss` 1..2048 bayt dışı — kırpma yok, K-42) |
 | Tenant admin değil (üye/grup/rol/scheme yönetimi) | **403** |
 | Son aktif tenant admin'i düşürme/askıya alma/çıkarma | **409** `CONFLICT`, `details.reason = LAST_TENANT_ADMIN` |
 
@@ -108,7 +131,7 @@ OIDC `code`/`state`, arama metni, cursor); Postgres hata `detail`'i (satır değ
 
 **Uçtan uca doğrulama (pentest-lite, gerçek Postgres + Redis):** `apps/api/test/integration/hardening.test.ts` — başka
 tenantın id'si 404 (403 değil), `read` token yazma 403 `TOKEN_SCOPE` / admin uçları `TENANT_ADMIN_REQUIRED` / token ile token
-üretimi `SESSION_REQUIRED`, CSRF üçlüsü (yok / başka oturum / doğru), 429 + `Retry-After` (tam süre sonra geçer), Redis
+üretimi ve Bearer `PATCH /me` · `GET /me/sessions` `SESSION_REQUIRED`, CSRF üçlüsü (yok / başka oturum / doğru), 429 + `Retry-After` (tam süre sonra geçer), Redis
 kesintisinde `auth` fail-closed, başka tenantın cursor'ı 422 `TENANT_MISMATCH`, `statement_timeout` → 503 `TIMEOUT`, CORS/başlıklar.
 
 ## Yetki reddi politikası: 404 mü 403 mü? (M7, [ADR-0004](../adr/0004-authz-model.md))

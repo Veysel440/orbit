@@ -3,7 +3,12 @@ import type { TenantTx } from '@orbit/db';
 import { describe, expectTypeOf, it } from 'vitest';
 
 import type { IdentityRepository } from '../../src/application/ports.js';
-import type { CommandCtx, CreateIdentityOptions, IdentityModule } from '../../src/index.js';
+import type {
+  CommandCtx,
+  CreateIdentityOptions,
+  IdentityModule,
+  LoginSuccess,
+} from '../../src/index.js';
 
 /**
  * BL-45 — tip düzeyi kilit: `createIdentity` dönüş nesnesi `deps` torbasını, repository'yi ya da outbox'ı dışa
@@ -45,6 +50,12 @@ describe('identity public surface (BL-45, type level)', () => {
     expectTypeOf<Parameters<IdentityModule['serviceAccounts']['tokens']['create']>>().toEqualTypeOf<
       [ctx: CommandCtx, userId: string, input: CreateApiTokenInput]
     >();
+  });
+
+  // mimari MINOR: route mutlak `redirectUrl`'ü kullanır; ikinci (göreli) alan ikinci doğruluk kaynağıydı
+  it('LoginSuccess carries redirectUrl but no returnTo', () => {
+    expectTypeOf<LoginSuccess>().not.toHaveProperty('returnTo');
+    expectTypeOf<LoginSuccess>().toHaveProperty('redirectUrl').toEqualTypeOf<string>();
   });
 
   // mimari MINOR: yalnızca oturumla çağrılan uçlar → "mevcut oturum" hep var; `null` dalları ölü

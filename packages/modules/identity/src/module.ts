@@ -13,7 +13,7 @@ import {
   revokeServiceAccountToken,
 } from './application/api-tokens.js';
 import { authenticate, resolveContext } from './application/auth/authenticate.js';
-import { completeLogin } from './application/auth/complete-login.js';
+import { completeLogin, loginErrorUrl } from './application/auth/complete-login.js';
 import { devLogin } from './application/auth/dev-login.js';
 import {
   listMySessions,
@@ -125,6 +125,7 @@ export function buildIdentityModule(deps: IdentityDeps) {
     auth: {
       startLogin: bind(deps, startLogin),
       completeLogin: bind(deps, completeLogin),
+      loginErrorUrl: bind(deps, loginErrorUrl),
       devLogin: bind(deps, devLogin),
       authenticate: bind(deps, authenticate),
       resolveContext,

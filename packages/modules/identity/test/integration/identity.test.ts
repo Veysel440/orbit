@@ -97,7 +97,7 @@ describe('identity — real Postgres + mock IdP', () => {
     expect(login.ok).toBe(true);
     if (!login.ok) return;
     expect(login.value.userId).toBe(t.adminUserId);
-    expect(login.value.returnTo).toBe('/boards');
+    expect(login.value.redirectUrl).toBe('http://localhost:3000/boards'); // harness WEB_URL + returnTo
     const [member] =
       await h.truth`SELECT status, joined_at FROM tenant_members WHERE tenant_id = ${t.tenantId} AND user_id = ${t.adminUserId}`;
     expect(member?.status).toBe('active');

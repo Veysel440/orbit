@@ -51,5 +51,8 @@ export interface LoginSuccess {
   /** `orbit_sid` çerez değeri (`<tenantId>.<secret>`). */
   sessionCookieValue: string;
   expiresAt: Date;
-  returnTo: string;
+  /** Çerez `Max-Age` (sn), modülün saatiyle — route saat taşımaz (BG-18). */
+  cookieMaxAgeSeconds: number;
+  /** Mutlak yönlendirme: `WEB_URL` + flow çerezindeki temizlenmiş `returnTo` (BG-18). */
+  redirectUrl: string;
 }

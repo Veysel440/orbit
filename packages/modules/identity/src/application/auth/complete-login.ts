@@ -2,6 +2,7 @@ import { err, type Result } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 
 import { hashSecret, parseSessionCookie } from '../../domain/credentials.js';
+import { joinWebUrl } from '../../domain/return-to.js';
 import { isTenantActive } from '../../domain/tenant.js';
 import { OidcExchangeError, type IdentityDeps } from '../ports.js';
 import { finalizeLogin } from './finalize-login.js';
@@ -18,6 +19,11 @@ export interface CompleteLoginInput {
   userAgent: string | null;
   /** Tarayıcıdaki mevcut `orbit_sid` (varsa aynı tenant ise rotated). */
   existingSessionCookie?: string | undefined;
+}
+
+/** Reddedilen login'in web yönlendirmesi (`WEB_URL/login?error=<reason>`); route `WEB_URL` taşımaz (BG-18). */
+export function loginErrorUrl(deps: IdentityDeps, reason: LoginRejection['reason']): string {
+  return joinWebUrl(deps.webUrl, `/login?error=${encodeURIComponent(reason)}`);
 }
 
 /**

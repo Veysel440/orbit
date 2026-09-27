@@ -358,48 +358,53 @@ describe('dev login + cookie attributes', () => {
     await f.app.close();
   });
 
-  it('BL-43: OIDC callback success redirect stays on WEB_URL when returnTo is "/..//evil.example" (open redirect, CWE-601)', async () => {
-    // Arrange — start: returnTo geçer (ham `//` ön kontrolü tetiklenmez), flow çerezi kurulur
-    const f = await createFixture();
-    try {
-      f.addUser({ email: 'redir@acme.test' });
-      const fake = f.oidc;
-      const start = await f.app.inject({
-        method: 'GET',
-        url: '/auth/oidc/start?tenant=acme&returnTo=/..//evil.example',
-      });
-      expect(start.statusCode).toBe(302);
-      const flowCookie = String(start.headers['set-cookie']).split(';')[0]!;
-      expect(flowCookie).toMatch(/^orbit_auth=.+/);
-      const flowValue = flowCookie.slice('orbit_auth='.length);
-      const state = fake.lastRequest!.state;
-      const code = fake.issueCode(
-        {
-          issuer: 'https://idp.test',
-          subject: 'sub-redir',
-          email: 'redir@acme.test',
-          emailVerified: true,
-          name: 'Redir',
-          avatarUrl: null,
-        },
-        state,
-      );
+  // BG-18 koruması: başarı yönlendirmesi `result.value.redirectUrl` yolundan; açık yönlendirme biçimlerinin hepsi
+  // WEB_URL kökünde biter (BL-43 yalnızca `/..//evil.example`'ı uçtan uca deniyordu)
+  it.each(['//evil.example', '/\\evil.example', 'https://evil.example/x', '/..//evil.example'])(
+    'BL-43/BG-18: OIDC callback success redirect stays on WEB_URL root when returnTo is %s (open redirect, CWE-601)',
+    async (returnTo) => {
+      // Arrange — start → IdP code → callback; flow çerezi start yanıtından
+      const f = await createFixture();
+      try {
+        f.addUser({ email: 'redir@acme.test' });
+        const fake = f.oidc;
+        const start = await f.app.inject({
+          method: 'GET',
+          url: `/auth/oidc/start?tenant=acme&returnTo=${encodeURIComponent(returnTo)}`,
+        });
+        expect(start.statusCode).toBe(302);
+        const flowCookie = String(start.headers['set-cookie']).split(';')[0]!;
+        expect(flowCookie).toMatch(/^orbit_auth=.+/);
+        const flowValue = flowCookie.slice('orbit_auth='.length);
+        const state = fake.lastRequest!.state;
+        const code = fake.issueCode(
+          {
+            issuer: 'https://idp.test',
+            subject: 'sub-redir',
+            email: 'redir@acme.test',
+            emailVerified: true,
+            name: 'Redir',
+            avatarUrl: null,
+          },
+          state,
+        );
 
-      // Act — IdP callback
-      const callback = await f.app.inject({
-        method: 'GET',
-        url: `/auth/oidc/callback?code=${code}&state=${encodeURIComponent(state)}`,
-        cookies: { orbit_auth: flowValue },
-      });
+        // Act — IdP callback
+        const callback = await f.app.inject({
+          method: 'GET',
+          url: `/auth/oidc/callback?code=${code}&state=${encodeURIComponent(state)}`,
+          cookies: { orbit_auth: flowValue },
+        });
 
-      // Assert — login gerçekten başarılı (oturum çerezi kuruldu), yönlendirme WEB_URL origin'inde
-      expect(callback.statusCode).toBe(302);
-      expect(String(callback.headers['set-cookie'])).toMatch(/orbit_sid=[^;]+;/);
-      const location = String(callback.headers.location);
-      expect(new URL(location).origin).toBe('http://localhost:3000');
-      expect(location).toBe('http://localhost:3000/');
-    } finally {
-      await f.app.close();
-    }
-  });
+        // Assert — login gerçekten başarılı (oturum çerezi kuruldu), yönlendirme WEB_URL origin'inde
+        expect(callback.statusCode).toBe(302);
+        expect(String(callback.headers['set-cookie'])).toMatch(/orbit_sid=[^;]+;/);
+        const location = String(callback.headers.location);
+        expect(new URL(location).origin).toBe('http://localhost:3000');
+        expect(location).toBe('http://localhost:3000/');
+      } finally {
+        await f.app.close();
+      }
+    },
+  );
 });

@@ -81,7 +81,6 @@ export function wireIdentity(options: IdentityWiringOptions): {
   };
   // modüle verilen değerlerin AYNISI route'lara (dev-login çift kapısı tutarlı kalsın)
   const identityHttp: IdentityHttpSettings = {
-    webUrl: config.WEB_URL,
     devLoginEnabled: config.AUTH_DEV_LOGIN,
   };
   return { identity, cookies, identityHttp };

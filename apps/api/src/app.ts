@@ -18,7 +18,7 @@ import { rateLimit, type RateLimitOptions } from './plugins/rate-limit.js';
 import { tenantContext } from './plugins/tenant-context.js';
 import { healthRoutes } from './routes/health.js';
 
-export type IdentityHttpSettings = Pick<IdentityRoutesOptions, 'webUrl' | 'devLoginEnabled'>;
+export type IdentityHttpSettings = Pick<IdentityRoutesOptions, 'devLoginEnabled'>;
 
 export interface AppDeps {
   db: DbConnection;
@@ -85,7 +85,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       await app.register(rateLimit, { ...options.deps.rateLimit, clock });
     }
     await app.register(tenantContext, { identity });
-    await registerIdentityRoutes(app, { db, identity, cookies, clock, ...identityHttp });
+    await registerIdentityRoutes(app, { db, identity, cookies, ...identityHttp });
     await registerAuthzRoutes(app, { db, authz });
   }
 

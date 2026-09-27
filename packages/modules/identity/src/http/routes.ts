@@ -1,4 +1,4 @@
-import { ForbiddenError, type Clock } from '@orbit/core';
+import { ForbiddenError } from '@orbit/core';
 import {
   CreateApiTokenInput,
   CreateServiceAccountInput,
@@ -23,10 +23,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import { actorOf } from '../application/auth/authenticate.js';
-import type { AuthState } from '../application/auth/types.js';
+import type { AuthState, LoginSuccess } from '../application/auth/types.js';
 import { commandCtx, type CommandCtx } from '../application/context.js';
-import { cookieMaxAgeSeconds } from '../domain/session.js';
-import { joinWebUrl } from '../domain/return-to.js';
 import type { IdentityModule } from '../module.js';
 import { requireAuth, requireCtx } from './auth-state.js';
 import {
@@ -39,15 +37,14 @@ import {
   type CookieSettings,
 } from './cookies.js';
 
-/** HTTP ayarları composition root'tan açıkça gelir; modülün `deps` torbasına uzanılmaz (BL-45). */
+/**
+ * HTTP ayarları composition root'tan açıkça gelir; modülün `deps` torbasına uzanılmaz (BL-45). Saat ve `WEB_URL`
+ * yok (BG-18): çerez `Max-Age` ve mutlak yönlendirme login sonucunda, modülün kendi değerleriyle gelir.
+ */
 export interface IdentityRoutesOptions {
   db: DbConnection;
   identity: IdentityModule;
   cookies: CookieSettings;
-  /** Çerez `Max-Age` hesabı; modüle verilen saatle aynı olmalı. */
-  clock: Clock;
-  /** OIDC callback sonrası yönlendirme tabanı (`WEB_URL`). */
-  webUrl: string;
   /** `POST /auth/dev/login` yalnızca true iken kaydedilir; modül de ayrıca reddeder (çift kapı). */
   devLoginEnabled: boolean;
 }
@@ -103,7 +100,7 @@ export async function registerIdentityRoutes(
   app: FastifyInstance,
   options: IdentityRoutesOptions,
 ): Promise<void> {
-  const { db, identity, cookies, clock, webUrl, devLoginEnabled } = options;
+  const { db, identity, cookies, devLoginEnabled } = options;
 
   await app.register(async (scope) => {
     scope.addHook('onSend', async (_request, reply) => {
@@ -118,11 +115,11 @@ export async function registerIdentityRoutes(
       return db.tenant(rc, (tx) => fn(commandCtx(rc, tx), rc));
     };
 
-    const setSessionCookie = (reply: FastifyReply, value: string, expiresAt: Date) => {
+    const setSessionCookie = (reply: FastifyReply, login: LoginSuccess) => {
       reply.setCookie(
         sessionCookieName(cookies),
-        value,
-        sessionCookieOptions(cookies, cookieMaxAgeSeconds(expiresAt, clock.now())),
+        login.sessionCookieValue,
+        sessionCookieOptions(cookies, login.cookieMaxAgeSeconds),
       );
     };
 
@@ -153,13 +150,10 @@ export async function registerIdentityRoutes(
       reply.clearCookie(flowCookieName(), clearFlowCookieOptions(cookies));
       if (!result.ok) {
         request.log.info({ reason: result.error.reason }, 'login rejected');
-        return reply.redirect(
-          joinWebUrl(webUrl, `/login?error=${encodeURIComponent(result.error.reason)}`),
-          302,
-        );
+        return reply.redirect(identity.auth.loginErrorUrl(result.error.reason), 302);
       }
-      setSessionCookie(reply, result.value.sessionCookieValue, result.value.expiresAt);
-      return reply.redirect(joinWebUrl(webUrl, result.value.returnTo), 302);
+      setSessionCookie(reply, result.value);
+      return reply.redirect(result.value.redirectUrl, 302);
     });
 
     if (devLoginEnabled) {
@@ -178,7 +172,7 @@ export async function registerIdentityRoutes(
             details: { reason: result.error.reason },
           });
         }
-        setSessionCookie(reply, result.value.sessionCookieValue, result.value.expiresAt);
+        setSessionCookie(reply, result.value);
         const response: DevLoginResponse = {
           tenantId: result.value.tenantId,
           userId: result.value.userId,

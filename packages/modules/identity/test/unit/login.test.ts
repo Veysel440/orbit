@@ -119,7 +119,7 @@ describe('completeLogin', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.userId).toBe(erin);
-    expect(result.value.returnTo).toBe('/x');
+    expect(result.value.redirectUrl).toBe('http://localhost:3000/x'); // createWorld webUrl + returnTo
     expect(parseSessionCookie(result.value.sessionCookieValue)?.tenantId).toBe(world.tenantId);
     expect(world.store.members.get(`${world.tenantId}:${erin}`)).toMatchObject({
       status: 'active',

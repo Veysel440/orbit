@@ -124,7 +124,6 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
   const oidc = createFakeOidcPort();
   // modüle verilen değerlerin AYNISI route'lara (dev-login çift kapısı tutarlı kalsın)
   const identityHttp: IdentityHttpSettings = {
-    webUrl: 'http://localhost:3000',
     devLoginEnabled: options.devLogin ?? false,
   };
   const testIdentity = createTestIdentity({
@@ -140,6 +139,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       trustEmail: false,
     },
     ...identityHttp,
+    webUrl: 'http://localhost:3000',
     repo: createInMemoryIdentityRepository(store),
     outbox: createInMemoryOutbox({ clock }).port,
     sessionPolicy: DEFAULT_SESSION_POLICY,

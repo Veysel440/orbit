@@ -5,7 +5,8 @@ import type { TenantTx } from '@orbit/db';
 import { encodeSessionCookie, generateSecret, hashSecret } from '../../domain/credentials.js';
 import { activationPatch, loginGate } from '../../domain/membership.js';
 import { decideLink, profileSyncFromClaims, type LoginClaims } from '../../domain/oidc-claims.js';
-import { sessionExpiry, sessionsToEvict } from '../../domain/session.js';
+import { joinWebUrl } from '../../domain/return-to.js';
+import { cookieMaxAgeSeconds, sessionExpiry, sessionsToEvict } from '../../domain/session.js';
 import type { Tenant } from '../../domain/tenant.js';
 import { displayNameFor, normalizeEmail, profileChanges, type User } from '../../domain/user.js';
 import { eventFrom } from '../events.js';
@@ -75,7 +76,8 @@ export async function finalizeLogin(
     sessionId: opened.session.id,
     sessionCookieValue: encodeSessionCookie({ tenantId: tenant.id, secret: opened.secret }),
     expiresAt: opened.session.expiresAt,
-    returnTo: input.returnTo,
+    cookieMaxAgeSeconds: cookieMaxAgeSeconds(opened.session.expiresAt, now),
+    redirectUrl: joinWebUrl(deps.webUrl, input.returnTo),
   });
 }
 
@@ -127,21 +129,26 @@ async function resolveLoginUser(
     const found = await repo.users.findById(tx, decision.userId);
     if (!found) return { denial: notFound };
     if (link) await repo.users.touchLink(tx, link.id, { email: normalizedEmail, lastLoginAt: now });
-    return { user: await syncProfileFromClaims(deps, tx, found, claims, normalizedEmail, now) };
+    const user = await syncProfileFromClaims(deps, tx, {
+      user: found,
+      claims,
+      normalizedEmail,
+      now,
+      mode: 'sync',
+    });
+    return { user };
   }
   if (decision.kind === 'link_by_email') {
     if (!userByEmail) return { denial: notFound };
     await repo.users.insertLink(tx, newLink(userByEmail.id, claims, decision.email, now));
     // Davet placeholder'ının adı/avatarı ilk bağlantıda IdP claim'leriyle üzerine yazılır (plan K15)
-    const user = await syncProfileFromClaims(
-      deps,
-      tx,
-      userByEmail,
+    const user = await syncProfileFromClaims(deps, tx, {
+      user: userByEmail,
       claims,
       normalizedEmail,
       now,
-      true,
-    );
+      mode: 'link',
+    });
     return { user };
   }
   const user: User = {
@@ -269,22 +276,27 @@ async function openSession(
   return { session, secret };
 }
 
+interface ProfileSyncInput {
+  user: User;
+  claims: LoginClaims;
+  normalizedEmail: string | null;
+  now: Date;
+  /** `link`: ilk bağlantı — davet placeholder'ının adı claim'le ezilir (K15); `sync`: mevcut bağlantı, ad korunur. */
+  mode: 'link' | 'sync';
+}
+
 /** IdP claim'leri → profil senkronu (kural domain `profileSyncFromClaims`; burada çakışma kontrolü + yazım + event). */
 async function syncProfileFromClaims(
   deps: IdentityDeps,
   tx: TenantTx,
-  user: User,
-  claims: LoginClaims,
-  normalizedEmail: string | null,
-  now: Date,
-  overwriteName = false,
+  { user, claims, normalizedEmail, now, mode }: ProfileSyncInput,
 ): Promise<User> {
   const sync = profileSyncFromClaims({
     user,
     claims,
     normalizedEmail,
     trustEmail: deps.oidcSettings.trustEmail,
-    overwriteName,
+    overwriteName: mode === 'link',
   });
   const patch: { name?: string; avatarUrl?: string | null; email?: string } = { ...sync.patch };
   if (sync.emailCandidate) {

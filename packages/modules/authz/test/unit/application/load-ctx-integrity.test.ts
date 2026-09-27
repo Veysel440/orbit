@@ -156,3 +156,19 @@ describe('AuthzReadCtx is branded: only authzReadCtx() builds one (arch MINOR-2)
     expect(h.countCalls('set')).toBe(1);
   });
 });
+
+// A6b security delta (öneri): `inTx` eager dalı bağlamı doğrulamadan geçiriyordu — `txCtx.tenantId` okuyan gelecekteki
+// bir çağıran iddiayı okurdu. Sözleşme: eager bağlam da tutamakla doğrulanır (`authzCtx` → `tenantOfHandle`).
+describe('inTx validates an eager AuthzCtx against its handle (A6b security delta)', () => {
+  it('resolveProjectId(key) with { tx: B, tenantId: A } throws InternalError instead of querying B’s handle', async () => {
+    // Arrange
+    const h = createHarness();
+    const forged = { tx: fakeTx(uuidv7()), tenantId: h.world.tenantId };
+
+    // Act
+    const run = h.authz.projectAuthz.resolveProjectId(forged, 'P1');
+
+    // Assert
+    await expect(run).rejects.toBeInstanceOf(InternalError);
+  });
+});

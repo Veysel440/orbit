@@ -19,7 +19,8 @@ export interface AuthzCtx {
   tenantId: string;
 }
 
-const READ_CTX: unique symbol = Symbol('orbit.AuthzReadCtx');
+/** Yalnızca tip düzeyi marka (çalışma zamanında özellik yok — spread ile kopyalanamaz; BG-28). */
+declare const READ_CTX: unique symbol;
 
 /**
  * Tembel okuma bağlamı (K-20, BL-124/144): tx yalnızca cache miss'te açılır (`withTx`, her çağrı ayrı kısa
@@ -29,6 +30,7 @@ const READ_CTX: unique symbol = Symbol('orbit.AuthzReadCtx');
 export interface AuthzReadCtx {
   /** Opak marka: yalnızca `authzReadCtx()` üretir (kanonik tenant + tutamak denetimi atlanamasın). */
   readonly [READ_CTX]: true;
+  /** Bilgi amaçlı; loader ve `inTx` tenant'ı nesneden değil kayıttan okur (`readCtxTenant`). */
   readonly tenantId: string;
   withTx<T>(fn: (tx: TenantTx) => Promise<T>): Promise<T>;
 }
@@ -38,16 +40,26 @@ export type AuthzLoadCtx = AuthzCtx | AuthzReadCtx;
 export type TenantTxRunner = <T>(fn: (tx: TenantTx) => Promise<T>) => Promise<T>;
 
 /**
+ * Okuma bağlamı kaydı (BG-28): kimlik nesnenin kendisi (`WeakMap` anahtarı), tenant kayıttaki değer. Spread kopya
+ * (`{ ...ctx, tenantId: B }`), Proxy ya da el yazımı nesne kayıtta yok → okuma bağlamı sayılmaz; nesne dondurulmuş →
+ * alanı sonradan değiştirilemez. Hit yolunda B'nin girdisi A'nın runner'ıyla servis edilemez.
+ */
+const READ_CTX_TENANT = new WeakMap<object, string>();
+
+/**
  * `tenantId` kanonik küçük harf (cache anahtarı ile tutamak aynı metni görsün); `withTx`'in verdiği tutamak
  * başka tenant'a aitse `InternalError` (tenantOfHandle) — anahtar ile RLS bağlamı ayrışamaz.
  */
 export function authzReadCtx(tenantId: string, withTx: TenantTxRunner): AuthzReadCtx {
   const canonical = tenantId.toLowerCase();
-  return {
-    [READ_CTX]: true,
+  // marka yalnızca tipte (READ_CTX): çalışma zamanı kimliği kayıttır
+  const ctx = Object.freeze({
     tenantId: canonical,
-    withTx: (fn) => withTx(async (tx) => fn(checkedHandle(tx, canonical))),
-  };
+    withTx: <T>(fn: (tx: TenantTx) => Promise<T>): Promise<T> =>
+      withTx(async (tx) => fn(checkedHandle(tx, canonical))),
+  }) as AuthzReadCtx;
+  READ_CTX_TENANT.set(ctx, canonical);
+  return ctx;
 }
 
 function checkedHandle(tx: TenantTx, tenantId: string): TenantTx {
@@ -56,16 +68,42 @@ function checkedHandle(tx: TenantTx, tenantId: string): TenantTx {
 }
 
 export function isReadCtx(ctx: AuthzLoadCtx): ctx is AuthzReadCtx {
-  return READ_CTX in ctx;
+  return READ_CTX_TENANT.has(ctx);
 }
 
-/** Bağlamın tx'inde koşar: tembel bağlam kısa bir tx açar, eager bağlam mevcut tx'i kullanır. */
-export function inTx<T>(ctx: AuthzLoadCtx, fn: (ctx: AuthzCtx) => Promise<T>): Promise<T> {
-  if (isReadCtx(ctx)) return ctx.withTx((tx) => fn(authzCtx(tx, ctx.tenantId)));
+/** Kayıtlı okuma bağlamının kanonik tenant'ı — nesnenin `tenantId` alanı değil (BG-28). */
+export function readCtxTenant(ctx: AuthzReadCtx): string {
+  const tenantId = READ_CTX_TENANT.get(ctx);
+  if (tenantId === undefined) throw new InternalError('authz: kayıtsız okuma bağlamı');
+  return tenantId;
+}
+
+/** Kayıtlı okuma bağlamı değilse tx taşımalı; ikisi de değilse programlama hatası (spread/Proxy/el yazımı nesne). */
+function eagerCtx(ctx: AuthzLoadCtx): AuthzCtx {
   if (!('tx' in ctx) || !ctx.tx) {
     throw new InternalError('authz: bağlam ne authzReadCtx() ne de tx taşıyan AuthzCtx');
   }
-  return fn(ctx);
+  return ctx;
+}
+
+/**
+ * Cache anahtarının tenant'ı (BG-05, BG-28): okuma bağlamında kayıttaki kanonik değer (tutamak `withTx`'te denetlenir);
+ * eager bağlamda TUTAMAKTAN — literal `{ tx: A, tenantId: B }` B'nin girdisini A'nın verisiyle dolduramaz.
+ */
+export function loadCtxTenant(ctx: AuthzLoadCtx, label: string): string {
+  if (isReadCtx(ctx)) return readCtxTenant(ctx);
+  const eager = eagerCtx(ctx);
+  return tenantOfHandle(eager.tx, eager.tenantId, label);
+}
+
+/**
+ * Bağlamın tx'inde koşar: tembel bağlam kısa bir tx açar, eager bağlam mevcut tx'i kullanır. İkisinde de `fn`'e giden
+ * bağlamın tenant'ı tutamakla doğrulanmıştır (`authzCtx` → `tenantOfHandle`; A6b security delta).
+ */
+export function inTx<T>(ctx: AuthzLoadCtx, fn: (ctx: AuthzCtx) => Promise<T>): Promise<T> {
+  if (isReadCtx(ctx)) return ctx.withTx((tx) => fn(authzCtx(tx, readCtxTenant(ctx))));
+  const eager = eagerCtx(ctx);
+  return fn(authzCtx(eager.tx, eager.tenantId));
 }
 
 /** Komut bağlamı: outbox `actorId`/`requestId` ve yetki denetimi için aktör. */

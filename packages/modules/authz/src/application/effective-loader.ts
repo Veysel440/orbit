@@ -1,12 +1,18 @@
-import { InternalError, uuidv7 } from '@orbit/core';
-import { tenantOfHandle } from '@orbit/db';
+import { uuidv7 } from '@orbit/core';
 import { PermissionSchema, UuidSchema, type BrowsableProjectsDto } from '@orbit/contracts';
 import { z } from 'zod';
 
 import { computeBrowsable } from '../domain/browse.js';
 import { EffectiveRulesSchema, type EffectiveRules } from '../domain/effective.js';
 import { cacheKeys, type CacheKeys } from './cache-keys.js';
-import { inTx, isReadCtx, type AuthzCtx, type AuthzDeps, type AuthzLoadCtx } from './context.js';
+import {
+  inTx,
+  isReadCtx,
+  loadCtxTenant,
+  type AuthzCtx,
+  type AuthzDeps,
+  type AuthzLoadCtx,
+} from './context.js';
 import { L1Cache } from './l1-cache.js';
 
 /**
@@ -88,19 +94,6 @@ function throttledWarn(
     deps.log.warn({ ...fields, suppressed }, msg);
     suppressed = 0;
   };
-}
-
-/**
- * Cache anahtarının tenant'ı (BG-05): tembel bağlamda `authzReadCtx()`'in kanonik değeri (tutamak `withTx`'te
- * denetlenir); eager bağlamda TUTAMAKTAN — literal `{ tx: A, tenantId: B }` B'nin girdisini A'nın verisiyle
- * dolduramaz. Ne markalı okuma bağlamı ne tx taşıyan bağlam → programlama hatası.
- */
-function tenantOfCtx(ctx: AuthzLoadCtx): string {
-  if (isReadCtx(ctx)) return ctx.tenantId;
-  if (!('tx' in ctx) || !ctx.tx) {
-    throw new InternalError('authz: bağlam ne authzReadCtx() ne de tx taşıyan AuthzCtx');
-  }
-  return tenantOfHandle(ctx.tx, ctx.tenantId, 'authz loader');
 }
 
 export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
@@ -290,7 +283,7 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
     },
 
     async load(ctx, rawUserId, rawProjectId) {
-      const tenantId = tenantOfCtx(ctx);
+      const tenantId = loadCtxTenant(ctx, 'authz loader');
       const userId = rawUserId.toLowerCase();
       const projectId = rawProjectId.toLowerCase();
       const l1Key = `${tenantId}:${userId}:${projectId}`;
@@ -329,7 +322,7 @@ export function createEffectiveLoader(deps: AuthzDeps): EffectiveLoader {
     },
 
     async loadBrowsable(ctx, rawUserId) {
-      const tenantId = tenantOfCtx(ctx);
+      const tenantId = loadCtxTenant(ctx, 'authz loader');
       const userId = rawUserId.toLowerCase();
       const l1Key = `${tenantId}:${userId}`;
       const l1 = l1Browse.get(l1Key);

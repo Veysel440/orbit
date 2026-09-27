@@ -49,8 +49,10 @@ Kurallar:
 M1 (`projects`, `fields`, `issues`) ve sonraki modüller identity/authz'nin A2 turunda sabitlenen üç kalıbını
 kopyalar. Bağlayıcı karar [ADR-0001 "Modül fabrikası kalıbı"](../adr/0001-modular-monolith.md#modül-fabrikası-kalıbı-2026-09-24-a2);
 kalıplar kaynak taramasıyla (`packages/db/test/unit/module-surface.test.ts`) ve modülün
-`test/unit/public-surface.test.ts` tip kilidiyle korunur. Emsal: `packages/modules/authz/` — `src/`, `testing/` ve
-testler için; `events/` için DEĞİL (`referential-cleanup` consumer'ı karar mantığı taşıyor, BL-91 açık).
+`test/unit/public-surface.test.ts` tip kilidiyle korunur. Emsal: `packages/modules/authz/` — `src/`, `testing/`,
+`events/` ve testler için (`events/` payload'ı parse eder ve application'a devreder — komut; tx dışı yan etki için
+application port'u, ör. cache-invalidator'ın `AuthzCacheStore`'u; repository/outbox görmez, adaptörler `module.ts`'te
+bağlanır — kaynak taraması `test/unit/events/events-layer-scan.test.ts`; BL-91, A6b).
 
 ### 1. OutboxPort — tek tanım core'da, yayıncı db'de
 

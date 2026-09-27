@@ -11,15 +11,19 @@ src/
 │                               grants, projectAuthz, catalog, provisionTenantDefaults }; düz `provisionTenantDefaults`,
 │                               `createTenantProvisioningPort`, `createAuthzConsumers` — deps/repo/outbox dışa açılmaz; Drizzle +
 │                               createOutboxPublisher YALNIZCA burada bağlanır
-├── module.ts                   İÇ: buildAuthzDeps(options, adapters) + buildAuthzModule(deps) — index ve testing ortak kullanır
+├── module.ts                   İÇ: buildAuthzDeps(options, adapters) + buildAuthzModule(deps) + buildAuthzConsumers(options, adapters)
+│                               (adaptör bağlama burada) — index ve testing ortak kullanır
 ├── domain/                     saf: permissions (katalog sorguları), condition (normalize / matches), role, scheme (grant invariant'ları, diff),
-│                               effective (EffectiveRules + evaluate — karar sırası §6.4), browse (küme cebiri), invalidation (event → gen), defaults (Ek B)
+│                               effective (EffectiveRules + evaluate — karar sırası §6.4), browse (küme cebiri), invalidation (event → gen), cleanup
+│                               (temizlik → invalidation), defaults (Ek B)
 ├── application/                ports, context (AuthzCtx/CommandCtx/AuthzReadCtx), effective-loader (L1 → L2 gen token'ları → DB;
 │                               FAIL-SAFE; L2 yazımı post-commit), l1-cache, decision (404/403 politikası), users-with-permission,
-│                               roles/schemes/grants/project-authz komutları (her biri aynı tx'te tam 1 `authz.changed`), provisioning
+│                               roles/schemes/grants/project-authz komutları (her biri aynı tx'te tam 1 `authz.changed`), provisioning,
+│                               cleanup.commands (referans temizliği; kural domain/cleanup)
 ├── infrastructure/             drizzle-authz-repository (5 tablo; tek dokunan dosya), redis-cache-store (ioredis), memory-cache-store,
 │                               stub-projects-port (M1'e kadar: atamalı proje = bilinen), pg-errors
-├── events/                     authz.cache-invalidator, authz.referential-cleanup, buildAuthzConsumers (adaptörler dışarıdan)
+├── events/                     authz.cache-invalidator, authz.referential-cleanup — yalnızca parse → application (CleanupCommands /
+│                               AuthzCacheStore); repo/outbox görmez (BL-91, `events-layer-scan.test.ts`)
 ├── http/routes.ts              registerAuthzRoutes(app, { db, authz }) — /permissions, /project-roles, /permission-schemes[/default|/:id/grants],
 │                               /projects/:idOrKey/{permission-scheme,roles,roles/:roleId/actors,permissions/me}, /me/browsable-projects
 └── testing/                    @orbit/authz/testing: createTestAuthz (→ authz, repo, outbox), buildTestAuthzConsumers,

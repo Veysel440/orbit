@@ -46,6 +46,13 @@ Taşıma: `outbox_events` → relay (`FOR UPDATE SKIP LOCKED`, tek leader) → R
 - **Bozuk payload** (dinlenen tipin payload'ı şemaya uymuyor) sessizce ack'lenmez; consumer ne yapacağını seçer ve
   log'a payload değeri yazmaz (yalnızca `eventId`, `eventType`, `tenantId`, zod yolu + kodu):
   - `authz.cache-invalidator` → fırlatmaz: **tenant gen'i** yenilenir + WARN (güvenli taraf; DLQ yalnızca geciktirirdi).
+  - `authz.referential-cleanup` → her denemede ERROR log (`attempt`, `code: 'VALIDATION'`, `issues[{path, code}]`) +
+    `ValidationError` fırlatır → retry (`CONSUMER_MAX_ATTEMPTS`, varsayılan 5; backoff ≈ 0,2 → 0,8 → 3,2 → 12,8 s) → DLQ.
+    Temizlik kaybolmaz; DLQ'dan aşağıdaki adımlarla tekrar oynatılır (A6b, K4).
+- **Abonelik maliyeti:** runner yalnızca `eventType`'a göre süzer; abone olunan her event için consumer'da bir tenant tx +
+  `processed_events` satırı açılır (iş olmasa da). Ölçüm (A6b, `authz.referential-cleanup` × `authz.changed`, yalnızca
+  `role.deleted` iş yapar): no-op tx p50 3,1 / p99 5,1 ms (arka plan), `authz.changed` başına defter satırı 1 → 2 (~209 B).
+  Yüksek hacimli bir event'e dar amaçla abone olmadan önce bu maliyet tartılır (retention: ADR-0003 v2).
 
 ## DLQ — `orbit:events:dlq`
 
@@ -59,7 +66,35 @@ Taşıma: `outbox_events` → relay (`FOR UPDATE SKIP LOCKED`, tek leader) → R
 | `failedAt` | ISO-8601 |
 | `fields` | orijinal mesaj alanları (JSON) — replay için |
 
-Replay: DLQ kaydındaki `fields` yeniden `orbit:events`'e XADD edilir; `processed_events`'te satır olmadığı için handler çalışır.
+Anahtarlar: stream `orbit:events` (`EVENTS_STREAM_KEY`), DLQ `orbit:events:dlq` (`EVENTS_DLQ_KEY`); consumer group adı =
+consumer adı (ör. `authz.referential-cleanup`). Worker log'unda DLQ'ya düşüş: ERROR `consumer handler failed; dead-lettering`
+(`consumer`, `eventId`, `attempts`); öncesinde her denemede WARN `consumer handler failed; retrying`.
+
+**Görme ve tekrar oynatma** (Git Bash, repo kökü; yerelde `docker exec orbit-redis redis-cli`; üretimde parolayı argv'ye
+koymadan: `export REDISCLI_AUTH='<parola>'` (ya da `--askpass`) + `redis-cli --tls -h <host> -p <port> --user <kullanıcı>` —
+parolalı URL `-u` ile verilmez, `ps`/geçmişte görünür):
+
+1. **Gör:** `XLEN orbit:events:dlq` · son kayıtlar `XREVRANGE orbit:events:dlq + - COUNT 10` (alanlar yukarıdaki tablo).
+2. **Nedeni gider:** `error` `VALIDATION: …` → payload sözleşme dışı: yayıncı düzeltilir ya da consumer şeması genişletilir
+   (deploy) — bu olmadan tekrar oynatma aynı yere düşer. `INTERNAL (…)` / `UNAVAILABLE` → geçici altyapı; düzelince oynat.
+3. **Tekrar oynat:** kaydın orijinal alanları `orbit:events`'e yeniden eklenir. Mesaj **tüm** consumer group'larına gider:
+   işlemiş olanlar `processed_events` sayesinde `duplicate` (handler çalışmaz); DLQ'ya düşen consumer'ın satırı yok (tx geri
+   alındı) → çalışır. (`processed_events` retention'ı eklendiğinde — ADR-0003 v2 — oynatma o pencere içinde yapılmalı.)
+
+   **Sıra ve kapsam (güvenlik):** DLQ'da bir `tenant_member.removed` temizliği varken aynı kullanıcı yeniden davet
+   edilmez — önce oynat, sonra davet et (aksi halde eski proje rolleri/grant'leri geri gelir); oynatma davetten SONRA
+   yapılırsa kullanıcının yeni atamaları da silinir. `XADD` tüm consumer group'larına gider: orijinal event'ten sonra
+   eklenmiş bir consumer onu ilk kez işler — yan etkili consumer (bildirim/webhook) eklendiğinde yalnızca DLQ kaydındaki
+   `consumer`'ı çalıştıran bir oynatma aracı gerekir.
+
+   ```bash
+   DLQ_ID='<dlq kayıt id>'
+   docker exec orbit-redis redis-cli --raw XRANGE orbit:events:dlq "$DLQ_ID" "$DLQ_ID" \
+     | node -e 'const l=require("fs").readFileSync(0,"utf8").split("\n");const f=JSON.parse(l[l.indexOf("fields")+1]);process.stdout.write(Object.entries(f).flat().join("\0"))' \
+     | xargs -0 docker exec orbit-redis redis-cli XADD orbit:events '*'
+   ```
+
+4. **Temizle:** oynatma başarılıysa (ya da kayıt bilinçli olarak bırakılıyorsa) `XDEL orbit:events:dlq "$DLQ_ID"`.
 
 ## Katalog
 
@@ -75,7 +110,7 @@ Replay: DLQ kaydındaki `fields` yeniden `orbit:events`'e XADD edilir; `processe
 | `worklog.added` / `worklog.updated` / `worklog.deleted` | worklog | worklogId, issueId, seconds | issues(denormalize), reporting, notifications |
 | `sprint.started` / `sprint.completed` / `sprint.scope_changed` | reporting | sprintId, issueIds | reporting(snapshot), notifications |
 | `workflow.published` | workflow | workflowId, version, mapping | workflow(migration job) |
-| `authz.changed` **(uygulandı, M7-P3)** | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema` (`AUTHZ_EVENTS.changed`); aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz`; yayıncı `packages/modules/authz/src/application/*` (her komut tam 1 event; cleanup consumer'ı kendi event'ini aynı tx'te yayınlar) | authz(`authz.cache-invalidator`), realtime(kick, M3), audit(M9) |
+| `authz.changed` **(uygulandı, M7-P3)** | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema` (`AUTHZ_EVENTS.changed`); aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz`; yayıncı `packages/modules/authz/src/application/*` (her komut tam 1 event; cleanup komutu — `application/cleanup.commands.ts`, referential-cleanup consumer'ı tetikler — kendi event'ini aynı tx'te yayınlar). `cleanup.cause`: `group_deleted` · `member_removed` · `project_deleted` · `role_deleted` (A6b, BG-41: `role.deleted`'dan sonra commit eden grant yazımının yetim `project_role` grant'i; `invalidate {}`) — enum'a değer eklemek geriye uyumlu genişleme, eski consumer `.strict()` uyuşmazlığında tenant gen'i yeniler | authz(`authz.cache-invalidator`; `authz.referential-cleanup` yalnızca `change.kind = role.deleted`), realtime(kick, M3), audit(M9) |
 | `tenant.created` / `tenant.updated` | identity | slug, name, plan / changes[] | audit |
 | `user.created` / `user.updated` | identity | userId, kind, email, name / userId, changes[] — **yalnızca komutun çalıştığı tenant'ın outbox'ına** yazılır (kullanıcı görüntü verisi canlı okunur ya da kısa TTL ile cache'lenir) | audit, notifications |
 | `tenant_member.invited` | identity | userId, email, isTenantAdmin, invitedBy | audit, notifications(v2 davet e-postası) |

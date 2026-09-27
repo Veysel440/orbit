@@ -1,5 +1,6 @@
-import { describe, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
+import * as authzIndex from '../../src/index.js';
 import type {
   AuthzModule,
   CreateAuthzOptions,
@@ -39,5 +40,21 @@ describe('authz public surface (BL-45, type level)', () => {
 
   it('public createStubProjectsPort keeps its zero-argument signature (A3 · K-19: repo is bound inside)', () => {
     expectTypeOf<Parameters<typeof createStubProjectsPort>>().toEqualTypeOf<[]>();
+  });
+
+  it('index exports no consumer factory: consumers come only from createAuthzConsumers (A6b review, arch MINOR-3)', () => {
+    const factoryRe = /^create\w*Consumer$/;
+    expectTypeOf<typeof authzIndex>().not.toHaveProperty('createReferentialCleanupConsumer');
+    expectTypeOf<typeof authzIndex>().not.toHaveProperty('createCacheInvalidatorConsumer');
+    // pozitif kontrol: regex fabrika adını yakalar, tek giriş noktası export'ta
+    expect(factoryRe.test('createCacheInvalidatorConsumer')).toBe(true);
+    expect(Object.keys(authzIndex)).toContain('createAuthzConsumers');
+    expect(Object.keys(authzIndex).filter((name) => factoryRe.test(name))).toEqual([]);
+  });
+
+  it('createAuthzConsumers offers no repo/outbox injection door (A6b delta, arch NIT)', () => {
+    type ConsumersOptions = Parameters<typeof authzIndex.createAuthzConsumers>[0];
+    expectTypeOf<ConsumersOptions>().not.toHaveProperty('repo');
+    expectTypeOf<ConsumersOptions>().not.toHaveProperty('outbox');
   });
 });

@@ -422,7 +422,7 @@ Faz 1 stub `ProjectsReadPort`: `findById` → `{ id, key: id, leadId: null, arch
 | tenant_member.updated/removed(u), group_members.changed (added ∪ removed her u) | **u** | **u** |
 | group_members.changed / group.deleted `bulk: true` (> 500 kullanıcı; listeler boş) | **t** | (t) |
 | group.deleted (üyeler artık bilinmiyor; identity payload'a `memberIds` koyarsa → u) | **t** | (t) |
-| cleanup (consumer'ın kendi event'i) | silinen satırlara göre: p / u / t | b |
+| cleanup (consumer'ın kendi event'i; kural `domain/cleanup.ts` — A6b) | silinen satırlara göre: p / u / t; `role_deleted` → etkisiz (rolün aktörü yok) | b |
 
 - **Redis erişilemez:** API istemcisi **fail-fast** (`enableOfflineQueue: false`, `commandTimeout: 50 ms`, `maxRetriesPerRequest: 1`; aksi halde ioredis komutları kuyruklar ve istek asılı kalır) → miss gibi davran, DB'den hesapla, `warn` logla, yalnızca L1'e yaz. Karar hiçbir zaman "fail-open" değildir (kaynak DB). Worker tarafı Redis kesintisi → invalidator retry → DLQ → staleness üst sınırı L2 TTL (300 s); belgelenmiş kabul, DLQ alarmı (8.3) ile görünür.
 - **Üyelik askıya alma / oturum iptali:** identity pipeline'ında her istekte taze (cache dışı) → anında; authz eff cache'i ≤ ~1 s gecikmeyle takip eder.
@@ -446,17 +446,17 @@ payload: {
     | { kind: 'project_scheme.assigned'; projectId; schemeId: string | null; previousSchemeId: string | null }
     | { kind: 'project.initialized'; projectId; schemeId; adminUserIds: string[] }
     | { kind: 'tenant.provisioned'; roleIds: string[]; defaultSchemeId: string }
-    | { kind: 'cleanup'; cause: 'group_deleted' | 'member_removed' | 'project_deleted'; removedActors: number; removedGrants: number; removedAssignments: number };
+    | { kind: 'cleanup'; cause: 'group_deleted' | 'member_removed' | 'project_deleted' | 'role_deleted'; removedActors: number; removedGrants: number; removedAssignments: number };   // role_deleted: A6b BG-41
   invalidate: { tenant?: true; userIds?: string[]; projectIds?: string[]; browse?: true };   // §7.5 eşleme tablosu; boş obje = etkisiz
 }
 ```
-`aggregateId` UUID olmak zorunda (`publishToOutbox`); tenant kapsamlı değişimler (`tenant.provisioned`, `cleanup`) `aggregateType: 'tenant_authz'`, `aggregateId: tenantId`. Tüketiciler: `authz.cache-invalidator`, `realtime` (M3, oda kick), `audit` (M9). `docs/events.md` satırı buna göre güncellenir (yayıncı yalnızca **authz**; payload özeti; `packages/contracts/src/authz.ts` `AuthzChangedPayloadSchema`).
+`aggregateId` UUID olmak zorunda (`publishToOutbox`); tenant kapsamlı değişimler (`tenant.provisioned`, `cleanup`) `aggregateType: 'tenant_authz'`, `aggregateId: tenantId`. Tüketiciler: `authz.cache-invalidator`, `authz.referential-cleanup` (yalnızca `role.deleted` — A6b BG-41), `realtime` (M3, oda kick), `audit` (M9). `docs/events.md` satırı buna göre güncellenir (yayıncı yalnızca **authz**; payload özeti; `packages/contracts/src/authz.ts` `AuthzChangedPayloadSchema`).
 
 ### 8.2 Dinlenen (consumer'lar, `apps/worker`)
 | Consumer | eventTypes | İş |
 |---|---|---|
 | `authz.cache-invalidator` | `authz.changed`, `tenant_member.updated`, `tenant_member.removed`, `group_members.changed`, `group.deleted`, `project.updated` (`changes[]` içinde `lead` varsa: eski+yeni lead → u, proje → p+b), `project.deleted` | `invalidate` bloğuna / event türüne göre gen token'larını yeniler (§7.5 tablosu). Redis yan etkisi tx dışı; retry'da tekrar SET zararsız (ekstra miss) |
-| `authz.referential-cleanup` | `group.deleted`, `tenant_member.removed`, `project.deleted` | `project_role_actors` / `permission_grants` (grantee) / `project_permission_schemes` satırlarını siler (ctx.tx), `authz.changed{cleanup}` yayınlar (aynı tx). Idempotent (ikinci koşuda 0 satır) |
+| `authz.referential-cleanup` | `group.deleted`, `tenant_member.removed`, `project.deleted`, `authz.changed` (yalnızca `role.deleted` — A6b BG-41) | `project_role_actors` / `permission_grants` (grantee) / `project_permission_schemes` satırlarını siler (ctx.tx), `authz.changed{cleanup}` yayınlar (aynı tx). Idempotent (ikinci koşuda 0 satır). A6b (BL-91): consumer yalnızca parse eder, silme + yayın `application/cleanup.commands.ts`'te, invalidation kuralı `domain/cleanup.ts`'te; bozuk payload → ERROR + retry → DLQ (K4) |
 
 Identity event'leri identity planında kesinleşti (2026-09-14, [M7-identity.plan.md](./M7-identity.plan.md) §8): `tenant_member.updated { userId, status, isTenantAdmin, previous }`, `tenant_member.removed { userId, removedBy }`, `group_members.changed { groupId, added[], removed[], bulk }` (K11: added/removed çifti yerine tek event; `bulk: true` → tenant gen), `group.deleted { groupId, name, memberIds, bulk }`. Projects event'leri **öneri** (M1 planında kesinleşir): `project.updated { projectId, changes: FieldChange[] }` (`field: 'lead'`), `project.deleted { projectId }`. Consumer'lar `createAuthzConsumers({ cache, clock, log })` fabrikasından gelir (ConsumerContext'te Redis yok → closure).
 

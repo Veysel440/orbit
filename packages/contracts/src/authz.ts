@@ -475,7 +475,12 @@ const TenantProvisioned = z
     defaultSchemeId: UuidSchema,
   })
   .strict();
-export const CLEANUP_CAUSES = ['group_deleted', 'member_removed', 'project_deleted'] as const;
+export const CLEANUP_CAUSES = [
+  'group_deleted',
+  'member_removed',
+  'project_deleted',
+  'role_deleted',
+] as const;
 export type CleanupCause = (typeof CLEANUP_CAUSES)[number];
 const Cleanup = z
   .object({

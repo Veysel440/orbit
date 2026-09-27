@@ -1,10 +1,17 @@
 // authz modül gövdesi — İÇ (BL-45): yalnızca `src/index.ts` (üretim adaptörleri) ve `src/testing/` (fake'ler)
 // çağırır. `deps` torbası burada kurulur ve API'lere bağlanır; modül nesnesi onu DIŞA AÇMAZ.
 
-import { InternalError, type Clock, type Logger, type OutboxPort } from '@orbit/core';
+import {
+  InternalError,
+  type Clock,
+  type ConsumerDefinition,
+  type Logger,
+  type OutboxPort,
+} from '@orbit/core';
 import { SCHEME_CONDITION_MAX_BYTES } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
+import { createCleanupCommands } from './application/cleanup.commands.js';
 import type { AuthzDeps, AuthzOptions, L1Options } from './application/context.js';
 import { createDecisionApi } from './application/decision.js';
 import { createEffectiveLoader } from './application/effective-loader.js';
@@ -26,7 +33,8 @@ import { createRolesApi } from './application/roles.commands.js';
 import { createSchemesApi } from './application/schemes.commands.js';
 import { createUsersWithPermissionApi } from './application/users-with-permission.js';
 import { PERMISSION_CATALOG_ENTRIES } from './domain/permissions.js';
-import { DEFAULT_GEN_TTL_SEC, DEFAULT_KEY_PREFIX } from './events/consumers.js';
+import { createCacheInvalidatorConsumer } from './events/cache-invalidator.consumer.js';
+import { createReferentialCleanupConsumer } from './events/referential-cleanup.consumer.js';
 
 export interface CreateAuthzOptions {
   clock: Clock;
@@ -43,6 +51,40 @@ export interface CreateAuthzOptions {
 export interface AuthzAdapters {
   repo: AuthzRepository;
   outbox: OutboxPort<TenantTx>;
+}
+
+export const DEFAULT_KEY_PREFIX = 'orbit:authz';
+/** K-19: 24 saat (eskiden 30 gün) — terk edilen gen anahtarı paylaşımlı Redis'te bir günde düşer; K7 `≥ l2TtlSec`. */
+export const DEFAULT_GEN_TTL_SEC = 24 * 60 * 60;
+
+export interface AuthzConsumersOptions {
+  cache: AuthzCacheStore;
+  clock: Clock;
+  log: Logger;
+  /** Varsayılan `orbit:authz` (api ile AYNI olmalı; testler kendi ön ekini verir). */
+  keyPrefix?: string;
+  genTtlSec?: number;
+}
+
+/**
+ * Worker consumer'ları (plan §8.2). Adaptör bağlama burada (ADR-0001 A2 iç kompozisyon): `events/` yalnızca parse
+ * eder ve application'a devreder — repository/outbox görmez (BL-91; kaynak taraması `events-layer-scan.test.ts`).
+ * Üretimde `createAuthzConsumers` (index.ts), testte `@orbit/authz/testing`.
+ */
+export function buildAuthzConsumers(
+  options: AuthzConsumersOptions,
+  adapters: AuthzAdapters,
+): ConsumerDefinition<TenantTx>[] {
+  return [
+    createCacheInvalidatorConsumer({
+      cache: options.cache,
+      clock: options.clock,
+      log: options.log,
+      keyPrefix: options.keyPrefix ?? DEFAULT_KEY_PREFIX,
+      genTtlSec: options.genTtlSec ?? DEFAULT_GEN_TTL_SEC,
+    }),
+    createReferentialCleanupConsumer({ cleanup: createCleanupCommands(adapters) }),
+  ];
 }
 
 export const DEFAULT_L1: L1Options = { ttlMs: 500, maxEntries: 20_000 };

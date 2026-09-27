@@ -11,15 +11,16 @@ import {
   type ProvisionParams,
   type ProvisionResult,
 } from './application/provisioning.js';
-import { buildAuthzConsumers, type AuthzConsumersOptions } from './events/consumers.js';
 import type { ProjectsReadPort } from './application/ports.js';
 import { createDrizzleAuthzRepository } from './infrastructure/drizzle-authz-repository.js';
 import { createStubProjectsPort as buildStubProjectsPort } from './infrastructure/stub-projects-port.js';
 import {
+  buildAuthzConsumers,
   buildAuthzDeps,
   buildAuthzModule,
   buildTenantProvisioningPort,
   type AuthzAdapters,
+  type AuthzConsumersOptions,
   type AuthzModule,
   type CreateAuthzOptions,
   type TenantProvisioning,
@@ -159,20 +160,10 @@ export function createStubProjectsPort(): ProjectsReadPort {
   return buildStubProjectsPort(createDrizzleAuthzRepository());
 }
 
-// ---- events (worker) ----
-export {
-  DEFAULT_GEN_TTL_SEC,
-  DEFAULT_KEY_PREFIX,
-  type AuthzConsumersOptions,
-} from './events/consumers.js';
-export {
-  CACHE_INVALIDATOR_NAME,
-  createCacheInvalidatorConsumer,
-} from './events/cache-invalidator.consumer.js';
-export {
-  REFERENTIAL_CLEANUP_NAME,
-  createReferentialCleanupConsumer,
-} from './events/referential-cleanup.consumer.js';
+// ---- events (worker) — consumer'lar yalnızca `createAuthzConsumers` ile (fabrikalar dışa açılmaz; A6b review) ----
+export { DEFAULT_GEN_TTL_SEC, DEFAULT_KEY_PREFIX, type AuthzConsumersOptions } from './module.js';
+export { CACHE_INVALIDATOR_NAME } from './events/cache-invalidator.consumer.js';
+export { REFERENTIAL_CLEANUP_NAME } from './events/referential-cleanup.consumer.js';
 
 // ---- http ----
 export { registerAuthzRoutes, type AuthzRoutesOptions } from './http/routes.js';

@@ -1,28 +1,50 @@
-import { defineConsumer, type ConsumerDefinition, type OutboxPort } from '@orbit/core';
-import { IDENTITY_EVENTS, UuidSchema, type CleanupCause } from '@orbit/contracts';
+import {
+  ValidationError,
+  defineConsumer,
+  type ConsumerContext,
+  type ConsumerDefinition,
+  type EventEnvelope,
+} from '@orbit/core';
+import {
+  AUTHZ_EVENTS,
+  GroupDeletedPayloadSchema,
+  IDENTITY_EVENTS,
+  TenantMemberRemovedPayloadSchema,
+  UuidSchema,
+  type AuthzChange,
+} from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { z } from 'zod';
 
+import type { CleanupCommands } from '../application/cleanup.commands.js';
 import { authzCtx } from '../application/context.js';
-import { publishAuthzChanged } from '../application/events.js';
-import type { AuthzRepository } from '../application/ports.js';
-import { PROJECT_EVENTS } from '../domain/invalidation.js';
+import type { CleanupTarget } from '../domain/cleanup.js';
+import { PROJECT_EVENTS, ProjectDeletedPayloadSchema } from '../domain/invalidation.js';
 
 export interface ReferentialCleanupDeps {
-  repo: AuthzRepository;
-  outbox: OutboxPort<TenantTx>;
+  cleanup: CleanupCommands;
 }
 
 export const REFERENTIAL_CLEANUP_NAME = 'authz.referential-cleanup';
 
-const GroupDeleted = z.looseObject({ groupId: UuidSchema });
-const MemberRemoved = z.looseObject({ userId: UuidSchema });
-const ProjectDeleted = z.looseObject({ projectId: UuidSchema });
+/**
+ * `authz.changed` için yalnızca ayırıcı (BG-41): kendi event'imizden yalnızca `role.deleted` temizlik tetikler.
+ * Tam `.strict()` şema yerine izdüşüm — yeni bir `change` türü (rolling deploy) cleanup'ı DLQ'ya düşürmesin.
+ */
+type RoleChange = Extract<AuthzChange, { kind: 'role.created' | 'role.updated' | 'role.deleted' }>;
+const AuthzChangeKind = z.looseObject({ change: z.looseObject({ kind: z.string() }) });
+// izdüşüm contracts tipine bağlı: `roleId` yeniden adlandırılırsa derleme kırılır
+const RoleDeleted = z.looseObject({
+  change: z.looseObject({ kind: z.literal('role.deleted'), roleId: UuidSchema }),
+}) satisfies z.ZodType<{ change: { kind: RoleChange['kind']; roleId: RoleChange['roleId'] } }>;
+
+const INVALID_PAYLOAD = 'authz cleanup: event payload sözleşmeye uymuyor';
 
 /**
- * `authz.referential-cleanup` (plan §8.2): FK'sız çapraz-modül referansları (project_id, actor_id, grantee_id)
- * sahibi silinince temizler — `ctx.tx` (event'in tenant tx'i) içinde, `authz.changed{cleanup}` AYNI tx'te.
- * Idempotent: ikinci koşuda 0 satır → event yayınlanmaz.
+ * `authz.referential-cleanup` (plan §8.2; BL-91): FK'sız çapraz-modül referanslarını sahibi silinince temizler. Consumer
+ * yalnızca payload'ı parse edip hedefi kurar; silme ve tek `authz.changed{cleanup}` yayını `CleanupCommands`'ta, event'in
+ * tenant tx'inde (`ctx.tx`). Bozuk payload (K4) ack'lenip atlanmaz: ERROR log + fırlatır → runner retry → DLQ
+ * (docs/events.md "DLQ").
  */
 export function createReferentialCleanupConsumer(
   deps: ReferentialCleanupDeps,
@@ -33,83 +55,64 @@ export function createReferentialCleanupConsumer(
       IDENTITY_EVENTS.groupDeleted,
       IDENTITY_EVENTS.memberRemoved,
       PROJECT_EVENTS.deleted,
+      AUTHZ_EVENTS.changed,
     ],
     async handle(event, ctx) {
-      const actx = authzCtx(ctx.tx, event.tenantId);
-      let cause: CleanupCause;
-      let removedActors: number;
-      let removedGrants = 0;
-      let removedAssignments = 0;
-      const invalidate: {
-        projectIds?: string[];
-        userIds?: string[];
-        tenant?: true;
-        browse?: true;
-      } = {};
-
-      switch (event.eventType) {
-        case IDENTITY_EVENTS.groupDeleted: {
-          const parsed = GroupDeleted.safeParse(event.payload);
-          if (!parsed.success) return warnPayload(ctx.log, event);
-          cause = 'group_deleted';
-          removedActors = await deps.repo.roleActors.deleteByActor(actx, {
-            type: 'group',
-            id: parsed.data.groupId,
-          });
-          removedGrants = (
-            await deps.repo.grants.deleteByGrantee(actx, 'group', parsed.data.groupId)
-          ).length;
-          invalidate.tenant = true; // eski üyeler bilinmiyor
-          break;
-        }
-        case IDENTITY_EVENTS.memberRemoved: {
-          const parsed = MemberRemoved.safeParse(event.payload);
-          if (!parsed.success) return warnPayload(ctx.log, event);
-          cause = 'member_removed';
-          removedActors = await deps.repo.roleActors.deleteByActor(actx, {
-            type: 'user',
-            id: parsed.data.userId,
-          });
-          removedGrants = (await deps.repo.grants.deleteByGrantee(actx, 'user', parsed.data.userId))
-            .length;
-          invalidate.userIds = [parsed.data.userId];
-          if (removedGrants > 0) invalidate.tenant = true; // user grantee'si scheme'i paylaşan herkesi etkilemez ama grant seti değişti
-          break;
-        }
-        case PROJECT_EVENTS.deleted: {
-          const parsed = ProjectDeleted.safeParse(event.payload);
-          if (!parsed.success) return warnPayload(ctx.log, event);
-          cause = 'project_deleted';
-          removedActors = await deps.repo.roleActors.deleteByProject(actx, parsed.data.projectId);
-          removedAssignments = (await deps.repo.assignments.delete(actx, parsed.data.projectId))
-            ? 1
-            : 0;
-          invalidate.projectIds = [parsed.data.projectId];
-          invalidate.browse = true;
-          break;
-        }
-        default:
-          return;
-      }
-
-      if (removedActors + removedGrants + removedAssignments === 0) return;
-      await publishAuthzChanged(
-        deps,
-        { tx: ctx.tx },
-        { type: 'tenant_authz', id: actx.tenantId },
-        { kind: 'cleanup', cause, removedActors, removedGrants, removedAssignments },
-        invalidate,
-      );
+      const target = cleanupTargetOf(event, ctx);
+      if (target) await deps.cleanup.run(authzCtx(ctx.tx, event.tenantId), target);
     },
   });
 }
 
-function warnPayload(
-  log: { warn(obj: object, msg?: string): void },
-  event: { eventId: string; eventType: string },
-): void {
-  log.warn(
-    { eventId: event.eventId, eventType: event.eventType },
-    'authz cleanup: payload beklenen şekilde değil; atlandı',
+function cleanupTargetOf(
+  event: EventEnvelope,
+  ctx: ConsumerContext<TenantTx>,
+): CleanupTarget | null {
+  const parse = <T>(schema: z.ZodType<T>): T => parsePayload(schema, event, ctx);
+  switch (event.eventType) {
+    case IDENTITY_EVENTS.groupDeleted:
+      return { cause: 'group_deleted', groupId: parse(GroupDeletedPayloadSchema).groupId };
+    case IDENTITY_EVENTS.memberRemoved:
+      return { cause: 'member_removed', userId: parse(TenantMemberRemovedPayloadSchema).userId };
+    case PROJECT_EVENTS.deleted:
+      return { cause: 'project_deleted', projectId: parse(ProjectDeletedPayloadSchema).projectId };
+    case AUTHZ_EVENTS.changed:
+      // diğer türler (kendi `cleanup` event'imiz dahil) no-op → döngü yok
+      if (parse(AuthzChangeKind).change.kind !== 'role.deleted') return null;
+      return { cause: 'role_deleted', roleId: parse(RoleDeleted).change.roleId };
+    default:
+      return null;
+  }
+}
+
+/**
+ * K4: log ve hata yalnızca zarf alanlarını ve zod yolu + kodunu taşır — payload değeri (ad, metin, id) ne log'a ne
+ * DLQ `error` alanına (`describeError` → `VALIDATION: <mesaj>`) girer. Her denemede bir ERROR satırı.
+ */
+function parsePayload<T>(
+  schema: z.ZodType<T>,
+  event: EventEnvelope,
+  ctx: ConsumerContext<TenantTx>,
+): T {
+  const parsed = schema.safeParse(event.payload);
+  if (parsed.success) return parsed.data;
+  const issues = parsed.error.issues.map((issue) => ({
+    path: issue.path.map(String).join('.'),
+    code: issue.code,
+  }));
+  ctx.log.error(
+    {
+      eventId: event.eventId,
+      eventType: event.eventType,
+      tenantId: event.tenantId,
+      attempt: ctx.attempt,
+      code: 'VALIDATION',
+      issues,
+    },
+    `${INVALID_PAYLOAD}; retry → DLQ`,
+  );
+  throw new ValidationError(
+    INVALID_PAYLOAD,
+    issues.map((issue) => ({ ...issue, message: issue.code })),
   );
 }

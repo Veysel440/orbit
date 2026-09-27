@@ -1,0 +1,485 @@
+import { ValidationError, describeError, uuidv7, type EventEnvelope } from '@orbit/core';
+import { AUTHZ_EVENTS, IDENTITY_EVENTS } from '@orbit/contracts';
+import { describe, expect, it } from 'vitest';
+
+import { PROJECT_EVENTS, REFERENTIAL_CLEANUP_NAME } from '../../../src/index.js';
+import { buildTestAuthzConsumers, fakeTx } from '../../../src/testing/index.js';
+import { capturingLogger, createHarness, type Harness } from '../helpers.js';
+
+/**
+ * A6b · `authz.referential-cleanup` consumer: parse + delegate only (BL-91).
+ *  - K4 (decision b): a malformed payload of a listened type is NOT acked silently any more — the consumer writes one
+ *    ERROR log per attempt (`{ eventId, eventType, tenantId, attempt, code: 'VALIDATION', issues: [{ path, code }] }`,
+ *    no payload values) and throws `ValidationError` → worker retry → DLQ.
+ *  - BG-41: the consumer also listens to `authz.changed`; `change.kind === 'role.deleted'` removes orphan
+ *    `project_role` grants committed after the role was deleted; every other kind (incl. its own `cleanup`) is a no-op.
+ */
+const SENTINEL = 'SENTINEL-PAYLOAD-VALUE';
+
+function setup() {
+  const h = createHarness();
+  const log = capturingLogger();
+  const consumers = buildTestAuthzConsumers({
+    cache: h.cache,
+    clock: h.clock,
+    log,
+    keyPrefix: 'test:authz',
+    repo: h.repo,
+    outbox: h.outbox.port,
+  });
+  const cleanup = consumers.find((c) => c.name === REFERENTIAL_CLEANUP_NAME);
+  if (!cleanup) throw new Error(`${REFERENTIAL_CLEANUP_NAME} is not built`);
+  const ctx = (attempt = 1) => ({ tx: fakeTx(h.world.tenantId), log, clock: h.clock, attempt });
+  const envelope = (eventType: string, payload: unknown): EventEnvelope => ({
+    eventId: uuidv7(),
+    tenantId: h.world.tenantId,
+    aggregateType: 'test',
+    aggregateId: uuidv7(),
+    eventType,
+    schemaVersion: 1,
+    payload,
+    actorId: null,
+    requestId: null,
+    occurredAt: h.clock.now().toISOString(),
+  });
+  /** Every authz row the consumer could write (ids + actor rows) — compared before/after. */
+  const storeSnapshot = () =>
+    JSON.stringify({
+      roles: [...h.store.roles.keys()].sort(),
+      schemes: [...h.store.schemes.keys()].sort(),
+      grants: [...h.store.grants.keys()].sort(),
+      actors: h.store.actors,
+      assignments: [...h.store.assignments.keys()].sort(),
+    });
+  return { h, log, cleanup, ctx, envelope, storeSnapshot };
+}
+
+const byLevel = (log: ReturnType<typeof capturingLogger>, level: 'warn' | 'error') =>
+  log.entries.filter((e) => e.level === level);
+
+const grantsOf = (h: Harness, granteeType: string, granteeId: string) =>
+  [...h.store.grants.values()].filter(
+    (g) => g.granteeType === granteeType && g.granteeId === granteeId,
+  );
+
+describe('referential-cleanup: malformed payload of a listened type throws (K4) and leaks no payload value', () => {
+  const MALFORMED: Array<[string, string, unknown, { path: unknown; code: string }]> = [
+    [
+      'group.deleted with a non-uuid groupId',
+      IDENTITY_EVENTS.groupDeleted,
+      { groupId: SENTINEL, name: SENTINEL, memberIds: [], bulk: false },
+      { path: 'groupId', code: 'invalid_format' },
+    ],
+    [
+      'tenant_member.removed without userId',
+      IDENTITY_EVENTS.memberRemoved,
+      { note: SENTINEL },
+      { path: 'userId', code: 'invalid_type' },
+    ],
+    [
+      'project.deleted with a numeric projectId',
+      PROJECT_EVENTS.deleted,
+      { projectId: 1, note: SENTINEL },
+      { path: 'projectId', code: 'invalid_type' },
+    ],
+    [
+      'authz.changed role.deleted with a non-uuid roleId',
+      AUTHZ_EVENTS.changed,
+      {
+        change: { kind: 'role.deleted', roleId: SENTINEL, name: SENTINEL, builtinKey: null },
+        invalidate: { tenant: true },
+      },
+      { path: expect.stringMatching(/roleId$/), code: 'invalid_format' },
+    ],
+    [
+      'authz.changed without change.kind',
+      AUTHZ_EVENTS.changed,
+      { note: SENTINEL },
+      { path: expect.stringMatching(/^change/), code: 'invalid_type' },
+    ],
+  ];
+
+  it.each(MALFORMED)(
+    '%s → handle rejects with ValidationError (code VALIDATION)',
+    async (_, eventType, payload) => {
+      // Arrange
+      const { cleanup, ctx, envelope } = setup();
+
+      // Act
+      const error = await cleanup.handle(envelope(eventType, payload), ctx()).then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+      // Assert
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).code).toBe('VALIDATION');
+    },
+  );
+
+  it.each(MALFORMED)(
+    '%s → exactly 1 ERROR log with eventId/eventType/tenantId/attempt/code/issues(path+code only), no WARN',
+    async (_, eventType, payload, issue) => {
+      // Arrange
+      const { h, log, cleanup, ctx, envelope } = setup();
+      const event = envelope(eventType, payload);
+
+      // Act
+      await cleanup.handle(event, ctx()).catch(() => undefined);
+
+      // Assert
+      const errors = byLevel(log, 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.obj).toEqual({
+        eventId: event.eventId,
+        eventType,
+        tenantId: h.world.tenantId,
+        attempt: 1,
+        code: 'VALIDATION',
+        issues: expect.arrayContaining([issue]),
+      });
+      const issues = (errors[0]?.obj as { issues: object[] }).issues;
+      expect(issues.map((i) => Object.keys(i).sort())).toEqual(issues.map(() => ['code', 'path']));
+      expect(byLevel(log, 'warn')).toEqual([]);
+    },
+  );
+
+  it.each(MALFORMED)(
+    '%s → the sentinel payload value appears in neither the log, describeError(err), JSON.stringify(err) nor err.message',
+    async (_, eventType, payload) => {
+      // Arrange
+      const { log, cleanup, ctx, envelope } = setup();
+
+      // Act
+      const error = await cleanup.handle(envelope(eventType, payload), ctx()).then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+      // Assert
+      expect(error).toBeInstanceOf(ValidationError);
+      expect({
+        log: JSON.stringify(log.entries).includes(SENTINEL),
+        describeError: describeError(error).includes(SENTINEL),
+        json: JSON.stringify(error).includes(SENTINEL),
+        message: (error as Error).message.includes(SENTINEL),
+      }).toEqual({ log: false, describeError: false, json: false, message: false });
+    },
+  );
+
+  it.each(MALFORMED)(
+    '%s → no repository write and no outbox event',
+    async (_, eventType, payload) => {
+      // Arrange
+      const { h, cleanup, ctx, envelope, storeSnapshot } = setup();
+      const before = storeSnapshot();
+
+      // Act
+      await cleanup.handle(envelope(eventType, payload), ctx()).catch(() => undefined);
+
+      // Assert
+      expect(storeSnapshot()).toBe(before);
+      expect(h.outbox.events).toEqual([]);
+    },
+  );
+
+  it('the ERROR log carries the runner attempt number (one log per attempt)', async () => {
+    // Arrange
+    const { log, cleanup, ctx, envelope } = setup();
+    const event = envelope(IDENTITY_EVENTS.groupDeleted, {
+      groupId: SENTINEL,
+      name: 'x',
+      memberIds: [],
+      bulk: false,
+    });
+
+    // Act
+    for (const attempt of [1, 2, 3])
+      await cleanup.handle(event, ctx(attempt)).catch(() => undefined);
+
+    // Assert
+    expect(byLevel(log, 'error').map((e) => (e.obj as { attempt?: unknown }).attempt)).toEqual([
+      1, 2, 3,
+    ]);
+  });
+});
+
+describe('referential-cleanup: authz.changed kinds other than role.deleted are a no-op (no loop on own cleanup event)', () => {
+  it.each<[string, (h: Harness) => unknown]>([
+    [
+      'role.created',
+      (h) => ({
+        change: {
+          kind: 'role.created',
+          roleId: h.world.roles.VWR.id,
+          name: 'Viewers',
+          builtinKey: 'viewer',
+        },
+        invalidate: {},
+      }),
+    ],
+    [
+      'role.updated',
+      (h) => ({
+        change: {
+          kind: 'role.updated',
+          roleId: h.world.roles.VWR.id,
+          name: 'Viewers',
+          builtinKey: 'viewer',
+        },
+        invalidate: {},
+      }),
+    ],
+    [
+      'grant.added',
+      (h) => ({
+        change: {
+          kind: 'grant.added',
+          schemeId: h.world.schemes.Locked.id,
+          grant: {
+            id: uuidv7(),
+            schemeId: h.world.schemes.Locked.id,
+            permission: 'issue.edit',
+            granteeType: 'project_role',
+            granteeId: h.world.roles.VWR.id,
+            condition: [],
+            createdAt: h.clock.now().toISOString(),
+          },
+        },
+        invalidate: { tenant: true },
+      }),
+    ],
+    [
+      'cleanup (its own event)',
+      () => ({
+        change: {
+          kind: 'cleanup',
+          cause: 'role_deleted',
+          removedActors: 0,
+          removedGrants: 1,
+          removedAssignments: 0,
+        },
+        invalidate: {},
+      }),
+    ],
+    ['a future kind', () => ({ change: { kind: 'future.kind' }, invalidate: {} })],
+  ])('%s → resolves, removes nothing, publishes nothing, logs no error', async (_, payloadOf) => {
+    // Arrange
+    const { h, log, cleanup, ctx, envelope, storeSnapshot } = setup();
+    const before = storeSnapshot();
+
+    // Act
+    const handled = cleanup.handle(envelope(AUTHZ_EVENTS.changed, payloadOf(h)), ctx());
+
+    // Assert
+    await expect(handled).resolves.toBeUndefined();
+    expect(storeSnapshot()).toBe(before);
+    expect(h.outbox.events).toEqual([]);
+    expect(byLevel(log, 'error')).toEqual([]);
+  });
+});
+
+describe('referential-cleanup: subscription', () => {
+  it('listens to group.deleted, tenant_member.removed, project.deleted and authz.changed (BG-41)', () => {
+    // Arrange
+    const { cleanup } = setup();
+
+    // Act
+    const eventTypes = cleanup.eventTypes === '*' ? ['*'] : [...cleanup.eventTypes].sort();
+
+    // Assert
+    expect(eventTypes).toEqual(
+      [
+        IDENTITY_EVENTS.groupDeleted,
+        IDENTITY_EVENTS.memberRemoved,
+        PROJECT_EVENTS.deleted,
+        AUTHZ_EVENTS.changed,
+      ].sort(),
+    );
+  });
+});
+
+describe('referential-cleanup: legacy UPPER-case ids (stream messages from before A6a)', () => {
+  it.each<
+    [string, (h: Harness) => { eventType: string; payload: unknown }, (h: Harness) => object]
+  >([
+    [
+      'group.deleted with an UPPER-case groupId removes the lower-case actor/grant rows; event payload canonical',
+      (h) => ({
+        eventType: IDENTITY_EVENTS.groupDeleted,
+        payload: {
+          groupId: h.world.groups.qa.id.toUpperCase(),
+          name: 'qa',
+          memberIds: [h.world.users.carol.toUpperCase()],
+          bulk: false,
+        },
+      }),
+      () => ({
+        change: {
+          kind: 'cleanup',
+          cause: 'group_deleted',
+          removedActors: 1,
+          removedGrants: 1,
+          removedAssignments: 0,
+        },
+        invalidate: { tenant: true },
+      }),
+    ],
+    [
+      'tenant_member.removed with an UPPER-case userId removes the lower-case user grant; event userIds lower-case',
+      (h) => ({
+        eventType: IDENTITY_EVENTS.memberRemoved,
+        payload: { userId: h.world.users.erin.toUpperCase(), removedBy: null },
+      }),
+      (h) => ({
+        change: {
+          kind: 'cleanup',
+          cause: 'member_removed',
+          removedActors: 0,
+          removedGrants: 1,
+          removedAssignments: 0,
+        },
+        invalidate: { userIds: [h.world.users.erin], tenant: true },
+      }),
+    ],
+    [
+      'project.deleted with an UPPER-case projectId removes the lower-case rows; event projectIds lower-case',
+      (h) => ({
+        eventType: PROJECT_EVENTS.deleted,
+        payload: { projectId: h.world.projects.P2.id.toUpperCase() },
+      }),
+      (h) => ({
+        change: {
+          kind: 'cleanup',
+          cause: 'project_deleted',
+          removedActors: 2,
+          removedGrants: 0,
+          removedAssignments: 1,
+        },
+        invalidate: { projectIds: [h.world.projects.P2.id], browse: true },
+      }),
+    ],
+  ])('%s', async (_, messageOf, expectedPayloadOf) => {
+    // Arrange
+    const { h, cleanup, ctx, envelope } = setup();
+    const { eventType, payload } = messageOf(h);
+
+    // Act
+    await cleanup.handle(envelope(eventType, payload), ctx());
+
+    // Assert
+    expect(h.outbox.events.map((e) => e.payload)).toEqual([expectedPayloadOf(h)]);
+  });
+
+  it('group.deleted with an UPPER-case groupId leaves no actor or grant row of that group', async () => {
+    // Arrange
+    const { h, cleanup, ctx, envelope } = setup();
+    const qa = h.world.groups.qa.id;
+
+    // Act
+    await cleanup.handle(
+      envelope(IDENTITY_EVENTS.groupDeleted, {
+        groupId: qa.toUpperCase(),
+        name: 'qa',
+        memberIds: [],
+        bulk: true,
+      }),
+      ctx(),
+    );
+
+    // Assert
+    expect({
+      actors: h.store.actors.filter((a) => a.id.toLowerCase() === qa),
+      grants: [...h.store.grants.values()].filter((g) => g.granteeId?.toLowerCase() === qa),
+    }).toEqual({ actors: [], grants: [] });
+  });
+});
+
+describe('referential-cleanup: role.deleted removes the orphan project_role grant of a racing commit (BG-41)', () => {
+  /** roles.delete → (race) grant to the deleted role commits afterwards → role.deleted envelope from the outbox. */
+  async function orphanAfterRoleDelete(
+    h: Harness,
+  ): Promise<{ roleId: string; roleDeleted: EventEnvelope }> {
+    const admin = h.cmd(h.actor('alice'));
+    const role = await h.authz.roles.create(admin, { name: 'QA Leads' });
+    await h.authz.roles.delete(admin, role.id);
+    await h.repo.grants.insert(h.ctx(), {
+      id: uuidv7(),
+      schemeId: h.world.schemes.Locked.id,
+      permission: 'issue.delete',
+      granteeType: 'project_role',
+      granteeId: role.id,
+      condition: [],
+      createdAt: h.clock.now(),
+      createdBy: null,
+    });
+    const roleDeleted = h.outbox
+      .ofType(AUTHZ_EVENTS.changed)
+      .find((e) => (e.payload as { change: { kind: string } }).change.kind === 'role.deleted');
+    if (!roleDeleted) throw new Error('roles.delete published no role.deleted event');
+    return { roleId: role.id, roleDeleted };
+  }
+
+  it('the orphan grant is removed and exactly 1 authz.changed{cleanup, role_deleted, removedGrants 1, invalidate {}} is published', async () => {
+    // Arrange
+    const { h, cleanup, ctx } = setup();
+    const { roleId, roleDeleted } = await orphanAfterRoleDelete(h);
+    expect(grantsOf(h, 'project_role', roleId)).toHaveLength(1); // the race leftover exists
+    const eventsBefore = h.outbox.events.length;
+
+    // Act
+    await cleanup.handle(roleDeleted, ctx());
+
+    // Assert
+    expect(grantsOf(h, 'project_role', roleId)).toEqual([]);
+    expect(h.outbox.events.slice(eventsBefore)).toEqual([
+      {
+        eventId: expect.any(String),
+        tenantId: h.world.tenantId,
+        aggregateType: 'tenant_authz',
+        aggregateId: h.world.tenantId,
+        eventType: AUTHZ_EVENTS.changed,
+        schemaVersion: 1,
+        payload: {
+          change: {
+            kind: 'cleanup',
+            cause: 'role_deleted',
+            removedActors: 0,
+            removedGrants: 1,
+            removedAssignments: 0,
+          },
+          invalidate: {},
+        },
+        actorId: null,
+        requestId: null,
+        occurredAt: h.clock.now().toISOString(),
+      },
+    ]);
+  });
+
+  it('delivering the same role.deleted twice publishes exactly 1 cleanup event in total (redelivery removes nothing)', async () => {
+    // Arrange
+    const { h, cleanup, ctx } = setup();
+    const { roleDeleted } = await orphanAfterRoleDelete(h);
+    const eventsBefore = h.outbox.events.length;
+
+    // Act
+    await cleanup.handle(roleDeleted, ctx(1));
+    await cleanup.handle(roleDeleted, ctx(2));
+
+    // Assert
+    expect(
+      h.outbox.events
+        .slice(eventsBefore)
+        .map((e) => (e.payload as { change: { kind: string; cause?: string } }).change),
+    ).toEqual([
+      {
+        kind: 'cleanup',
+        cause: 'role_deleted',
+        removedActors: 0,
+        removedGrants: 1,
+        removedAssignments: 0,
+      },
+    ]);
+  });
+});

@@ -1,4 +1,4 @@
-import { ValidationError, uuidv7 } from '@orbit/core';
+import { NotFoundError, ValidationError, isAppError, uuidv7 } from '@orbit/core';
 import {
   MAX_GRANTS_PER_SCHEME,
   SCHEME_CONDITION_MAX_BYTES,
@@ -23,7 +23,7 @@ import {
   type AuthzRepository,
 } from '../../src/testing/index.js';
 import { conditionBytes, conditionOfBytes, fillAt } from '../unit/condition-bytes.js';
-import { createHarness, type Harness } from './harness.js';
+import { createHarness, pgCode, type Harness } from './harness.js';
 
 /**
  * A3 · BL-189 (arch MAJOR-2 + sec LOW + db LOW) — gerçek Postgres (orbit_app + RLS), iki ayrı `db.tenant` tx'i
@@ -31,7 +31,7 @@ import { createHarness, type Harness } from './harness.js';
  * scheme'e eşzamanlı iki yazım aynı eski kümeyi görürse ikisi de kontrolü geçer ve birleşim sınırı aşar.
  *
  * Determinizm: repository dekoratörü `listForScheme` okumasından SONRA bir bariyerde bekler (2 taraf ya da 1 s).
- *  - Kilitsiz (bugün): iki tx de okur, bariyer hemen açılır, ikisi de yazar → sınır aşılır.
+ *  - Kilitsiz (BL-189 öncesi): iki tx de okur, bariyer hemen açılır, ikisi de yazar → sınır aşılır.
  *  - Kilitli (sözleşme: `findByIdForUpdate` = FOR NO KEY UPDATE, listForScheme'den ÖNCE): ikinci tx kilitte bekler,
  *    birincisi bariyerde 1 s sonra devam edip commit'ler, ikincisi taze kümeyi okur → 422 `limit` (add) ya da
  *    birincinin sonucuna göre diff (replace).
@@ -259,4 +259,164 @@ describe('grants: concurrent writes to one scheme are serialized by the scheme l
     expect(desired.map(keysOf)).toContainEqual(finalKeys);
     expect(totalBytes(grants)).toBeLessThanOrEqual(SCHEME_CONDITION_MAX_BYTES);
   });
+});
+
+/**
+ * A5b · BG-40 regresyon koruması (a3.md "BL-189 kilit sırası"): BL-189 öncesi `replace` (grant DELETE → … → INSERT) ile
+ * `schemes.delete` (DELETE permission_schemes S → CASCADE grant) döngü kuruyordu → `40P01` (INSERT'in S üzerindeki
+ * `FOR KEY SHARE`'i kurban). BL-189 scheme satırını replace'in İLK kilidi yapınca döngü kapandı. Bu blok onu kilitler:
+ * sonuçlar yalnızca başarı / NotFoundError / iş kuralı 4xx olabilir; hiçbiri 40P01/40001 taşımaz.
+ *
+ * Kapılı turlar (deterministik araya girme): replace grant'leri SİLDİKTEN sonra, eşzamanlı `schemes.delete`'in DB'de
+ * kilit beklediği `pg_locks` (`granted = false`; `pg_stat_activity` yalnızca DB süzgeci için join'de) görülene kadar
+ * (≤ 2 s) INSERT'e geçmez — eski döngünün tam araya girme noktası.
+ */
+describe('BG-40: grants.replace ∥ schemes.delete on the same scheme never deadlocks (BL-189 regression guard)', () => {
+  const ROUNDS = 10;
+  const DEADLOCK_CODES = new Set(['40P01', '40001']);
+
+  function classify(result: PromiseSettledResult<unknown>): string {
+    if (result.status === 'fulfilled') return 'ok';
+    const error: unknown = result.reason;
+    const code = pgCode(error); // ham 40P01/40001 (A5b BL-190: modül sarmaz → api 503 RETRY); zincirde aranır
+    if (code !== null && DEADLOCK_CODES.has(code)) return `deadlock ${code}`;
+    if (error instanceof NotFoundError) return 'not-found';
+    if (isAppError(error) && error.httpStatus < 500) return `4xx ${error.code}`;
+    return `unexpected ${error instanceof Error ? error.name : String(error)}`;
+  }
+
+  const acceptable = (outcome: string): boolean =>
+    outcome === 'ok' || outcome === 'not-found' || outcome.startsWith('4xx ');
+
+  /**
+   * Bu DB'de verilmemiş (bekleyen) bir kilit var mı — kapılı turda tek aday eşzamanlı `schemes.delete`. Salt-okuma
+   * izleme: `pg_locks.granted` ve `pg_stat_activity.datname` rol bağımsız görünür (başka rolün `query`/`wait_event`'i
+   * görünmez — bu yüzden onlarla filtrelenmez).
+   */
+  async function schemeDeleteIsWaiting(): Promise<boolean> {
+    const rows = await h.truth<Array<{ n: number }>>`
+      SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE NOT l.granted AND a.datname = current_database()`;
+    return (rows[0]?.n ?? 0) > 0;
+  }
+
+  /** Kapı neden açıldı: silme komutu kilitte görüldü (`lock`) ya da 2 s doldu (`deadline` — araya girme kanıtsız). */
+  type GateOpenedBy = 'lock' | 'deadline';
+
+  /**
+   * `grants.deleteMany` sonrası: sinyal ver, silme komutu kilitte görülene (ya da 2 s) kadar INSERT'e geçme; kapının
+   * hangi yolla açıldığını `onGateOpened`'a bildir.
+   */
+  function gatedReplaceAuthz(
+    onRowsDeleted: () => void,
+    onGateOpened: (by: GateOpenedBy) => void,
+  ): AuthzModule {
+    const repo: AuthzRepository = {
+      ...h.repo,
+      grants: {
+        ...h.repo.grants,
+        async deleteMany(ctx, ids) {
+          const result = await h.repo.grants.deleteMany(ctx, ids);
+          onRowsDeleted();
+          const deadline = performance.now() + 2_000;
+          let waiting = await schemeDeleteIsWaiting();
+          while (!waiting && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            waiting = await schemeDeleteIsWaiting();
+          }
+          onGateOpened(waiting ? 'lock' : 'deadline');
+          return result;
+        },
+      },
+    };
+    return createTestAuthz({
+      clock: h.clock,
+      log: h.log,
+      cache: createRedisCacheStore(h.redis),
+      identity: createFakeIdentityPort(h.identity),
+      projects: createFakeProjectsPort(h.projects),
+      repo,
+      options: { keyPrefix: h.keyPrefix, cacheWarnIntervalMs: 0 },
+    }).authz;
+  }
+
+  const seeded = (a: Arena) =>
+    seedGrants(
+      a,
+      ['p0', 'p1', 'p2'].map((value) => [{ field: 'priority', in: [value] }]),
+    );
+  const desired = (): GrantInput[] =>
+    ['n0', 'n1'].map((value) => spec([{ field: 'priority', in: [value] }]));
+
+  it(`${ROUNDS} gated rounds: schemes.delete arrives between replace's grant DELETE and INSERT — both commit, no 40P01/40001, the scheme and its grants are gone`, async () => {
+    const outcomes: string[][] = [];
+    const leftovers: number[] = [];
+    const gates: GateOpenedBy[] = [];
+    for (let round = 0; round < ROUNDS; round += 1) {
+      // Arrange
+      const a = await arena();
+      await seeded(a);
+      let rowsDeleted!: () => void;
+      const deletedSignal = new Promise<void>((resolve) => {
+        rowsDeleted = resolve;
+      });
+      const authz = gatedReplaceAuthz(rowsDeleted, (by) => gates.push(by));
+
+      // Act
+      const replace = h.db.tenant(a.tenantId, (tx) =>
+        authz.grants.replace(cmd(a, tx), a.schemeId, { grants: desired() }),
+      );
+      const remove = deletedSignal.then(() =>
+        h.db.tenant(a.tenantId, (tx) => authz.schemes.delete(cmd(a, tx), a.schemeId)),
+      );
+      const settled = await Promise.allSettled([replace, remove]);
+      outcomes.push(settled.map(classify));
+      leftovers.push((await schemeGrants(a)).length);
+    }
+
+    // Assert — her tur gerçekten araya girdi (kapı kilitle açıldı; süre dolumu = araya girme kanıtsız tur)
+    const gateHits = gates.filter((by) => by === 'lock').length;
+    const summary = `kapı: ${JSON.stringify(gates)} · sonuçlar: ${JSON.stringify(outcomes)}`;
+    expect(gateHits, summary).toBe(ROUNDS);
+    expect(
+      outcomes.flat().filter((o) => !acceptable(o)),
+      summary,
+    ).toEqual([]);
+    expect(outcomes, summary).toEqual(Array.from({ length: ROUNDS }, () => ['ok', 'ok']));
+    expect(leftovers).toEqual(Array.from({ length: ROUNDS }, () => 0));
+  }, 30_000);
+
+  it(`${ROUNDS} schemes, replace and delete fired together on each (unordered): every outcome is ok / NotFound / business 4xx, none 40P01/40001`, async () => {
+    // Arrange
+    const arenas: Arena[] = [];
+    for (let i = 0; i < ROUNDS; i += 1) {
+      const a = await arena();
+      await seeded(a);
+      arenas.push(a);
+    }
+
+    // Act
+    const settled = await Promise.allSettled(
+      arenas.flatMap((a) => [
+        h.db.tenant(a.tenantId, (tx) =>
+          h.authz.grants.replace(cmd(a, tx), a.schemeId, { grants: desired() }),
+        ),
+        h.db.tenant(a.tenantId, (tx) => h.authz.schemes.delete(cmd(a, tx), a.schemeId)),
+      ]),
+    );
+
+    // Assert — dağılım (ok / not-found / 4xx sayıları) her mesajda: hangi araya girmelerin yaşandığı görünür
+    const outcomes = settled.map(classify);
+    const distribution: Record<string, number> = {};
+    for (const o of outcomes) distribution[o] = (distribution[o] ?? 0) + 1;
+    const summary = `dağılım: ${JSON.stringify(distribution)} · sonuçlar: ${JSON.stringify(outcomes)}`;
+    expect(
+      outcomes.filter((o) => !acceptable(o)),
+      summary,
+    ).toEqual([]);
+    expect(
+      outcomes.filter((o) => o.startsWith('deadlock')),
+      summary,
+    ).toEqual([]);
+  }, 30_000);
 });

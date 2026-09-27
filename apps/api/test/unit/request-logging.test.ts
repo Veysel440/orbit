@@ -82,13 +82,22 @@ describe('request logging through the shared logger', () => {
       );
     });
     // BL-01 sink 2 + BL-20: error-mapper:35-41 (`mapped.httpStatus >= 500`, `err: mapped`)
+    // A5b · BL-190: SQLSTATE 40P01 → 42703 (40P01 artık 503 RETRY; bu test geçici OLMAYAN 500 yolunu kilitler)
     app.get('/app-internal', async () => {
       throw toAppError(
         new DrizzleQueryError(
           'update users set name = $1 where email = $2',
           ['Alice', EMAIL],
-          Object.assign(new PostgresError('deadlock detected'), { code: '40P01' }),
+          Object.assign(new PostgresError('column "nme" does not exist'), { code: '42703' }),
         ),
+      );
+    });
+    // A5b · BL-190 log kilidi: 40P01 → 503 RETRY WARN satırı (`err: error` ham Drizzle hatası)
+    app.get('/drizzle-deadlock', async () => {
+      throw new DrizzleQueryError(
+        'update users set name = $1 where email = $2',
+        ['Alice', EMAIL],
+        Object.assign(new PostgresError('deadlock detected'), { code: '40P01' }),
       );
     });
   });
@@ -183,6 +192,28 @@ describe('request logging through the shared logger', () => {
     expect(String(err['message'])).not.toContain(EMAIL);
     expect(String(err['message'])).not.toContain('Alice');
     expect(String(err['stack'])).not.toContain(EMAIL);
+    expect(since(mark)).not.toContain(EMAIL);
+    expect(since(mark)).not.toContain('Alice');
+  });
+
+  it('BL-190: deadlock (40P01) inside a Drizzle query → 503 RETRY + Retry-After 1; the WARN line censors err.params and the bound e-mail appears nowhere', async () => {
+    // Arrange
+    const mark = chunks.length;
+    // Act
+    const res = await app.inject({ method: 'GET', url: '/drizzle-deadlock' });
+    // Assert — 503 sözleşmesi
+    expect(res.statusCode).toBe(503);
+    expect(res.headers['retry-after']).toBe('1');
+    expect(res.json()).toMatchObject({
+      error: { code: 'UNAVAILABLE', details: { reason: 'RETRY' } },
+    });
+    // log: error-mapper UnavailableError dalı — WARN (40), `code: UNAVAILABLE`, `err` ham hata (SQLSTATE teşhis için kalır)
+    const line = linesSince(mark).find((l) => l['level'] === 40 && l['code'] === 'UNAVAILABLE');
+    expect(line, since(mark)).toBeDefined();
+    const err = line!['err'] as Record<string, unknown>;
+    expect(err['params']).toBe('[Redacted]');
+    expect(String(err['message'])).not.toContain(EMAIL);
+    expect(String(err['message'])).not.toContain('Alice');
     expect(since(mark)).not.toContain(EMAIL);
     expect(since(mark)).not.toContain('Alice');
   });

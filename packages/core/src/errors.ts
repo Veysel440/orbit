@@ -142,11 +142,22 @@ export class RateLimitedError extends AppError {
   }
 }
 
-/** `UnavailableError.details.reason`: `TIMEOUT` (tx geri alındı, her istek tekrar güvenli) · `CONNECTION` (sonuç belirsiz; yalnızca idempotent tekrar). */
-export type UnavailableReason = 'TIMEOUT' | 'CONNECTION';
+/**
+ * `UnavailableError.details.reason`: `TIMEOUT` (tx geri alındı, her istek tekrar güvenli) · `RETRY` (deadlock 40P01 /
+ * serialization 40001 — tx geri alındı, her istek tekrar güvenli; BL-190) · `CONNECTION` (sonuç belirsiz; yalnızca
+ * idempotent tekrar).
+ */
+export type UnavailableReason = 'TIMEOUT' | 'RETRY' | 'CONNECTION';
+
+const UNAVAILABLE_MESSAGES: Readonly<Record<UnavailableReason, string>> = {
+  TIMEOUT: 'Request timed out; retry',
+  RETRY: 'Concurrent change conflicted; retry',
+  CONNECTION: 'Service temporarily unavailable',
+};
 
 /**
- * Geçici altyapı hatası (ADR-0005 E6): `statement_timeout` (SQLSTATE 57014) ya da DB bağlantı kopması → 503 +
+ * Geçici altyapı hatası (ADR-0005 E6): `statement_timeout` (SQLSTATE 57014), deadlock / serialization (40P01 / 40001,
+ * BL-190) ya da DB bağlantı kopması → 503 +
  * `Retry-After`. Domain fırlatmaz; apps/api error-mapper altyapı hatasını buna çevirir (`retryAfterSeconds` başlık).
  */
 export class UnavailableError extends AppError {
@@ -158,11 +169,9 @@ export class UnavailableError extends AppError {
     reason: UnavailableReason,
     options: AppErrorOptions & { retryAfterSeconds?: number } = {},
   ) {
-    super(reason === 'TIMEOUT' ? 'Request timed out; retry' : 'Service temporarily unavailable', {
-      ...options,
-      details: options.details ?? { reason },
-    });
-    this.retryAfterSeconds = options.retryAfterSeconds ?? (reason === 'TIMEOUT' ? 1 : 2);
+    super(UNAVAILABLE_MESSAGES[reason], { ...options, details: options.details ?? { reason } });
+    // geri alınmış tx (TIMEOUT/RETRY) hemen tekrar edilebilir; sonucu belirsiz bağlantı kopması biraz bekler
+    this.retryAfterSeconds = options.retryAfterSeconds ?? (reason === 'CONNECTION' ? 2 : 1);
   }
 
   /** Mesaj ve `details.reason` sabit sözcük dağarcığı (sürücü metni yok) → 503 gövdesinde kalır. */

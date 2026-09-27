@@ -141,6 +141,34 @@ describe('AppError.toJSON masks 5xx messages (BL-20)', () => {
     });
   });
 
+  // A5b · BL-190: deadlock (40P01) / serialization (40001) → 503 RETRY (tx geri alındı → her istek tekrar güvenli)
+  it("UnavailableError('RETRY') carries details { reason: 'RETRY' }, Retry-After 1 s and a fixed, exposed message without driver text", () => {
+    // Arrange
+    const deadlock = new DrizzleQueryError(
+      'update users set name = $1 where email = $2',
+      ['Alice', EMAIL],
+      pg('deadlock detected', '40P01'),
+    );
+
+    // Act
+    const bare = new UnavailableError('RETRY');
+    const wrapping = new UnavailableError('RETRY', { cause: deadlock });
+
+    // Assert
+    expect(bare.details).toEqual({ reason: 'RETRY' });
+    expect(bare.retryAfterSeconds).toBe(1);
+    expect(bare.httpStatus).toBe(503);
+    expect(bare.exposesMessage).toBe(true);
+    expect(wrapping.message).toBe(bare.message); // sabit: sebepten bağımsız
+    expect(wrapping.toJSON()).toEqual({
+      code: 'UNAVAILABLE',
+      message: bare.message,
+      details: { reason: 'RETRY' },
+    });
+    expect(JSON.stringify(wrapping.toJSON())).not.toMatch(/deadlock|update users|Alice|40P01/);
+    expect(JSON.stringify(wrapping.toJSON())).not.toMatch(LEAK_RE);
+  });
+
   it('4xx errors keep message and details unchanged', () => {
     expect(new ConflictError('version mismatch', { details: { expected: 3 } }).toJSON()).toEqual({
       code: 'CONFLICT',

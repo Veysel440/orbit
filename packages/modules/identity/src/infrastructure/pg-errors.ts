@@ -1,8 +1,17 @@
 import { ConflictError, ValidationError } from '@orbit/core';
 
-/** SQLSTATE kodunu hata zincirinde (Error.cause) arar — postgres.js hataları `code` taşır. */
+/** `cause` zinciri üst sınırı — döngüsel zincir olay döngüsünü kilitlemesin. */
+const CAUSE_CHAIN_MAX = 16;
+
+/** SQLSTATE kodunu hata zincirinde (Error.cause) arar — postgres.js hataları `code` taşır. Döngü korumalı. */
 export function pgErrorCode(error: unknown): string | null {
-  for (let current: unknown = error; current instanceof Error; current = current.cause) {
+  const seen = new Set<Error>();
+  for (
+    let current: unknown = error;
+    current instanceof Error && !seen.has(current) && seen.size < CAUSE_CHAIN_MAX;
+    current = current.cause
+  ) {
+    seen.add(current);
     const code = (current as { code?: unknown }).code;
     if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
   }
@@ -14,8 +23,6 @@ export const PG = {
   foreignKeyViolation: '23503',
   checkViolation: '23514',
   programLimitExceeded: '54000',
-  deadlockDetected: '40P01',
-  serializationFailure: '40001',
 } as const;
 
 export interface PgErrorMapping {
@@ -26,8 +33,8 @@ export interface PgErrorMapping {
 }
 
 /**
- * Repository yazımları için: benzersizlik → 409, FK → 422, deadlock/serialization → 409 (istemci tekrar),
- * diğerleri olduğu gibi. Ön kontroller mesaj için, bu eşleme yarış durumu için (son savunma).
+ * Repository yazımları için: benzersizlik → 409, FK → 422, diğerleri (deadlock/serialization
+ * dahil — apps/api 503 `RETRY`'a eşler) olduğu gibi. Ön kontroller mesaj için, bu eşleme yarış durumu için (son savunma).
  */
 export async function translatePgErrors<T>(
   fn: () => Promise<T>,
@@ -54,12 +61,8 @@ export async function translatePgErrors<T>(
     if (code === PG.checkViolation) {
       throw new ValidationError('Girdi bu işlem için geçersiz', [], { cause: error });
     }
-    if (code === PG.deadlockDetected || code === PG.serializationFailure) {
-      throw new ConflictError('Eşzamanlı değişiklik; lütfen tekrar deneyin', {
-        cause: error,
-        details: { reason: 'RETRY' },
-      });
-    }
+    // 40P01 / 40001 (deadlock / serialization) BİLEREK sarılmaz: ham hata → apps/api `mapInfrastructureError` →
+    // 503 `RETRY` (BL-190, tek eşleme noktası); worker consumer'ı her hatayı yeniden dener
     throw error;
   }
 }

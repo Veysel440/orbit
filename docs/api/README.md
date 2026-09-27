@@ -11,9 +11,15 @@ Tüm hatalar `{ "error": { "code", "message", "details?", "requestId" } }` biçi
 `RATE_LIMITED` 429 · `UNAVAILABLE` 503 · `INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
 
 **503 `UNAVAILABLE`** (M7-P4 E6): `details.reason = TIMEOUT` — sorgu `statement_timeout`'a takıldı, işlem **geri
-alındı**, `Retry-After: 1` → her istek (mutasyon dahil) tekrar edilebilir; `details.reason = CONNECTION` — DB bağlantısı
-koptu, sonuç **belirsiz** (COMMIT anında olabilir), `Retry-After: 2` → yalnızca idempotent istekler (GET/HEAD) tekrar
-edilmeli, mutasyonlar önce durumu okumalı.
+alındı**, `Retry-After: 1` → her istek (mutasyon dahil) tekrar edilebilir; `details.reason = RETRY` (A5b, BL-190) —
+eşzamanlı bir işlemle kilit döngüsü (deadlock, SQLSTATE 40P01) ya da serialization çakışması (40001), işlem **geri
+alındı**, `Retry-After: 1` → her istek tekrar edilebilir (**sözleşme değişikliği:** bu durum önce modül yollarında
+**409** `CONFLICT` + `details.reason = RETRY`, diğer yollarda **500** `INTERNAL` dönüyordu; artık her yolda 503 — 409
+`RETRY` kaldırıldı); `details.reason = CONNECTION` — DB bağlantısı koptu, sonuç **belirsiz** (COMMIT anında olabilir),
+`Retry-After: 2` → yalnızca idempotent istekler (GET/HEAD) tekrar edilmeli, mutasyonlar önce durumu okumalı.
+`Retry-After` CORS altında tarayıcıdan okunabilir (`Access-Control-Expose-Headers`). İstemci kuralı: `RETRY`/`TIMEOUT`
+tekrarı **sınırlı** (ör. en çok 3) ve `Retry-After`'a rastgele gecikme (jitter) eklenerek yapılır — aynı döngüdeki iki
+istemci eşzamanlı tekrarlayıp yeniden çakışmasın. Sunucu tarafı otomatik tekrar yok (BG-49, M1).
 
 **413 `PAYLOAD_TOO_LARGE`** (A5b, BL-140; K-34): gövde route sınırını aştı →
 `{ error: { code: 'PAYLOAD_TOO_LARGE', message, details: { limitBytes }, requestId } }` (`limitBytes` = o route'un fiili
@@ -139,7 +145,7 @@ başına advisory lock, BG-21).
 
 **CORS:** `CORS_ORIGINS` (virgüllü; varsayılan `WEB_URL`) **tam eşleşme** allowlist'i — yansıtma yok. Listedeki origin'e
 `Access-Control-Allow-Origin: <origin>`, `Access-Control-Allow-Credentials: true`, `Vary: Origin`,
-`Access-Control-Expose-Headers: x-request-id, RateLimit-*, Retry-After`. Preflight (`OPTIONS`) kimliksiz ve limitsiz **204**;
+`Access-Control-Expose-Headers: x-request-id, RateLimit-*, Retry-After` (`Retry-After` 429 ve 503'te). Preflight (`OPTIONS`) kimliksiz ve limitsiz **204**;
 izin verilen başlıklar `Content-Type, Authorization, X-CSRF-Token`, metotlar `GET, HEAD, POST, PUT, PATCH, DELETE`,
 `Access-Control-Max-Age: 600`. Listede olmayan origin: istek yine işlenir ama CORS başlığı yok (tarayıcı yanıtı okuyamaz);
 tarayıcı dışı istemciler origin'siz çalışır. CORS bir CSRF savunması **değildir** — çerezli mutasyon yine `X-CSRF-Token` ister.

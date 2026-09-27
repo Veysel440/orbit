@@ -38,18 +38,28 @@ describe('translatePgErrors (authz)', () => {
     expect((inUse as ConflictError).details).toEqual({ reason: 'IN_USE' });
   });
 
+  // A5b · BL-190: 40P01/40001 modülde SARILMAZ — ham hata aynen yükselir, apps/api `mapInfrastructureError` 503 RETRY'e
+  // çevirir (tek eşleme noktası). Eski kilit: `details { reason: 'RETRY' }` taşıyan ConflictError (409).
   it.each([
-    ['40P01 deadlock', PG.deadlockDetected],
-    ['40001 serialization failure', PG.serializationFailure],
-  ])('maps %s to a retryable ConflictError', async (_label, code) => {
-    // Act
-    const error = await translatePgErrors(() => Promise.reject(pgError(code))).catch(
-      (e: unknown) => e,
-    );
+    ['40P01 deadlock', '40P01'],
+    ['40001 serialization failure', '40001'],
+  ])(
+    'rethrows %s unchanged (same object, SQLSTATE kept) for the api-level 503 RETRY mapping',
+    async (_label, code) => {
+      // Arrange
+      const driverError = pgError(code, 'deadlock detected');
 
-    // Assert
-    expect((error as ConflictError).details).toEqual({ reason: 'RETRY' });
-  });
+      // Act
+      const error = await translatePgErrors(() => Promise.reject(driverError)).catch(
+        (e: unknown) => e,
+      );
+
+      // Assert
+      expect(error).toBe(driverError);
+      expect(error).not.toBeInstanceOf(ConflictError);
+      expect(pgErrorCode(error)).toBe(code);
+    },
+  );
 
   it('knows 54000 as program_limit_exceeded', () => {
     // Assert
@@ -96,5 +106,62 @@ describe('translatePgErrors (authz)', () => {
       'permission_grants_condition_size_check',
     );
     expect(pgErrorCode(error)).toBe('23514');
+  });
+});
+
+/**
+ * A5b security LOW — `cause` zincirinde döngü koruması. `a.cause = b, b.cause = a` gerçek bir döngüdür; senkron
+ * sonsuz döngü vitest zaman aşımıyla kesilemez (olay döngüsü hiç dönmez). Bu yüzden `cause` bir getter: aynı `b`/`a`
+ * nesnesini döndürür ama her erişimi sayar ve CAUSE_HOP_BUDGET'i aşınca fırlatır → korumasız tarama milisaniyede
+ * kırmızı biter (asılmaz); korumalı tarama (ziyaret kümesi ya da derinlik sınırı ≤ bütçe) bütçeye hiç ulaşmaz.
+ */
+const CAUSE_HOP_BUDGET = 10_000;
+
+class CauseCycleTripwire extends Error {
+  constructor() {
+    super(`cause zinciri ${CAUSE_HOP_BUDGET} sekmeyi aştı — döngü koruması yok (sonsuz döngü)`);
+  }
+}
+
+function cyclicPair(codes: { a?: string; b?: string } = {}): { a: Error; b: Error } {
+  const a = Object.assign(new Error('a'), codes.a === undefined ? {} : { code: codes.a });
+  const b = Object.assign(new Error('b'), codes.b === undefined ? {} : { code: codes.b });
+  let hops = 0;
+  const link = (from: Error, to: Error): void => {
+    Object.defineProperty(from, 'cause', {
+      configurable: true,
+      get: () => {
+        hops += 1;
+        if (hops > CAUSE_HOP_BUDGET) throw new CauseCycleTripwire();
+        return to;
+      },
+    });
+  };
+  link(a, b);
+  link(b, a);
+  return { a, b };
+}
+
+describe('pgErrorCode on a cyclic chain returns', () => {
+  it('a code-less a ↔ b cycle returns null instead of scanning forever', () => {
+    // Arrange
+    const { a } = cyclicPair();
+
+    // Act
+    const code = pgErrorCode(a);
+
+    // Assert
+    expect(code).toBeNull();
+  });
+
+  it('an a ↔ b cycle whose second link carries 23505 returns 23505 (found before the cycle closes)', () => {
+    // Arrange
+    const { a } = cyclicPair({ b: PG.uniqueViolation });
+
+    // Act
+    const code = pgErrorCode(a);
+
+    // Assert
+    expect(code).toBe('23505');
   });
 });

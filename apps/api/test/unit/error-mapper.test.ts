@@ -10,6 +10,36 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../src/app.js';
+import { createFixture, type Fixture } from './fixture.js';
+
+/** drizzle-orm/errors.js ile birebir (`request-logging.test.ts` kopyası): mesaj sorgu + bağlı değerleri taşır. */
+class DrizzleQueryError extends Error {
+  query: string;
+  params: unknown[];
+  constructor(query: string, params: unknown[], cause?: unknown) {
+    super(`Failed query: ${query}\nparams: ${params}`);
+    this.query = query;
+    this.params = params;
+    this.cause = cause;
+  }
+}
+
+/** postgres.js `PostgresError` şekli: SQLSTATE `code`. */
+class PostgresError extends Error {
+  code?: string;
+}
+
+const RETRY_SQL = 'update users set name = $1 where email = $2';
+const RETRY_EMAIL = 'retry-pii@acme.test';
+const drizzleWithCode = (code: string, message: string): DrizzleQueryError =>
+  new DrizzleQueryError(
+    RETRY_SQL,
+    ['Alice', RETRY_EMAIL],
+    Object.assign(new PostgresError(message), { code }),
+  );
+/** 503 RETRY gövdesinde olmaması gerekenler: SQL, bağlı değerler, sürücü metni, SQLSTATE. */
+const RETRY_LEAK_RE =
+  /update users|Failed query|params|Alice|retry-pii|deadlock detected|could not serialize|40P01|40001/;
 
 describe('error-mapper plugin', () => {
   let app: FastifyInstance;
@@ -59,6 +89,26 @@ describe('error-mapper plugin', () => {
     app.get('/idle', async () => {
       throw Object.assign(new Error('terminating connection due to idle-in-transaction timeout'), {
         code: '25P03',
+      });
+    });
+    // A5b · BL-190: sarılmamış yol (translatePgErrors dışı ifadeler: grants.deleteMany, roles.delete, …)
+    app.get('/deadlock', async () => {
+      throw drizzleWithCode('40P01', 'deadlock detected');
+    });
+    app.get('/serialization', async () => {
+      throw drizzleWithCode('40001', 'could not serialize access due to concurrent update');
+    });
+    // eski sarılı yol (A5b öncesi 409): `translatePgErrors`'ın eski çıktısı (ConflictError RETRY, cause 40P01)
+    app.get('/deadlock-wrapped', async () => {
+      throw new ConflictError('Eşzamanlı değişiklik; lütfen tekrar deneyin', {
+        cause: drizzleWithCode('40P01', 'deadlock detected'),
+        details: { reason: 'RETRY' },
+      });
+    });
+    // kontrol: gerçek çakışma (23505 cause) 409 kalır
+    app.get('/conflict-unique', async () => {
+      throw new ConflictError('Slug kullanımda', {
+        cause: drizzleWithCode('23505', 'duplicate key value violates unique constraint'),
       });
     });
     app.post(
@@ -152,6 +202,45 @@ describe('error-mapper plugin', () => {
     },
   );
 
+  it.each([
+    ['/deadlock', 'unwrapped DrizzleQueryError ← PostgresError 40P01'],
+    ['/serialization', 'unwrapped DrizzleQueryError ← PostgresError 40001'],
+    ['/deadlock-wrapped', "module ConflictError({ reason: 'RETRY' }) ← 40P01"],
+  ])(
+    'BL-190: %s (%s) → 503 UNAVAILABLE reason RETRY with Retry-After 1; no SQL, params or driver text in the body',
+    async (url) => {
+      // Act
+      const response = await app.inject({ method: 'GET', url });
+
+      // Assert
+      expect(response.statusCode, response.body).toBe(503);
+      expect(response.headers['retry-after']).toBe('1');
+      expect(response.json()).toEqual({
+        error: {
+          code: 'UNAVAILABLE',
+          message: expect.any(String),
+          details: { reason: 'RETRY' },
+          requestId: response.headers['x-request-id'],
+        },
+      });
+      expect(response.body).not.toMatch(RETRY_LEAK_RE);
+    },
+  );
+
+  it('a ConflictError caused by 23505 stays 409 CONFLICT (only 40P01/40001 are retryable — control)', async () => {
+    // Act
+    const response = await app.inject({ method: 'GET', url: '/conflict-unique' });
+
+    // Assert
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toEqual({
+      code: 'CONFLICT',
+      message: 'Slug kullanımda',
+      requestId: response.headers['x-request-id'],
+    });
+    expect(response.headers['retry-after']).toBeUndefined();
+  });
+
   it('maps unknown routes to a JSON 404', async () => {
     const response = await app.inject({ method: 'DELETE', url: '/nope' });
 
@@ -168,5 +257,44 @@ describe('error-mapper plugin', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json().error.code).toBe('VALIDATION');
     expect(response.json().error.details).toBeInstanceOf(Array);
+  });
+});
+
+describe('BL-190: 503 RETRY through the full pipeline with the CORS allowlist', () => {
+  const WEB = 'http://localhost:3000';
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await createFixture({
+      cors: { origins: [WEB] },
+      extendApp: (app) => {
+        app.get('/__test/deadlock', { config: { auth: 'public', rateLimit: false } }, async () => {
+          throw drizzleWithCode('40P01', 'deadlock detected');
+        });
+      },
+    });
+  });
+  afterAll(() => f.app.close());
+
+  it('an allowlisted browser origin can read the 503 RETRY and its Retry-After: 1 (exposed via Access-Control-Expose-Headers)', async () => {
+    // Act
+    const response = await f.app.inject({
+      method: 'GET',
+      url: '/__test/deadlock',
+      headers: { origin: WEB },
+    });
+
+    // Assert
+    expect(response.statusCode, response.body).toBe(503);
+    expect(response.json().error).toMatchObject({
+      code: 'UNAVAILABLE',
+      details: { reason: 'RETRY' },
+    });
+    expect(response.headers['retry-after']).toBe('1');
+    expect(response.headers['access-control-allow-origin']).toBe(WEB);
+    expect(
+      String(response.headers['access-control-expose-headers'])
+        .split(',')
+        .map((h) => h.trim()),
+    ).toContain('retry-after');
   });
 });

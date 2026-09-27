@@ -45,6 +45,14 @@ export interface GrantSpec {
 }
 
 export const MAX_SCHEMES_PER_TENANT = 200;
+/**
+ * Proje → şema ataması tavanı (BG-30, K5): M1'e kadar stub "bilinen proje" kümesi = atamalı uuid'ler; tenant admin'in
+ * rastgele uuid'lere atamayla bu kümeyi sınırsız büyütmesini keser. Yalnızca YENİ atamada sayılır: DB satırı ≤ tavan
+ * (+ eşzamanlı istek kadar). `gen:p` anahtar yüzeyi tavanla değil `admin` rate limit (ADR-0006) × `genTtlSec` (24 sa)
+ * ile sınırlı — ata → `schemeId: null` → yeni uuid döngüsü satırı artırmaz, her döngü yeni bir `gen:p` anahtarı yazar.
+ * M1'de `projects.findById` 404 kalıcı çözüm.
+ */
+export const MAX_PROJECT_SCHEME_ASSIGNMENTS_PER_TENANT = 1000;
 
 const WITH_ID: readonly GranteeType[] = GRANTEE_TYPES_WITH_ID;
 const DYNAMIC: readonly GranteeType[] = DYNAMIC_GRANTEE_TYPES;
@@ -155,6 +163,19 @@ export function assertSchemeLimit(currentCount: number): void {
       {
         path: 'name',
         message: `Tenant başına en çok ${MAX_SCHEMES_PER_TENANT} scheme`,
+        code: 'limit',
+      },
+    ]);
+  }
+}
+
+/** Sayım ile yazma arasındaki yarış kabul (rol/şema tavanlarıyla aynı): aşım en çok eşzamanlı istek kadar. */
+export function assertAssignmentLimit(currentCount: number): void {
+  if (currentCount >= MAX_PROJECT_SCHEME_ASSIGNMENTS_PER_TENANT) {
+    throw new ValidationError('Proje şema ataması sınırı aşıldı', [
+      {
+        path: 'projectId',
+        message: `Tenant başına en çok ${MAX_PROJECT_SCHEME_ASSIGNMENTS_PER_TENANT} proje şema ataması`,
         code: 'limit',
       },
     ]);

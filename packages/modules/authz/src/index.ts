@@ -127,6 +127,7 @@ export {
   type ProjectRole,
 } from './domain/role.js';
 export {
+  MAX_PROJECT_SCHEME_ASSIGNMENTS_PER_TENANT,
   MAX_SCHEMES_PER_TENANT,
   diffGrants,
   grantKey,

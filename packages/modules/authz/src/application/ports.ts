@@ -151,6 +151,8 @@ export interface AuthzRepository {
     /** projectId → schemeId (browsable). */
     listAll(ctx: AuthzCtx): Promise<Map<string, string>>;
     countForScheme(ctx: AuthzCtx, schemeId: string): Promise<number>;
+    /** Tenant'ın atama satırı sayısı (BG-30 tavanı). */
+    count(ctx: AuthzCtx): Promise<number>;
     upsert(
       ctx: AuthzCtx,
       params: { projectId: string; schemeId: string; assignedBy: string | null; at: Date },

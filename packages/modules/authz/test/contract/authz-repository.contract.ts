@@ -115,6 +115,18 @@ async function seed(
   });
 }
 
+/** Proje → scheme atamaları (`assignments.upsert`; `assignedBy` null, `at` = T0) tek tenant tx'inde. */
+async function assign(
+  env: AuthzContractEnv,
+  rows: ReadonlyArray<{ projectId: string; schemeId: string }>,
+): Promise<void> {
+  await env.inTenant(async (tx) => {
+    const ctx = env.ctx(tx);
+    for (const row of rows)
+      await env.repo.assignments.upsert(ctx, { ...row, assignedBy: null, at: T0 });
+  });
+}
+
 /** Tek repo çağrısı kendi tenant tx'inde. */
 function run<T>(env: AuthzContractEnv, fn: (ctx: AuthzCtx) => Promise<T>): Promise<T> {
   return env.inTenant((tx) => fn(env.ctx(tx)));
@@ -622,6 +634,74 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
         // Assert — Drizzle ham 23503 sızdırmaz; tek INSERT atomik (bilinen grant da yazılmaz)
         await expect(attempt).rejects.toBeInstanceOf(ValidationError);
         expect(await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id))).toEqual([]);
+      },
+
+    // ---------- assignments.count (A6b · BG-30): proje şema ataması tavanının sayacı ----------
+
+    'assignments.count returns the tenant’s assignment rows; a tenant without rows sees 0': async (
+      env,
+    ) => {
+      // Arrange
+      const [s1, s2] = [makeScheme({ name: 'S1' }), makeScheme({ name: 'S2' })];
+      await seed(env, { schemes: [s1, s2] });
+      await assign(env, [
+        { projectId: uuidv7(), schemeId: s1.id },
+        { projectId: uuidv7(), schemeId: s1.id },
+        { projectId: uuidv7(), schemeId: s2.id },
+      ]);
+
+      // Act
+      const own = await run(env, (ctx) => env.repo.assignments.count(ctx));
+      const other = await env.inTenant((tx) => env.repo.assignments.count(env.ctx(tx)), uuidv7());
+
+      // Assert
+      expect({ own, other }).toEqual({ own: 3, other: 0 });
+    },
+
+    'assignments.upsert of an already-assigned project (other scheme) does not change assignments.count':
+      async (env) => {
+        // Arrange
+        const [s1, s2] = [makeScheme({ name: 'S1' }), makeScheme({ name: 'S2' })];
+        const project = uuidv7();
+        await seed(env, { schemes: [s1, s2] });
+        await assign(env, [
+          { projectId: project, schemeId: s1.id },
+          { projectId: uuidv7(), schemeId: s1.id },
+        ]);
+
+        // Act
+        await assign(env, [{ projectId: project, schemeId: s2.id }]);
+
+        // Assert
+        expect({
+          count: await run(env, (ctx) => env.repo.assignments.count(ctx)),
+          moved: await run(env, (ctx) => env.repo.assignments.get(ctx, project)),
+        }).toEqual({ count: 2, moved: { schemeId: s2.id, assignedAt: T0 } });
+      },
+
+    'assignments.delete decrements assignments.count; deleting an unassigned project leaves it unchanged':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme({ name: 'S1' });
+        const [p1, p2] = [uuidv7(), uuidv7()];
+        await seed(env, { schemes: [scheme] });
+        await assign(env, [
+          { projectId: p1, schemeId: scheme.id },
+          { projectId: p2, schemeId: scheme.id },
+        ]);
+
+        // Act
+        const afterDelete = await run(env, async (ctx) => {
+          await env.repo.assignments.delete(ctx, p1);
+          return env.repo.assignments.count(ctx);
+        });
+        const afterNoop = await run(env, async (ctx) => {
+          await env.repo.assignments.delete(ctx, uuidv7());
+          return env.repo.assignments.count(ctx);
+        });
+
+        // Assert
+        expect({ afterDelete, afterNoop }).toEqual({ afterDelete: 1, afterNoop: 1 });
       },
 
     // ---------- uuid harf duyarsızlığı (A6a · BG-37): Postgres `uuid` harf duyarsız; fake aynısını yapmalı ----------

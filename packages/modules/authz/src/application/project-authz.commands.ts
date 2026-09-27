@@ -11,6 +11,7 @@ import {
   type RoleActor,
 } from '@orbit/contracts';
 
+import { assertAssignmentLimit } from '../domain/scheme.js';
 import {
   inTx,
   type AuthzCtx,
@@ -123,6 +124,8 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
       } else {
         const scheme = await requireScheme(deps, ctx, input.schemeId);
         if (previous?.schemeId === scheme.id) return { schemeId: scheme.id, inherited: false };
+        // BG-30: yalnızca yeni atama tavana sayılır; var olanın taşınması serbest
+        if (!previous) assertAssignmentLimit(await repo.assignments.count(ctx));
         await repo.assignments.upsert(ctx, {
           projectId,
           schemeId: scheme.id,

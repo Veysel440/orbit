@@ -518,6 +518,9 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
       async countForScheme(ctx, schemeId) {
         return assignmentsOf(t(ctx)).filter((a) => a.schemeId === schemeId).length;
       },
+      async count(ctx) {
+        return assignmentsOf(t(ctx)).length;
+      },
       async upsert(ctx, { projectId, schemeId, assignedBy, at }) {
         const tenantId = t(ctx);
         const scheme = store.schemes.get(schemeId);

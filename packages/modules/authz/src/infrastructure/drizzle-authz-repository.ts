@@ -607,6 +607,15 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           );
         return row?.count ?? 0;
       },
+      async count(ctx) {
+        // ölçüldü (A6b db): tenant ön ekli `project_permission_schemes_by_scheme` üzerinde index-only; visibility map
+        // yoksa ≤ tavan kadar heap fetch (1000 satırda ~1,1–1,7 ms)
+        const [row] = await drizzleTx(ctx.tx)
+          .select({ count: sql<number>`count(*)::int` })
+          .from(projectPermissionSchemes)
+          .where(forTenant(projectPermissionSchemes, ctx.tx));
+        return row?.count ?? 0;
+      },
       upsert(ctx, { projectId, schemeId, assignedBy, at }) {
         return translatePgErrors(
           async () => {

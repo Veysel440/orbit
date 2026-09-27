@@ -6,6 +6,7 @@ import { isTenantActive } from '../../domain/tenant.js';
 import { OidcExchangeError, type IdentityDeps } from '../ports.js';
 import { finalizeLogin } from './finalize-login.js';
 import { idpFailureFields } from './idp-failure.js';
+import { normalizeLoginClaims } from './login-claims.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
 export interface CompleteLoginInput {
@@ -48,12 +49,15 @@ export async function completeLogin(
 
   let claims;
   try {
-    claims = await deps.oidc.exchangeCode({
-      callbackUrl,
-      codeVerifier: flow.codeVerifier,
-      expectedState: flow.state,
-      expectedNonce: flow.nonce,
-    });
+    // sınır dışı `sub`/`iss` (BL-158) de IdP hatası: tx açılmadan, yazım olmadan IDP_ERROR
+    claims = normalizeLoginClaims(
+      await deps.oidc.exchangeCode({
+        callbackUrl,
+        codeVerifier: flow.codeVerifier,
+        expectedState: flow.state,
+        expectedNonce: flow.nonce,
+      }),
+    );
   } catch (error) {
     // BL-71: IdP hata nesnesi loglanmaz — oauth4webapi `cause`'u yanıt gövdesi/claims (id_token, e-posta, ad,
     // sub) taşır. Yalnızca sınıflandırma alanları: ad, kütüphane kodu, OAuth `error` kodu.

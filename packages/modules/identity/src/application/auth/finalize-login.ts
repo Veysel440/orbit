@@ -11,12 +11,13 @@ import { displayNameFor, normalizeEmail, profileChanges, type User } from '../..
 import { eventFrom } from '../events.js';
 import type { IdentityDeps, MemberWithUser, SessionRecord } from '../ports.js';
 import { memberUpdatedPayload } from '../tenants.js';
-import { normalizeLoginClaims } from './login-claims.js';
+import type { NormalizedLoginClaims } from './login-claims.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
 export interface FinalizeLoginInput {
   tenant: Tenant;
-  claims: LoginClaims;
+  /** IdP claim'leri dış girdi: çağıran tx'ten önce `normalizeLoginClaims`'ten geçirir (BL-44, BL-158). */
+  claims: NormalizedLoginClaims;
   method: 'oidc' | 'dev';
   ip: string | null;
   userAgent: string | null;
@@ -35,9 +36,7 @@ export async function finalizeLogin(
   input: FinalizeLoginInput,
 ): Promise<Result<LoginSuccess, LoginRejection>> {
   const now = deps.clock.now();
-  const { tenant } = input;
-  // IdP claim'leri dış girdi: profil alanları sözleşmeye vurulur (BL-44), uymayan alan yok sayılır
-  const claims = normalizeLoginClaims(input.claims);
+  const { tenant, claims } = input;
 
   const reject = async (denial: LoginDenial) => {
     await deps.outbox.publish(

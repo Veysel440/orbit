@@ -2,6 +2,7 @@ import { uuidv7 } from '@orbit/core';
 import { IDENTITY_EVENTS } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { normalizeLoginClaims } from '../../src/application/auth/login-claims.js';
 import { OidcExchangeError } from '../../src/application/ports.js';
 import { generateSecret, hashSecret, parseSessionCookie } from '../../src/domain/credentials.js';
 import type { LoginClaims } from '../../src/domain/oidc-claims.js';
@@ -777,6 +778,139 @@ describe('finalizeLogin behaviour lock (BL-46)', () => {
       expect(result.ok).toBe(true);
       expect(revokedWith(world, 'max_sessions')).toEqual([oldestLive]);
       expect(world.store.sessions.get(idle)?.revokedAt).toBeNull();
+    });
+  });
+});
+
+/**
+ * BL-158 (K-42) — IdP kimlik anahtarı uzunluğu: `subject` UTF-8 bayt 1..255, `issuer` 1..2048. Dışı →
+ * `normalizeLoginClaims` `OidcExchangeError` fırlatır (kırpma yok: kırpılmış sub başka bir kimliğe çarpabilir);
+ * `completeLogin` bunu IdP hatası sayar → `Result.err({ reason: 'IDP_ERROR' })`, fırlatmaz, hiçbir şey yazmaz.
+ * Sınır bayt cinsinden: `'ğ'` UTF-8'de 2 bayt → 128 karakter = 256 bayt (red), 127 + 'a' = 255 bayt (kabul).
+ */
+describe('login claim key length bounds (BL-158)', () => {
+  const ISSUER_PREFIX = 'https://idp.test/';
+  const issuerOfBytes = (bytes: number) =>
+    `${ISSUER_PREFIX}${'a'.repeat(bytes - ISSUER_PREFIX.length)}`;
+  const claimsWith = (overrides: Partial<LoginClaims>): LoginClaims => ({
+    issuer: 'https://idp.test',
+    subject: 'sub-1',
+    email: 'bob@acme.test',
+    emailVerified: true,
+    name: 'Bob',
+    avatarUrl: null,
+    ...overrides,
+  });
+
+  it('byte-length fixtures are what they claim (UTF-8)', () => {
+    // Arrange + Act + Assert — sınır girdilerinin kendisi (karakter ≠ bayt)
+    expect({
+      g128: [...'ğ'.repeat(128)].length,
+      g128Bytes: Buffer.byteLength('ğ'.repeat(128), 'utf8'),
+      g127aBytes: Buffer.byteLength(`${'ğ'.repeat(127)}a`, 'utf8'),
+      issuer2048: Buffer.byteLength(issuerOfBytes(2048), 'utf8'),
+      issuer2049: Buffer.byteLength(issuerOfBytes(2049), 'utf8'),
+    }).toEqual({ g128: 128, g128Bytes: 256, g127aBytes: 255, issuer2048: 2048, issuer2049: 2049 });
+  });
+
+  it.each([
+    ['empty', ''],
+    ['256 ASCII bytes', 'a'.repeat(256)],
+    ["'ğ' x 128 (128 characters, 256 bytes)", 'ğ'.repeat(128)],
+  ])('a subject that is %s is rejected with OidcExchangeError (no truncation)', (_, subject) => {
+    // Arrange
+    const claims = claimsWith({ subject });
+
+    // Act
+    const attempt = () => normalizeLoginClaims(claims);
+
+    // Assert
+    expect(attempt).toThrow(OidcExchangeError);
+  });
+
+  it.each([
+    ['255 ASCII bytes', 'a'.repeat(255)],
+    ["'ğ' x 127 + 'a' (255 bytes)", `${'ğ'.repeat(127)}a`],
+  ])('a subject of %s passes through unchanged', (_, subject) => {
+    // Arrange
+    const claims = claimsWith({ subject });
+
+    // Act
+    const normalized = normalizeLoginClaims(claims);
+
+    // Assert
+    expect(normalized).toEqual(claims);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['2049 bytes', issuerOfBytes(2049)],
+  ])('an issuer that is %s is rejected with OidcExchangeError', (_, issuer) => {
+    // Arrange
+    const claims = claimsWith({ issuer });
+
+    // Act
+    const attempt = () => normalizeLoginClaims(claims);
+
+    // Assert
+    expect(attempt).toThrow(OidcExchangeError);
+  });
+
+  it('an issuer of exactly 2048 bytes passes through unchanged', () => {
+    // Arrange
+    const claims = claimsWith({ issuer: issuerOfBytes(2048) });
+
+    // Act
+    const normalized = normalizeLoginClaims(claims);
+
+    // Assert
+    expect(normalized).toEqual(claims);
+  });
+
+  it('completeLogin with a 3000-character sub resolves to IDP_ERROR without throwing and writes no session, user or link', async () => {
+    // Arrange — mevcut, doğrulanmış e-postalı üye: sınır olmasa link_by_email + oturum yazılırdı
+    const world = createWorld();
+    const bob = world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+    const usersBefore = world.store.users.size;
+
+    // Act
+    const result = await loginVia(world, {
+      ...claimsFor('bob@acme.test'),
+      subject: 'x'.repeat(3000),
+    });
+
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'IDP_ERROR' } });
+    expect({
+      sessions: world.store.sessions.size,
+      links: world.store.links.size,
+      users: world.store.users.size,
+      bobName: world.store.users.get(bob)?.name,
+    }).toEqual({ sessions: 0, links: 0, users: usersBefore, bobName: 'Bob' });
+  });
+
+  it('completeLogin with a 2049-byte issuer resolves to IDP_ERROR without throwing and writes no session or link', async () => {
+    // Arrange — fake port `issuer`'ı kendi değeriyle ezer; uzun issuer port katmanında verilir
+    const longIssuer = issuerOfBytes(2049);
+    const world = createWorld({
+      oidc: (fake) => ({
+        ...fake,
+        exchangeCode: async (params) => ({
+          ...(await fake.exchangeCode(params)),
+          issuer: longIssuer,
+        }),
+      }),
+    });
+    world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+
+    // Act
+    const result = await loginVia(world, claimsFor('bob@acme.test'));
+
+    // Assert
+    expect(result).toMatchObject({ ok: false, error: { reason: 'IDP_ERROR' } });
+    expect({ sessions: world.store.sessions.size, links: world.store.links.size }).toEqual({
+      sessions: 0,
+      links: 0,
     });
   });
 });

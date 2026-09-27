@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { uuidv7 } from '@orbit/core';
 import type { TenantTx } from '@orbit/db';
 import {
@@ -8,6 +10,7 @@ import {
 import type { Sql } from 'postgres';
 import { afterAll, beforeAll, expect } from 'vitest';
 
+import type { IdentityLink } from '../../src/application/ports.js';
 import { createDrizzleIdentityRepository } from '../../src/infrastructure/drizzle-repository.js';
 import {
   NOW,
@@ -19,6 +22,7 @@ import {
   seedMember,
   seedSessions,
   seedTenant,
+  seedUser,
   sessionRecord,
   type IdentityContractEnv,
 } from '../contract/identity-repository.contract.js';
@@ -87,6 +91,41 @@ async function dependentRows(truth: Sql, tenantId: string, userId: string) {
 }
 
 describePostgresOnly('identity repository', runner, (itEnv) => {
+  // ---------- BL-158: (issuer, subject) sınırı btree UNIQUE içinde ----------
+
+  itEnv(
+    'users.insertLink at the claim bounds (issuer 2048 bytes + subject 255 bytes, incompressible) is stored and found via UNIQUE (issuer, subject)',
+    async (env) => {
+      // Arrange — sıkıştırılamaz içerik: TOAST sıkıştırması btree satır sınırını (≈2704 B) gizlemesin
+      await seedTenant(env);
+      const user = await seedUser(env, 'alice');
+      const issuerPrefix = 'https://';
+      const issuer = `${issuerPrefix}${randomBytes(2048)
+        .toString('base64url')
+        .slice(0, 2048 - issuerPrefix.length)}`;
+      const subject = randomBytes(255).toString('base64url').slice(0, 255);
+      const link: IdentityLink = {
+        id: uuidv7(),
+        userId: user.id,
+        issuer,
+        subject,
+        email: user.email,
+        lastLoginAt: NOW,
+        createdAt: NOW,
+      };
+
+      // Act
+      await env.inTenant((tx) => repo.users.insertLink(tx, link));
+
+      // Assert
+      expect({
+        issuerBytes: Buffer.byteLength(issuer, 'utf8'),
+        subjectBytes: Buffer.byteLength(subject, 'utf8'),
+        found: await repo.users.findLink(env.global, issuer, subject),
+      }).toEqual({ issuerBytes: 2048, subjectBytes: 255, found: link });
+    },
+  );
+
   // ---------- CASCADE ----------
 
   itEnv(

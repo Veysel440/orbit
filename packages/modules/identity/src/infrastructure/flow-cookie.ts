@@ -7,6 +7,8 @@ import type { FlowCookieCodec, FlowState } from '../application/ports.js';
 const HKDF_INFO = 'orbit-auth-flow-v1';
 const ISSUER = 'orbit';
 const AUDIENCE = 'auth-flow';
+const KEY_ALG = 'dir';
+const CONTENT_ENC = 'A256GCM';
 
 /**
  * Login akış durumu için şifreli çerez (ADR-0005 karar 3): JWE `dir` + `A256GCM`; anahtar `AUTH_SECRET`'ten
@@ -27,7 +29,7 @@ export function createJweFlowCookieCodec(authSecret: string): FlowCookieCodec {
         rt: flow.returnTo,
       };
       return new EncryptJWT(payload)
-        .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+        .setProtectedHeader({ alg: KEY_ALG, enc: CONTENT_ENC })
         .setIssuer(ISSUER)
         .setAudience(AUDIENCE)
         .setIssuedAt()
@@ -37,7 +39,13 @@ export function createJweFlowCookieCodec(authSecret: string): FlowCookieCodec {
 
     async open(value): Promise<FlowState | null> {
       try {
-        const { payload } = await jwtDecrypt(value, key, { issuer: ISSUER, audience: AUDIENCE });
+        // alg/enc pinli (BL-68): aynı 32 B anahtarla `A256KW` ya da `A128CBC-HS256` başlıklı JWE de açılmasın
+        const { payload } = await jwtDecrypt(value, key, {
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          keyManagementAlgorithms: [KEY_ALG],
+          contentEncryptionAlgorithms: [CONTENT_ENC],
+        });
         const state = payload['state'];
         const nonce = payload['nonce'];
         const cv = payload['cv'];

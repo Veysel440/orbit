@@ -6,6 +6,7 @@ import { sanitizeReturnTo } from '../../domain/return-to.js';
 import { isTenantActive, normalizeSlug } from '../../domain/tenant.js';
 import type { IdentityDeps } from '../ports.js';
 import { finalizeLogin } from './finalize-login.js';
+import { normalizeLoginClaims } from './login-claims.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
 export const DEV_LOGIN_ISSUER = 'urn:orbit:dev-login';
@@ -33,17 +34,18 @@ export async function devLogin(
   if (!tenant || !isTenantActive(tenant)) throw new NotFoundError('Tenant not found');
 
   const existing = parseSessionCookie(input.existingSessionCookie);
+  const claims = normalizeLoginClaims({
+    issuer: DEV_LOGIN_ISSUER,
+    subject: input.email.toLowerCase(),
+    email: input.email,
+    emailVerified: true,
+    name: input.name ?? null,
+    avatarUrl: null,
+  });
   return db.tenant(tenant.id, (tx) =>
     finalizeLogin(deps, tx, {
       tenant,
-      claims: {
-        issuer: DEV_LOGIN_ISSUER,
-        subject: input.email.toLowerCase(),
-        email: input.email,
-        emailVerified: true,
-        name: input.name ?? null,
-        avatarUrl: null,
-      },
+      claims,
       method: 'dev',
       ip: input.ip,
       userAgent: input.userAgent,

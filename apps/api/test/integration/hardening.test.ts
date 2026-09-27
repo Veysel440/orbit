@@ -264,11 +264,12 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
     };
 
     expect((await asToken(app, readToken, { method: 'GET', url: '/groups' })).statusCode).toBe(200);
+    // BL-69 (K-06): PATCH /me yalnızca oturum — scope denetiminden önce SESSION_REQUIRED (eski: TOKEN_SCOPE)
     expect(
       await reason(
         await asToken(app, readToken, { method: 'PATCH', url: '/me', payload: { name: 'Nope' } }),
       ),
-    ).toBe('TOKEN_SCOPE');
+    ).toBe('SESSION_REQUIRED');
     expect(
       await reason(
         await asToken(app, readToken, { method: 'POST', url: '/groups', payload: { name: 'x' } }),
@@ -304,13 +305,25 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
       ),
     ).toBe('TOKEN_SCOPE');
 
-    // write scope: Bearer mutasyon CSRF başlığı istemez (muafiyet E2); admin uçları yine kapalı (scope admin'i daraltır)
-    const profile = await asToken(app, writeToken, {
-      method: 'PATCH',
-      url: '/me',
-      payload: { name: 'Admin A' },
+    // write scope: profil düzenleme yalnızca oturum (BL-69 / K-06) → write token bile 403 SESSION_REQUIRED
+    // (eski: 200). Bearer mutasyonun CSRF muafiyeti (E2) token uçlarında sürer: write token read token'ı başlıksız
+    // iptal eder (204). Admin uçları yine kapalı (scope admin'i daraltır).
+    expect(
+      await reason(
+        await asToken(app, writeToken, {
+          method: 'PATCH',
+          url: '/me',
+          payload: { name: 'Admin A' },
+        }),
+      ),
+    ).toBe('SESSION_REQUIRED');
+    const readTokenId = tokens.json().find((t: { name: string }) => t.name === 'pt-read')
+      .id as string;
+    const revokedWithoutCsrf = await asToken(app, writeToken, {
+      method: 'DELETE',
+      url: `/me/api-tokens/${readTokenId}`,
     });
-    expect(profile.statusCode).toBe(200);
+    expect(revokedWithoutCsrf.statusCode).toBe(204);
     expect(
       await reason(
         await asToken(app, writeToken, { method: 'POST', url: '/groups', payload: { name: 'x' } }),
@@ -324,6 +337,53 @@ describe('pentest-lite: tenant isolation, scopes, CSRF, rate limit, cursor, time
       payload: { name: 'bogus', scopes: ['superuser'] },
     });
     expect(bogus.statusCode).toBe(422);
+  });
+
+  it('(session-only) PATCH /me and GET /me/sessions reject Bearer tokens of every scope with 403 SESSION_REQUIRED; the cookie session still reads its sessions (200)', async () => {
+    // Arrange — BL-69 (K-06): sızan token oturum listesini (IP, UA) okuyamaz, profili değiştiremez
+    const tokenOf = async (scope: 'read' | 'write' | 'admin') => {
+      const response = await asUser(app, a, {
+        method: 'POST',
+        url: '/me/api-tokens',
+        csrf: true,
+        payload: { name: `so-${scope}`, scopes: [scope] },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json().token as string;
+    };
+    const tokens = {
+      read: await tokenOf('read'),
+      write: await tokenOf('write'),
+      admin: await tokenOf('admin'),
+    };
+
+    // Act
+    const reasons: Record<string, unknown> = {};
+    for (const [scope, token] of Object.entries(tokens)) {
+      for (const probe of [
+        { method: 'GET' as const, url: '/me/sessions' },
+        { method: 'PATCH' as const, url: '/me', payload: { name: 'Admin A' } },
+      ]) {
+        const response = await asToken(app, token, probe);
+        reasons[`${scope} ${probe.method} ${probe.url}`] = {
+          status: response.statusCode,
+          reason: response.json().error?.details?.reason,
+        };
+      }
+    }
+    const viaCookie = await asUser(app, a, { method: 'GET', url: '/me/sessions' });
+
+    // Assert
+    const denied = { status: 403, reason: 'SESSION_REQUIRED' };
+    expect(reasons).toEqual({
+      'read GET /me/sessions': denied,
+      'read PATCH /me': denied,
+      'write GET /me/sessions': denied,
+      'write PATCH /me': denied,
+      'admin GET /me/sessions': denied,
+      'admin PATCH /me': denied,
+    });
+    expect(viaCookie.statusCode).toBe(200);
   });
 
   it("(CSRF) cookie mutation: no header → 403 CSRF_TOKEN_MISSING; another session's token or garbage → 403 CSRF_TOKEN_INVALID; own token → 201; GET needs no header", async () => {

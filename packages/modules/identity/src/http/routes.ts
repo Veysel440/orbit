@@ -208,16 +208,18 @@ export async function registerIdentityRoutes(
       );
     });
 
+    // profil ve oturum listesi yalnızca oturumla (K-06, plan §9.2): sızan token IP/UA okuyamaz, profil değiştiremez
     scope.patch('/me', async (request) => {
+      requireSession(requireAuth(request));
       const body = parseOrThrow(UpdateProfileInput, request.body);
       return withCtx(request, (ctx) => identity.users.updateProfile(ctx, body));
     });
 
     scope.get('/me/sessions', AUTHENTICATED, async (request) => {
       const auth = requireAuth(request);
-      const current = auth.kind === 'session' ? auth.sessionId : null;
+      requireSession(auth);
       return db.tenant(auth.tenantId, (tx) =>
-        identity.auth.listMySessions(lenientCtx(auth, String(request.id), tx), current),
+        identity.auth.listMySessions(lenientCtx(auth, String(request.id), tx), auth.sessionId),
       );
     });
 
@@ -247,7 +249,10 @@ export async function registerIdentityRoutes(
       withCtx(request, (ctx) => identity.apiTokens.list(ctx, ctx.actor.userId)),
     );
 
+    // token üretimi yalnızca oturumla, gövdeden önce (K-06 genişletmesi, A4 BG-45): çalınan token kendini
+    // kalıcılaştıramaz; application `assertNotTokenActor` ikinci kapı. GET/DELETE Bearer'a açık (karar)
     scope.post('/me/api-tokens', LIMIT_AUTH, async (request, reply) => {
+      requireSession(requireAuth(request));
       const body = parseOrThrow(CreateApiTokenInput, request.body);
       const created = await withCtx(request, (ctx) =>
         identity.apiTokens.create(ctx, ctx.actor.userId, body),
@@ -380,6 +385,7 @@ export async function registerIdentityRoutes(
     });
 
     scope.post('/service-accounts/:userId/api-tokens', LIMIT_AUTH, async (request, reply) => {
+      requireSession(requireAuth(request));
       const { userId } = parseOrThrow(UserIdParams, request.params);
       const body = parseOrThrow(CreateApiTokenInput, request.body);
       const created = await withCtx(request, (ctx) => identity.apiTokens.create(ctx, userId, body));

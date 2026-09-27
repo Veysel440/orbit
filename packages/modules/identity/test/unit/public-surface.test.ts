@@ -19,9 +19,28 @@ describe('identity public surface (BL-45, type level)', () => {
     expectTypeOf<IdentityModule>().not.toHaveProperty('jobs');
   });
 
+  // BL-64: yetki denetimsiz, çağıransız `revokeAllSessionsOf` modül yüzeyinden kalkar (latent BOLA kapısı)
+  it('IdentityModule.auth does not expose revokeAllSessionsOf', () => {
+    expectTypeOf<IdentityModule['auth']>().not.toHaveProperty('revokeAllSessionsOf');
+  });
+
   it('CreateIdentityOptions offers no repo/outbox injection door', () => {
     expectTypeOf<CreateIdentityOptions>().not.toHaveProperty('repo');
     expectTypeOf<CreateIdentityOptions>().not.toHaveProperty('outbox');
+  });
+
+  // mimari MINOR: yalnızca oturumla çağrılan uçlar → "mevcut oturum" hep var; `null` dalları ölü
+  it('revokeOtherSessions / listMySessions require the current session id (string, not nullable)', () => {
+    expectTypeOf<
+      Parameters<IdentityModule['auth']['revokeOtherSessions']>[1]
+    >().toEqualTypeOf<string>();
+    expectTypeOf<Parameters<IdentityModule['auth']['listMySessions']>[1]>().toEqualTypeOf<string>();
+  });
+
+  it('repository sessions.revokeAllForUser requires exceptId (no revoke-every-session call shape)', () => {
+    expectTypeOf<
+      Parameters<IdentityRepository['sessions']['revokeAllForUser']>[4]
+    >().toEqualTypeOf<string>();
   });
 
   // BG-44: görüntü verisi tenant tx'inde (üyelik bağlamı); global `users.findManyByIds` kapısı kalkar

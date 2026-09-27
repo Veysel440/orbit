@@ -204,13 +204,13 @@ export interface IdentityRepository {
     /** `last_seen_at` yalnızca eşikten eskiyse güncellenir (koşullu UPDATE). */
     touch(tx: TenantTx, id: string, lastSeenAt: Date, ifOlderThan: Date): Promise<void>;
     revoke(tx: TenantTx, id: string, reason: SessionRevokeReason, at: Date): Promise<boolean>;
-    /** Kullanıcının canlı oturumlarını iptal eder; iptal edilen id'leri döner. */
+    /** Kullanıcının `exceptId` dışındaki canlı oturumlarını iptal eder; iptal edilen id'leri döner. */
     revokeAllForUser(
       tx: TenantTx,
       userId: string,
       reason: SessionRevokeReason,
       at: Date,
-      exceptId?: string,
+      exceptId: string,
     ): Promise<string[]>;
     /** revoked_at IS NULL AND expires_at > now — idle süzgeci uygulamada. */
     listUnrevokedForUser(tx: TenantTx, userId: string, now: Date): Promise<SessionRecord[]>;

@@ -33,11 +33,11 @@ export async function revokeSession(
   }
 }
 
-/** Diğer oturumları kapat (mevcut hariç). */
+/** Diğer oturumları kapat (mevcut hariç; yalnızca oturumla çağrılır — K-06). */
 export async function revokeOtherSessions(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  currentSessionId: string | null,
+  currentSessionId: string,
 ): Promise<number> {
   const now = deps.clock.now();
   const ids = await deps.repo.sessions.revokeAllForUser(
@@ -45,7 +45,7 @@ export async function revokeOtherSessions(
     ctx.actor.userId,
     'logout',
     now,
-    currentSessionId ?? undefined,
+    currentSessionId,
   );
   for (const id of ids) {
     await publishSessionRevoked(
@@ -59,25 +59,10 @@ export async function revokeOtherSessions(
   return ids.length;
 }
 
-/** Yönetici: kullanıcının tüm oturumlarını kapat (askıya alma/çıkarma dışı, elle). */
-export async function revokeAllSessionsOf(
-  deps: IdentityDeps,
-  ctx: CommandCtx,
-  userId: string,
-  reason: 'admin',
-): Promise<number> {
-  const now = deps.clock.now();
-  const ids = await deps.repo.sessions.revokeAllForUser(ctx.tx, userId, reason, now);
-  for (const id of ids) {
-    await publishSessionRevoked(deps, ctx.tx, { id, userId }, reason, ctx.actor.userId);
-  }
-  return ids.length;
-}
-
 export async function listMySessions(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  currentSessionId: string | null,
+  currentSessionId: string,
 ): Promise<SessionDto[]> {
   const now = deps.clock.now();
   const rows = await deps.repo.sessions.listUnrevokedForUser(ctx.tx, ctx.actor.userId, now);
@@ -87,7 +72,7 @@ export async function listMySessions(
     .map((s) => toSessionDto(s, currentSessionId));
 }
 
-export function toSessionDto(s: SessionRecord, currentSessionId: string | null): SessionDto {
+export function toSessionDto(s: SessionRecord, currentSessionId: string): SessionDto {
   return {
     id: s.id,
     method: s.method,

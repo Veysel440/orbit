@@ -11,7 +11,6 @@ import { devLogin } from './application/auth/dev-login.js';
 import {
   listMySessions,
   logout,
-  revokeAllSessionsOf,
   revokeOtherSessions,
   revokeSession,
 } from './application/auth/sessions.js';
@@ -125,7 +124,6 @@ export function buildIdentityModule(deps: IdentityDeps) {
       logout: bind(deps, logout),
       revokeSession: bind(deps, revokeSession),
       revokeOtherSessions: bind(deps, revokeOtherSessions),
-      revokeAllSessionsOf: bind(deps, revokeAllSessionsOf),
       listMySessions: bind(deps, listMySessions),
       /** Oturuma bağlı CSRF token'ı (E1) — `/me` ve dev-login yanıtında teslim edilir. */
       csrfTokenFor: (sessionId: string) => csrfTokenFor(deps.csrfKey, sessionId),

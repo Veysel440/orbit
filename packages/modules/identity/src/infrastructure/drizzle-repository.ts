@@ -597,12 +597,17 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         return rows.length === 1;
       },
       async revokeAllForUser(tx, userId, reason, at, exceptId) {
-        const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
-        if (exceptId) conditions.push(ne(sessions.id, exceptId));
         const rows = await drizzleTx(tx)
           .update(sessions)
           .set({ revokedAt: at, revokeReason: reason })
-          .where(and(forTenant(sessions, tx), ...conditions))
+          .where(
+            and(
+              forTenant(sessions, tx),
+              eq(sessions.userId, userId),
+              isNull(sessions.revokedAt),
+              ne(sessions.id, exceptId),
+            ),
+          )
           .returning({ id: sessions.id });
         return rows.map((r) => r.id);
       },

@@ -42,7 +42,9 @@ gate 'git reset HEAD --hard'                                          2 "reset -
 gate 'git reset HEAD -- README.md'                                    0
 gate 'git add -f .claude/settings.local.json'                         2 "Hassas dosya"
 gate 'git add README.md && git commit -m "chore(claude): x"'          2 "iki ayrı çağrı"
-echo "Öz-test (geçici repo, repo dışında — Temp):"
+gate 'cd apps && git commit -m "chore(claude): x"'                   2 "Set-Location"
+gate 'GIT_INDEX_FILE=x git commit -m "chore(claude): x"'             2 "GIT_INDEX_FILE"
+echo "Öz-test + worktree vakası (geçici repo ve worktree, repo dışında — Temp):"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cg-check.XXXXXX" 2>/dev/null) || tmp=""
 case "$tmp" in "${TMPDIR:-/tmp}"/cg-check.??????) ;; *) echo "  HATA mktemp: '$tmp'"; bad=$((bad+1)); tmp="" ;; esac
 if [ -n "$tmp" ]; then
@@ -52,10 +54,15 @@ if [ -n "$tmp" ]; then
   k="AK""IA$(printf 'Q%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)"
   gq init -q "$tmp/main" && git -C "$tmp/main" config user.email "$e" && git -C "$tmp/main" config user.name cg-check \
     && printf 'a\n' > "$tmp/main/a.txt" && gq -C "$tmp/main" add a.txt && gq -C "$tmp/main" commit -qm init \
-    || { echo "  HATA geçici repo kurulamadı"; bad=$((bad+1)); }
+    && gq -C "$tmp/main" worktree add -q "$tmp/wt" \
+    && printf 'zararsız\n' > "$tmp/main/b.txt" && gq -C "$tmp/main" add b.txt \
+    && printf "const k = '%s';\n" "$k" > "$tmp/wt/s.txt" && gq -C "$tmp/wt" add s.txt \
+    || { echo "  HATA geçici repo/worktree kurulamadı"; bad=$((bad+1)); }
+  gate "git -C \"$w/main\" commit -m \"chore(x): y\""                 0                               # kontrol: temiz ana index geçer
+  gate "git -C \"$w/wt\" commit -m \"chore(x): y\""                   2 "Olası AWS access key"        # BG-43: worktree'nin kendi index'i
   { printf "const k = '%s';\n" "$k"; printf -- '-----BEGIN RSA PRIVATE %s-----\n' KEY; printf 'db_password = "%s%s"\n' Kx9m Q2vL7pRt; } > "$tmp/main/probe.txt"
   gq -C "$tmp/main" add probe.txt
-  CLAUDE_PROJECT_DIR="$w/main" gate 'git commit -m "chore(x): y"'     2 "Olası"
+  gate "git -C \"$w/main\" commit -m \"chore(x): y\""                 2 "Olası"
   n=$(printf '%s\n' "$err" | grep -c '^ - Olası')
   if [ "$n" = 3 ]; then echo "  ok  öz-test 3/3 (AWS anahtarı · özel anahtar başlığı · küçük harfli 12 kr parola)"; ok=$((ok+1))
   else echo "  HATA öz-test $n/3:"; printf '%s\n' "$err" | sed 's/^/      /'; bad=$((bad+1)); fi

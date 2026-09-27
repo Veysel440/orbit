@@ -2,7 +2,11 @@
 // Gerçek config dosyası kullanılır (regex'ler de test edilir); git/dosya I/O sahte.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CONFIG_URL,
   checkDangerous,
@@ -12,6 +16,7 @@ import {
   isForbiddenPath,
   lintMessage,
   parseCommitArgs,
+  resolveRoot,
   scanAddedLines,
   splitSegments,
   stripHeredocs,
@@ -38,11 +43,16 @@ function fakeIo(over = {}) {
     "var GIT_COMMITTER_IDENT": OK_IDENT,
     "diff --cached --name-only -z": "apps/api/src/x.ts\0",
     "diff --cached -U0 --no-color --no-ext-diff --no-textconv": OK_DIFF,
+    "rev-parse --show-toplevel": ROOT,
     ...(over.git ?? {}),
   };
   return {
-    git(args) {
+    calls: [],
+    git(args, cwd) {
       const key = args.join(" ");
+      this.calls.push({ key, cwd });
+      const perDir = over.byDir?.[cwd];
+      if (perDir && key in perDir) return perDir[key];
       if (key in canned) return canned[key];
       if (args[0] === "add" && args[1] === "--dry-run") {
         if (over.dryRun !== undefined) return over.dryRun;
@@ -455,6 +465,125 @@ test("BG-58: harf duyarsız anahtar, ≥ 8 karakter değer, satır içi process.
   good("tokenId: '01920000-0000-7000-8000-00000000cccc',");
   // yer tutucu içeren maskeleme fikstürü
   good("const SECRET = 'change-me-secret';");
+});
+
+// ---------------------------------------------------------------------------
+// BG-43: hedef repo = komutun çalıştığı dizin (hook girdisi cwd + git -C), ana repo değil
+// ---------------------------------------------------------------------------
+const WT = process.platform === "win32" ? "C:\\wt" : "/wt";
+const DIFF_KEY = "diff --cached -U0 --no-color --no-ext-diff --no-textconv";
+const WT_SECRET = {
+  "diff --cached --name-only -z": "s.ts\0",
+  [DIFF_KEY]: `+const k = '${AWS_KEY}';\n`,
+  "rev-parse --show-toplevel": WT,
+};
+
+test("BG-43: git -C <worktree> commit hedef dizinin index'ini tarar", () => {
+  for (const command of [
+    `git -C ${WT} commit -m "feat(x): y"`,
+    'git -C .. -C wt commit -m "feat(x): y"', // göreli zincir kökten sırayla çözülür
+  ]) {
+    const io = fakeIo({ byDir: { [WT]: WT_SECRET } });
+    const p = evaluate({ tool_input: { command } }, cfg, io, ROOT);
+    assertBlocked(p, /AWS access key/, command);
+    const stageCalls = io.calls.filter((c) => c.key.startsWith("diff --cached"));
+    assert.ok(stageCalls.length > 0 && stageCalls.every((c) => c.cwd === WT), JSON.stringify(stageCalls));
+  }
+});
+
+test("BG-43: git -C <dir> add dry-run'ı ve -F mesaj dosyası hedef dizinde çözülür", () => {
+  const io = fakeIo({ byDir: { [WT]: { "rev-parse --show-toplevel": WT } } });
+  evaluate({ tool_input: { command: `git -C ${WT} add a.ts` } }, cfg, io, ROOT);
+  assert.deepEqual(
+    io.calls.filter((c) => c.key.startsWith("add --dry-run")).map((c) => c.cwd),
+    [WT],
+  );
+  const msgPath = `${WT}${process.platform === "win32" ? "\\" : "/"}msg.txt`;
+  assertClean(
+    run(`git -C ${WT} commit -F msg.txt`, {
+      byDir: { [WT]: { "rev-parse --show-toplevel": WT } },
+      files: { [msgPath]: "feat(x): y\n" },
+    }),
+  );
+});
+
+test("BG-43: resolveRoot hook girdisindeki cwd'yi CLAUDE_PROJECT_DIR'e tercih eder", () => {
+  const prev = process.env.CLAUDE_PROJECT_DIR;
+  process.env.CLAUDE_PROJECT_DIR = ROOT;
+  try {
+    assert.equal(resolveRoot({ cwd: WT }), WT);
+    assert.equal(resolveRoot({}), ROOT);
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = prev;
+  }
+});
+
+test("BG-43: cd + add/commit aynı çağrıda ve index/repo yönlendirmesi engellenir", () => {
+  for (const c of [
+    `cd ${WT} && git commit -m "feat(x): y"`,
+    `pushd ${WT}; git add a.ts`,
+    `Set-Location ${WT}; git commit -m "feat(x): y"`,
+  ])
+    assertBlocked(run(c), /cd/, c);
+  for (const c of [
+    'GIT_INDEX_FILE=/tmp/i git commit -m "feat(x): y"',
+    'GIT_DIR=/x/.git git commit -m "feat(x): y"',
+    'export GIT_WORK_TREE=/x; git add a.ts',
+    '$env:GIT_INDEX_FILE = "i"; git commit -m "feat(x): y"',
+  ])
+    assertBlocked(run(c), /GIT_DIR/, c);
+  for (const c of [
+    'git --git-dir=/x/.git commit -m "feat(x): y"',
+    "git --work-tree /x add a.ts",
+  ])
+    assertBlocked(run(c), /--git-dir/, c);
+  assertClean(run("cd apps/api && pnpm test")); // add/commit yoksa cd serbest
+  assertClean(run("git --git-dir=/x/.git log --oneline -1"));
+});
+
+test("BG-43 (gerçek git): worktree'de stage'lenmiş sır hook'tan geçmez", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "cg-bg43-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const main = join(tmp, "main");
+  const wt = join(tmp, "wt");
+  const g = (cwd, ...a) =>
+    execFileSync("git", ["-c", "user.name=cg", "-c", "user.email=cg@example.test", ...a], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  execFileSync("git", ["init", "-q", main]);
+  // yerel kimlik = izinli adres: kapı kimlik yüzünden değil, yalnızca taradığı index yüzünden karar versin
+  g(main, "config", "user.name", "cg");
+  g(main, "config", "user.email", cfg.allowedEmails[0]);
+  writeFileSync(join(main, "a.txt"), "a\n");
+  g(main, "add", "a.txt");
+  g(main, "commit", "-qm", "init");
+  g(main, "worktree", "add", "-q", wt);
+  writeFileSync(join(main, "b.txt"), "zararsız\n");
+  g(main, "add", "b.txt"); // ana index dolu ve temiz: bugün kapı bunu tarayıp geçer
+  writeFileSync(join(wt, "s.txt"), `const k = '${AWS_KEY}';\n`);
+  g(wt, "add", "s.txt");
+
+  const hook = fileURLToPath(new URL("./commit-guard.mjs", import.meta.url));
+  const runHook = (command, cwd) =>
+    spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ tool_input: { command }, cwd }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: main },
+      encoding: "utf8",
+    });
+  for (const [label, command, cwd] of [
+    ["git -C <wt>", `git -C "${wt}" commit -m "chore(x): y"`, main],
+    ["cwd = wt", 'git commit -m "chore(x): y"', wt],
+  ]) {
+    const r = runHook(command, cwd);
+    assert.equal(r.status, 2, `${label}: exit ${r.status} — ${r.stderr}`);
+    assert.match(r.stderr, /Olası AWS access key/, label);
+  }
+  // pozitif kontrol: aynı hook ana repo'nun (temiz) index'ini okuyup geçiriyor
+  const clean = runHook('git commit -m "chore(x): y"', main);
+  assert.equal(clean.status, 0, clean.stderr);
 });
 
 // ---------------------------------------------------------------------------

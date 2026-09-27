@@ -10,6 +10,8 @@
 //      kimlik (git var GIT_AUTHOR_IDENT), stage'de hassas dosya, eklenen satırlarda secret,
 //      Conventional Commits mesaj lint'i (heredoc, -F, -m varyantları).
 //   4. `git add` + `git commit` aynı çağrıda → engelle (iki ayrı çağrı).
+//   5. Hedef repo (BG-43): hook girdisi `cwd` + sırayla `git -C` yolları; add/commit ile aynı çağrıda `cd` ya da
+//      `--git-dir`/`--work-tree`/`GIT_DIR`/`GIT_INDEX_FILE` → engelle (index çözülemez; `git -C <dizin>` kullan).
 //
 // Fail-closed: config yoksa, hook girdisi JSON değilse, git çıktısı okunamazsa (maxBuffer dahil)
 // ya da beklenmeyen iç hata olursa exit 2. exit 0 = geç, exit 2 = engelle (stderr ana ajana gösterilir).
@@ -276,17 +278,26 @@ export function stripRedirections(tokens) {
   return out;
 }
 
-/** Segment bir git komutuysa { sub, args } döner; değilse null. */
+/**
+ * Segment bir git komutuysa { sub, args, chdirs, redirect } döner; değilse null.
+ * `chdirs`: sırayla uygulanan `-C` yolları; `redirect`: `--git-dir`/`--work-tree` verildi (hedef index belirsiz).
+ */
 export function gitCommand(tokens) {
   const t = stripRedirections(stripPrefix(tokens));
   if (!t.length || !/^(.*[\\/])?git(\.exe)?$/i.test(t[0])) return null;
+  const chdirs = [];
+  let redirect = false;
   let i = 1;
   while (i < t.length) {
     const a = t[i];
     if (GIT_GLOBAL_WITH_VALUE.has(a)) {
+      if (a === "-C") chdirs.push(t[i + 1] ?? "");
+      if (a === "--git-dir" || a === "--work-tree") redirect = true;
       i += 2;
       continue;
     }
+    if (/^(--git-dir|--work-tree)=/.test(a)) redirect = true;
+    if (/^-C.+/.test(a)) chdirs.push(a.slice(2));
     if (
       /^(--git-dir|--work-tree|--namespace|--exec-path|--config-env)=/.test(
         a,
@@ -300,8 +311,13 @@ export function gitCommand(tokens) {
     break;
   }
   if (i >= t.length) return null;
-  return { sub: t[i].toLowerCase(), args: t.slice(i + 1) };
+  return { sub: t[i].toLowerCase(), args: t.slice(i + 1), chdirs, redirect };
 }
+
+const CD_RE = /^(cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
+
+/** Segment çalışma dizinini değiştiriyor mu (`cd`, `pushd`, `Set-Location` …)? */
+export const isChdir = (tokens) => CD_RE.test(stripPrefix(tokens)[0] ?? "");
 
 // ---------------------------------------------------------------------------
 // Yol / secret yardımcıları
@@ -352,7 +368,7 @@ export function scanAddedLines(lines, cfg) {
 // ---------------------------------------------------------------------------
 // git add
 // ---------------------------------------------------------------------------
-export function checkAdd(args, cfg, io) {
+export function checkAdd(args, cfg, io, dir) {
   const problems = [];
   for (const a of args) {
     if (
@@ -370,7 +386,7 @@ export function checkAdd(args, cfg, io) {
       );
   if (problems.length) return problems;
 
-  const dry = io.git(["add", "--dry-run", ...args]);
+  const dry = io.git(["add", "--dry-run", ...args], dir);
   if (dry === null)
     return [
       "`git add --dry-run` başarısız (pathspec eşleşmedi, dosya ignore'da ya da git hatası) — komutun kendisi de başarısız olurdu; kapı fail-closed.",
@@ -503,8 +519,13 @@ function substituteHeredoc(part, bodies) {
   return m ? (bodies[Number(m[1])] ?? "") : part;
 }
 
-function readMessageFile(file, cfg, io, root) {
-  const abs = resolve(root, file);
+/** `-F <dosya>`: git gibi komut dizinine göre çözülür; yalnızca o dizinin repo'su (toplevel) içinden okunur. */
+function readMessageFile(file, cfg, io, dir) {
+  const top = io.git(["rev-parse", "--show-toplevel"], dir);
+  if (top === null)
+    return { error: `\`-F ${file}\`: komut dizini bir git deposu değil.` };
+  const root = resolve(top.trim());
+  const abs = resolve(dir, file);
   const prefix = root.endsWith(sep) ? root : root + sep;
   const inside = IS_WIN
     ? abs.toLowerCase().startsWith(prefix.toLowerCase())
@@ -552,17 +573,17 @@ export function lintMessage(msg, cfg) {
   return problems;
 }
 
-const identEmail = (io, which) => {
-  const s = io.git(["var", which]);
+const identEmail = (io, which, dir) => {
+  const s = io.git(["var", which], dir);
   if (s === null) return null;
   const m = /<([^>]*)>/.exec(s);
   return m ? lower(m[1].trim()) : null;
 };
 
-export function checkIdentity(cfg, io) {
+export function checkIdentity(cfg, io, dir) {
   const problems = [];
-  const author = identEmail(io, "GIT_AUTHOR_IDENT");
-  const committer = identEmail(io, "GIT_COMMITTER_IDENT");
+  const author = identEmail(io, "GIT_AUTHOR_IDENT", dir);
+  const committer = identEmail(io, "GIT_COMMITTER_IDENT", dir);
   if (!author || !committer)
     return [
       "git kimliği çözümlenemedi (user.name / user.email tanımlı mı?) — kullanıcıdan tanımlamasını iste, commit atma.",
@@ -585,9 +606,9 @@ export function checkIdentity(cfg, io) {
   return problems;
 }
 
-export function checkStage(cfg, io) {
+export function checkStage(cfg, io, dir) {
   const problems = [];
-  const names = io.git(["diff", "--cached", "--name-only", "-z"]);
+  const names = io.git(["diff", "--cached", "--name-only", "-z"], dir);
   if (names === null)
     problems.push("Stage listesi okunamadı — kapı fail-closed.");
   else {
@@ -598,14 +619,10 @@ export function checkStage(cfg, io) {
       if (isForbiddenPath(p, cfg))
         problems.push(`Hassas dosya stage'de: ${p} → git reset HEAD -- ${p}`);
   }
-  const diff = io.git([
-    "diff",
-    "--cached",
-    "-U0",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-  ]);
+  const diff = io.git(
+    ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--no-textconv"],
+    dir,
+  );
   if (diff === null)
     problems.push(
       "Stage diff'i okunamadı (çok büyük ya da git hatası) — kapı fail-closed; commit'i böl.",
@@ -622,7 +639,7 @@ export function checkStage(cfg, io) {
   return problems;
 }
 
-export function checkCommit(args, bodies, cfg, io, root) {
+export function checkCommit(args, bodies, cfg, io, dir) {
   const parsed = parseCommitArgs(args);
   const problems = [...parsed.problems];
   let msg = null;
@@ -634,7 +651,7 @@ export function checkCommit(args, bodies, cfg, io, root) {
         );
       else msg = bodies[0];
     } else {
-      const r = readMessageFile(parsed.file, cfg, io, root);
+      const r = readMessageFile(parsed.file, cfg, io, dir);
       if (r.error) problems.push(r.error);
       else msg = r.text;
     }
@@ -645,8 +662,8 @@ export function checkCommit(args, bodies, cfg, io, root) {
       "Commit mesajı yok (-m ya da -F): editör açılır, Bash'te takılır.",
     );
   if (msg !== null) problems.push(...lintMessage(msg, cfg));
-  problems.push(...checkIdentity(cfg, io));
-  problems.push(...checkStage(cfg, io));
+  problems.push(...checkIdentity(cfg, io, dir));
+  problems.push(...checkStage(cfg, io, dir));
   return problems;
 }
 
@@ -659,32 +676,47 @@ export function checkDangerous(code, cfg) {
     .map((d) => `Tehlikeli/dolaylı komut: ${d.label}.`);
 }
 
-/** Hook girdisini değerlendirir; problem listesi döner (boş = geç). */
+/**
+ * Hook girdisini değerlendirir; problem listesi döner (boş = geç).
+ * `root`: komutun çalıştığı dizin (resolveRoot); her git komutunun hedefi = root + sırayla `-C` yolları (BG-43).
+ */
 export function evaluate(input, cfg, io, root) {
   const cmd = String(input?.tool_input?.command ?? "").replace(/\r\n?/g, "\n");
   if (!cmd.trim()) return [];
   const { text, bodies } = stripHeredocs(cmd);
   const segs = splitSegments(text);
   const problems = checkDangerous(segs.map((s) => s.code).join("\n"), cfg);
-  const gits = segs.map((s) => gitCommand(tokenize(s.raw))).filter(Boolean);
+  const tokenized = segs.map((s) => tokenize(s.raw));
+  const gits = tokenized.map(gitCommand).filter(Boolean);
   const adds = gits.filter((g) => g.sub === "add");
   const commits = gits.filter((g) => g.sub === "commit");
   if (adds.length && commits.length)
     problems.push(
       "`git add` ve `git commit` aynı Bash çağrısında — iki ayrı çağrı yap; kapı stage'i commit anında doğrular.",
     );
-  for (const g of adds) problems.push(...checkAdd(g.args, cfg, io));
+  if (!adds.length && !commits.length) return [...new Set(problems)];
+  // Alt kabuk / `cd -` / değişkenli hedef izlenemez → hedef dizin yalnızca `git -C` ile verilir (fail-closed).
+  if (tokenized.some(isChdir))
+    problems.push(
+      "`cd`/`pushd`/`Set-Location` ile `git add/commit` aynı çağrıda — kapı hedef index'i çözemez; `git -C <dizin>` kullan.",
+    );
+  if ([...adds, ...commits].some((g) => g.redirect))
+    problems.push(
+      "`--git-dir`/`--work-tree` ile `git add/commit` yasak — kapı başka bir index'i tarar; `git -C <dizin>` kullan.",
+    );
+  const dirOf = (g) => g.chdirs.reduce((d, c) => resolve(d, c), root);
+  for (const g of adds) problems.push(...checkAdd(g.args, cfg, io, dirOf(g)));
   for (const g of commits)
-    problems.push(...checkCommit(g.args, bodies, cfg, io, root));
+    problems.push(...checkCommit(g.args, bodies, cfg, io, dirOf(g)));
   return [...new Set(problems)];
 }
 
 export function realIo(root) {
   return {
-    git: (args) => {
+    git: (args, cwd = root) => {
       try {
         return execFileSync("git", args, {
-          cwd: root,
+          cwd,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
           maxBuffer: MAX_BUFFER,
@@ -703,8 +735,9 @@ export function realIo(root) {
   };
 }
 
+/** Komutun çalıştığı dizin: hook girdisindeki `cwd` önce (worktree'de açılmış kabuk), sonra proje kökü (BG-43). */
 export function resolveRoot(input) {
-  return resolve(process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd());
+  return resolve(input?.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
 }
 
 function fail(lines) {

@@ -181,6 +181,11 @@
       "label": "GIT_AUTHOR/COMMITTER_* ile kimlik override"
     },
     {
+      "pattern": "\\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)\\s*=",
+      "flags": "i",
+      "label": "GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE ile repo/index yönlendirme — `git -C <dizin>` kullan"
+    },
+    {
       "pattern": "\\bgit\\b[^\\n;&|]*\\s-c\\s*user\\.(name|email)\\s*=",
       "flags": "i",
       "label": "git -c user.* ile kimlik override"

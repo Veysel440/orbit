@@ -77,6 +77,16 @@ Tur sonu:
 - Commit öncesi bayt taraması: `packages/core/test/unit/source-hygiene.test.ts` docs'u da tarar — `pnpm test` yeşil
   olmadan belge commit'lenmez.
 
+## Commit serisi için worktree (kural)
+
+- Worktree **her zaman repo dışında** açılır (Temp / scratchpad: `git worktree add <temp>/<tur> <dal>`); repo içinde
+  (`.wt/` vb.) açılmaz — `.gitignore`'daki `.wt/` yalnızca eski kalıntıyı gizler.
+- `.env` gerekiyorsa **dosya kopyalanmaz**: değerler komutun ortam değişkenleriyle verilir
+  (`DATABASE_URL=… REDIS_URL=… pnpm test:int`); worktree'ye sır dosyası yazılmaz.
+- commit-crafter worktree commit'ini `git -C <worktree> commit` ile atar; commit-guard hedef index'i hook girdisindeki
+  `cwd` + `-C` yollarından çözer (BG-43) — ana index'i stage'leme ya da ayrı secret taraması gerekmez. `cd <wt> &&
+  git commit`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_INDEX_FILE` kapıda engelli.
+
 ## Durma noktaları
 
 - Commit'i ana ajan atmaz: `commit-crafter` (`/commit`). **Commit'ten önce dur**: özet (kapanan ID'ler, test

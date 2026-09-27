@@ -80,6 +80,7 @@ yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 aj
 | A3 | A | authz Redis/tx yolu — erişilebilirlik — **tamamlandı** ([a3](2026-09/a3.md)) | BL-93, BL-106, BL-124, BL-144, BL-175, BL-110 | K-19/20/49 ✓ |
 | A4 | A | identity kimlik/oturum yüzeyi — **tamamlandı** ([a4](2026-09/a4.md)) | BL-55, BL-64, BL-68, BL-69, BL-70, BL-158 | K-05/06/07/42 ✓ |
 | A5 | A | api/CLI sertleştirme — **tamamlandı** ([a5](2026-09/a5.md); A5a CLI/boot + A5b HTTP, review'dan BL-193/194) | BL-132, BL-140, BL-141, BL-159, BL-162, BL-22, BL-139, BL-190 (+ izci BG-14, BG-15, BG-40, BG-42, BG-48) | K-10/11/43/46 ✓ · K-34 kısmi |
+| A5c | — | commit-guard sertleştirme (mini, A6 öncesi) — **tamamlandı** ([a5 § A5c](2026-09/a5.md)); BL sayıları değişmez | — (izci BG-43 + aynı turda açılıp kapanan BG-58) | — |
 | A6 | A | contracts girdi + event payload'ları | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32) | K-44 ✓ |
 | A7 | A | DB: hak/migration + identity sayım/toplu port | BL-18, BL-177, BL-51, BL-52, BL-53 | K-17 ✓ |
 | A8 | A | Test kilitleri + log maliyeti | BL-31, BL-79, BL-109, BL-165 | K-40/47 ✓ |

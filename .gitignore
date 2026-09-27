@@ -40,6 +40,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# repo içi worktree kalıntısı (A5b) — yeni worktree'ler repo dışında (Temp) açılır, bkz. .claude/skills/fix/SKILL.md
+.wt/
+
 # claude code local overrides
 .claude/settings.local.json
 .codebase-memory/

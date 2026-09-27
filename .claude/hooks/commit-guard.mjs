@@ -58,6 +58,7 @@ export function compileConfig(j) {
     forbiddenPaths: (j.forbiddenPaths ?? []).map((p) => rx(p, "i")),
     exemptPaths: (j.exemptPaths ?? []).map((p) => rx(p, "i")),
     placeholderValues: (j.placeholderValues ?? []).map(lower),
+    exemptValuePrefixes: (j.exemptValuePrefixes ?? []).map(lower),
     secretPatterns: (j.secretPatterns ?? []).map((s) => ({
       re: rx(s.pattern, (s.flags ?? "").replace("g", "") + "g"), // satırdaki TÜM eşleşmeler (matchAll)
       label: s.label,
@@ -320,9 +321,13 @@ export function isForbiddenPath(p, cfg) {
   );
 }
 
+/** Muafiyet yalnızca yakalanan DEĞERE bakar: yer tutucu içerir ya da muaf önekle (process.env.) başlar. */
 const isPlaceholder = (val, cfg) => {
   const v = lower(val);
-  return cfg.placeholderValues.some((p) => v.includes(p));
+  return (
+    cfg.placeholderValues.some((p) => v.includes(p)) ||
+    cfg.exemptValuePrefixes.some((p) => v.startsWith(p))
+  );
 };
 
 /** Eklenen (+) satırlarda secret arar; satır başına tek bulgu, satırdaki TÜM eşleşmeler maskelenir. */

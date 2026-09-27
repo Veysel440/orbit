@@ -3,9 +3,9 @@
 set -u; ok=0; bad=0
 need(){ if [ -e "$1" ]; then echo "  ok  $1"; ok=$((ok+1)); else echo "  YOK $1"; bad=$((bad+1)); fi; }
 G=.claude/hooks/commit-guard.mjs
-gate(){ # gate '<komut>' <beklenen exit> [stderr'de aranan regex] [stderr'de OLMAMASI gereken regex]
-  local cmd="$1" want="$2" must="${3:-}" mustnot="${4:-}" json err rc
-  json=$(printf '%s' "$cmd" | python -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' 2>/dev/null) \
+gate(){ # gate '<komut>' <beklenen exit> [stderr'de aranan regex] [stderr'de OLMAMASI gereken regex] — stderr: $err
+  local cmd="$1" want="$2" must="${3:-}" mustnot="${4:-}" json rc
+  json=$(printf '%s' "$cmd" | PYTHONIOENCODING=utf-8 python -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' 2>/dev/null) \
     || json="{\"tool_input\":{\"command\":\"$cmd\"}}"
   err=$(printf '%s' "$json" | node "$G" 2>&1 >/dev/null); rc=$?
   if [ "$rc" != "$want" ]; then echo "  HATA exit=$rc (beklenen $want): $cmd"; bad=$((bad+1)); return; fi
@@ -42,4 +42,23 @@ gate 'git reset HEAD --hard'                                          2 "reset -
 gate 'git reset HEAD -- README.md'                                    0
 gate 'git add -f .claude/settings.local.json'                         2 "Hassas dosya"
 gate 'git add README.md && git commit -m "chore(claude): x"'          2 "iki ayrı çağrı"
+echo "Öz-test (geçici repo, repo dışında — Temp):"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/cg-check.XXXXXX" 2>/dev/null) || tmp=""
+case "$tmp" in "${TMPDIR:-/tmp}"/cg-check.??????) ;; *) echo "  HATA mktemp: '$tmp'"; bad=$((bad+1)); tmp="" ;; esac
+if [ -n "$tmp" ]; then
+  w=$(cygpath -m "$tmp" 2>/dev/null || printf '%s' "$tmp")   # hook (node) Windows yolu ister
+  gq(){ git -c user.name=cg-check -c user.email=cg-check@example.test "$@" >/dev/null 2>&1; }
+  # sentetik değerler parçalı: bu betik de commit'lenirken kapının secret taramasından geçer
+  k="AK""IA$(printf 'Q%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)"
+  gq init -q "$tmp/main" && git -C "$tmp/main" config user.email "$e" && git -C "$tmp/main" config user.name cg-check \
+    && printf 'a\n' > "$tmp/main/a.txt" && gq -C "$tmp/main" add a.txt && gq -C "$tmp/main" commit -qm init \
+    || { echo "  HATA geçici repo kurulamadı"; bad=$((bad+1)); }
+  { printf "const k = '%s';\n" "$k"; printf -- '-----BEGIN RSA PRIVATE %s-----\n' KEY; printf 'db_password = "%s%s"\n' Kx9m Q2vL7pRt; } > "$tmp/main/probe.txt"
+  gq -C "$tmp/main" add probe.txt
+  CLAUDE_PROJECT_DIR="$w/main" gate 'git commit -m "chore(x): y"'     2 "Olası"
+  n=$(printf '%s\n' "$err" | grep -c '^ - Olası')
+  if [ "$n" = 3 ]; then echo "  ok  öz-test 3/3 (AWS anahtarı · özel anahtar başlığı · küçük harfli 12 kr parola)"; ok=$((ok+1))
+  else echo "  HATA öz-test $n/3:"; printf '%s\n' "$err" | sed 's/^/      /'; bad=$((bad+1)); fi
+  case "$tmp" in "${TMPDIR:-/tmp}"/cg-check.??????) rm -rf "$tmp" ;; esac
+fi
 echo; echo "Sonuç: $ok ok · $bad sorun"; [ $bad -eq 0 ]

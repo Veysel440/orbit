@@ -13,7 +13,8 @@ import { bootStep, createLogger } from '../../src/index.js';
  * çağırır. Kaynak taraması: api `server.ts` ve worker `main.ts` bu adımları yalnızca `bootStep(` içinde çağırır.
  */
 
-const SECRET = 's3cr3t-value';
+// Maskeleme değerden bağımsız; yer tutucu içeren değer commit-guard'ın secret taramasına takılmaz (BG-58).
+const SECRET = 'change-me-secret';
 
 /** drizzle-orm/errors.js `DrizzleQueryError` ile birebir (`name` atanmaz; `params` enumerable). */
 class DrizzleQueryError extends Error {
@@ -91,6 +92,7 @@ describe('bootStep (BG-15)', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({ level: 60, name: 'api', msg: 'boot failed: assertAppRole' });
     expect(String(err?.['message'])).toContain('Failed query');
+    expect(failure.message).toContain(SECRET); // pozitif kontrol: ham hata değeri taşıyor, maske gerçekten siliyor
     expect(out.text()).not.toContain(SECRET);
   });
 

@@ -11,7 +11,8 @@ import { cliFailureLines, describeError } from '../../src/index.js';
  * stderr'e yazılır. Kaynak taraması: api ve db CLI'larının `fail()`'i bu yardımcıyı kullanır, `error.message` basmaz.
  */
 
-const SECRET = 's3cr3t-value';
+// Maskeleme değerden bağımsız; yer tutucu içeren değer commit-guard'ın secret taramasına takılmaz (BG-58).
+const SECRET = 'change-me-secret';
 
 /** drizzle-orm/errors.js `DrizzleQueryError` ile birebir: mesajda `params:` satırı + enumerable `params` alanı. */
 class DrizzleQueryError extends Error {

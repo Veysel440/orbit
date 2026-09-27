@@ -27,6 +27,10 @@ const AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"; // AWS dokümantasyon örneği
 const HEX32 = "a1b2c3d4" + "e5f6g7h8i9j0k1l2m3n4o5p6";
 const GH_TOKEN = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";
 const JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ" + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"; // jwt.io örneği
+const PW12 = "Kx9m" + "Q2vL7pRt"; // 12 karakter, rastgele görünen parola
+const PW8 = "Ab3d" + "Ef7h";
+const PW7 = "Ab3d" + "Ef7";
+const ORBIT_TOK = "orbit_" + "tok_a1b2c3d4e5f6g7h8i9j0";
 
 function fakeIo(over = {}) {
   const canned = {
@@ -419,8 +423,38 @@ test("secret taraması: gerçek değerler yakalanır, placeholder ve dev sabitle
     "DATABASE_URL=postgres://orbit_app:orbit_app@orbit-postgres:5432/orbit_dev",
   );
   good("REDIS_URL=redis://localhost:6379");
-  good("const token = 'orbit_tok_a1b2c3d4e5f6g7h8i9j0';");
   good("SESSION_TOKEN_BYTES=32");
+});
+
+test("BG-58: harf duyarsız anahtar, ≥ 8 karakter değer, satır içi process.env fallback'i", () => {
+  const cmd = 'git commit -m "feat(x): y"';
+  const diffKey = "diff --cached -U0 --no-color --no-ext-diff --no-textconv";
+  const bad = (line) =>
+    assertBlocked(run(cmd, { git: { [diffKey]: `+${line}\n` } }), /secret değeri/, line);
+  const good = (line) =>
+    assertClean(run(cmd, { git: { [diffKey]: `+${line}\n` } }));
+
+  // küçük harfli / camelCase anahtar, 12 karakterlik değer — eski desen (harf duyarlı, ≥ 16) geçiriyordu
+  bad('password = "' + PW12 + '"');
+  bad("db_password: '" + PW12 + "'");
+  bad("const authSecret = '" + PW12 + "';");
+  bad('const apiKey = "' + PW12 + '"');
+  bad("privateKey=" + PW12);
+  bad("const token = '" + ORBIT_TOK + "';"); // eski "dev sabiti geçer" vakası: küçük harfli anahtar artık yakalanır
+  // minimum uzunluk 8 (NIST SP 800-63B alt sınırı): 8 yakalanır, 7 geçer
+  bad("password=" + PW8);
+  good("password=" + PW7);
+  // process.env muafiyeti yalnızca DEĞERE ve yalnızca önek olarak: satır içi fallback sır yakalanır
+  bad('password = process.env.DB_PASS ?? "' + PW12 + '"');
+  bad("secret = process.env.APP_SECRET || '" + PW12 + "'");
+  bad("password=" + PW12 + "process.env");
+  good("password = process.env.DB_PASS2;");
+  good("const authSecret = process.env.A3_AUTH_SECRET ?? randomBytes(32).toString('hex');"); // tools/measure/a3/measure.mts:277
+  // sonek daraltması: anahtar kelimeden sonra yalnızca `_SEGMENT` — camelCase sonekli adlar sır değil
+  good("tokenPrefix: 'orbt_0000000',");
+  good("tokenId: '01920000-0000-7000-8000-00000000cccc',");
+  // yer tutucu içeren maskeleme fikstürü
+  good("const SECRET = 'change-me-secret';");
 });
 
 // ---------------------------------------------------------------------------

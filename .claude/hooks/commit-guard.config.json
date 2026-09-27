@@ -10,6 +10,7 @@
       "forbiddenPaths",
       "exemptPaths",
       "placeholderValues",
+      "exemptValuePrefixes",
       "secretPatterns",
       "dangerousCommands"
     ],
@@ -19,7 +20,9 @@
       "requireBranchConfirmOnMain",
       "types"
     ],
-    "regex alanları": "JavaScript RegExp kaynağı; flags alanı yoksa bayraksız. forbiddenPaths/exemptPaths dosya ADINA (basename) uygulanır, her zaman büyük/küçük harf duyarsız."
+    "regex alanları": "JavaScript RegExp kaynağı; flags alanı yoksa bayraksız. forbiddenPaths/exemptPaths dosya ADINA (basename) uygulanır, her zaman büyük/küçük harf duyarsız.",
+    "secret değeri muafiyeti": "valueGroup'lu desende yakalanan DEĞER placeholderValues'tan birini içeriyorsa (alt dize) ya da exemptValuePrefixes'ten biriyle başlıyorsa bulgu sayılmaz; ikisi de harf duyarsız. Satırın geri kalanı muafiyete bakılmaz (process.env.X ?? '<sır>' yakalanır).",
+    "gerçek görünen secret değeri": "i bayrağı (password, dbPassword, apiKey); anahtardan sonra yalnızca _SEGMENT sonekleri (tokenPrefix/tokenId sır değil); değer ≥ 8 karakter (NIST SP 800-63B parola alt sınırı), rakam + harf içerir; isteğe bağlı process.env.X ??/|| önekinden sonraki satır içi fallback değeri taranır."
   },
   "allowedEmails": [
     "veysel.tulu20@gmail.com"
@@ -63,6 +66,9 @@
     "xxx",
     "<",
     "${"
+  ],
+  "exemptValuePrefixes": [
+    "process.env."
   ],
   "secretPatterns": [
     {
@@ -114,7 +120,8 @@
       "label": "JWT"
     },
     {
-      "pattern": "\\b[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*[\"']?\\s*[:=]\\s*[\"']?(?=[^\\s\"',;]*\\d)(?=[^\\s\"',;]*[A-Za-z])([A-Za-z0-9+/_=.\\-]{16,})(?=$|[\\s\"',;])",
+      "pattern": "\\b[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_?KEY)(?:_[A-Z0-9]+)*[\"']?\\s*[:=]\\s*(?:process\\.env\\.[A-Z0-9_]+\\s*(?:\\?\\?|\\|\\|)\\s*)?[\"']?(?=[^\\s\"',;]*\\d)(?=[^\\s\"',;]*[A-Za-z])([A-Za-z0-9+/_=.\\-]{8,})(?=$|[\\s\"',;])",
+      "flags": "i",
       "label": "gerçek görünen secret değeri",
       "valueGroup": 1
     },

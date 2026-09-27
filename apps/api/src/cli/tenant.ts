@@ -1,5 +1,7 @@
 import { parseArgs } from 'node:util';
 
+import { ValidationError } from '@orbit/core';
+
 import { createCliContext, fail } from './shared.js';
 
 /**
@@ -27,7 +29,7 @@ const ctx = await createCliContext().catch(fail);
 try {
   if (command === 'create') {
     if (!values.slug || !values.name || !values['admin-email']) {
-      throw new Error(
+      throw new ValidationError(
         'kullanım: tenant:create -- --slug <slug> --name <ad> --admin-email <e-posta> [--admin-name <ad>]',
       );
     }
@@ -44,11 +46,11 @@ try {
         `(${result.adminCreated ? 'yeni kullanıcı' : 'mevcut kullanıcı'}, durum: invited — ilk girişte aktifleşir)`,
     );
   } else if (command === 'provision') {
-    if (!values.slug) throw new Error('kullanım: tenant:provision -- --slug <slug>');
+    if (!values.slug) throw new ValidationError('kullanım: tenant:provision -- --slug <slug>');
     const result = await ctx.identity.tenants.provision(ctx.db, values.slug);
     console.log(`[api] provisioning çalıştırıldı: ${values.slug} (${result.tenantId})`);
   } else {
-    throw new Error(`bilinmeyen komut: ${command} (create | provision)`);
+    throw new ValidationError(`bilinmeyen komut: ${command} (create | provision)`);
   }
 } catch (error) {
   fail(error);

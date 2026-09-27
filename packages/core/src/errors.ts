@@ -80,7 +80,10 @@ export class UnauthorizedError extends AppError {
   }
 }
 
-/** Kimlik doğrulanmış ama yetkisi yok (authz.can() false). */
+/**
+ * Kimlik doğrulanmış ama yetkisi yok (authz.can() false). CLI'da operatör guard reddi de (K-46 kuralı: operatöre
+ * gösterilecek hata 4xx `AppError` olur — mesajı `describeError`'da görünür; düz `Error` maskelenir).
+ */
 export class ForbiddenError extends AppError {
   readonly code = 'FORBIDDEN' as const;
   readonly httpStatus = 403;
@@ -97,7 +100,10 @@ export interface ValidationIssue {
   code?: string;
 }
 
-/** Girdi doğrulama veya iş kuralı ihlali; tüm hatalar tek seferde döner. */
+/**
+ * Girdi doğrulama veya iş kuralı ihlali; tüm hatalar tek seferde döner. CLI'da kullanım / yapılandırma hatası da
+ * (K-46 kuralı — mesaj operatöre görünür).
+ */
 export class ValidationError extends AppError {
   readonly code = 'VALIDATION' as const;
   readonly httpStatus = 422;

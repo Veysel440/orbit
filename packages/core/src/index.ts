@@ -20,6 +20,7 @@ export {
   type UnavailableReason,
   type ValidationIssue,
 } from './errors.js';
+export { cliFailureLines } from './cli.js';
 
 export {
   all,

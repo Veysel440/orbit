@@ -1,4 +1,4 @@
-import { loadDotEnv } from '@orbit/core';
+import { ValidationError, cliFailureLines, loadDotEnv } from '@orbit/core';
 import postgres, { type Sql } from 'postgres';
 
 import type { CliLogger } from './reset-core.js';
@@ -17,7 +17,7 @@ export function migratorUrl(): string {
   loadDotEnv();
   const url = process.env['DATABASE_URL_MIGRATOR'];
   if (!url) {
-    throw new Error(
+    throw new ValidationError(
       'DATABASE_URL_MIGRATOR tanımlı değil (orbit_migrator rolü). .env.example dosyasına bak; ' +
         "uygulama DSN'i (DATABASE_URL) migration için KULLANILMAZ.",
     );
@@ -30,7 +30,9 @@ export function appUrl(): string {
   loadDotEnv();
   const url = process.env['DATABASE_URL'];
   if (!url)
-    throw new Error('DATABASE_URL tanımlı değil (orbit_app rolü) — .env.example dosyasına bak');
+    throw new ValidationError(
+      'DATABASE_URL tanımlı değil (orbit_app rolü) — .env.example dosyasına bak',
+    );
   return url;
 }
 
@@ -60,7 +62,11 @@ export async function withAppConnection(fn: (sql: Sql) => Promise<void>): Promis
   }
 }
 
+/**
+ * Hata çıktısı varsayılan olarak maskeli (K-46, BL-162 — sürücü `params:` terminal/CI loguna düşmesin): tek satır
+ * `describeError`; tam hata yalnızca `ORBIT_CLI_DEBUG=1` ile stderr'e.
+ */
 export function fail(error: unknown): never {
-  console.error(`[db] HATA: ${error instanceof Error ? error.message : String(error)}`);
+  for (const line of cliFailureLines('[db]', error, process.env).stderr) console.error(line);
   process.exit(1);
 }

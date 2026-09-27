@@ -5,6 +5,7 @@
  * "izinli" satırı olarak gerekçesiyle basılır. İhlal varsa 1 ile çıkar (CI adımı — M7 kabul kriteri).
  * Katalog okuması: uygulama rolüyle çalışır.
  */
+import { ValidationError } from '@orbit/core';
 import { checkRlsCoverage, rlsViolations } from '../rls.js';
 import { cliLogger, fail, withAppConnection } from './shared.js';
 
@@ -26,7 +27,7 @@ try {
     }
     const violations = rlsViolations(reports);
     if (violations.length > 0) {
-      throw new Error(`${violations.length} tablo RLS sözleşmesini ihlal ediyor`);
+      throw new ValidationError(`${violations.length} tablo RLS sözleşmesini ihlal ediyor`);
     }
     cliLogger.info(
       `${reports.length} tablo denetlendi (${allowlisted} izinli istisna, gerekçeli), ihlal yok`,

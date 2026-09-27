@@ -3,6 +3,7 @@
  * pnpm db:migrate down [N]       → son N (varsayılan 1) migration'ı geri al
  * pnpm db:migrate status         → uygulanan / bekleyen listesi
  */
+import { ValidationError } from '@orbit/core';
 import { migrateDown, migrateUp, migrationStatus } from '../migrations/runner.js';
 import { MIGRATIONS_DIR } from '../paths.js';
 import { cliLogger, fail, withMigratorConnection } from './shared.js';
@@ -28,7 +29,7 @@ try {
         break;
       }
       default:
-        throw new Error(`bilinmeyen komut: ${command} (up | down [N] | status)`);
+        throw new ValidationError(`bilinmeyen komut: ${command} (up | down [N] | status)`);
     }
   });
 } catch (error) {

@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 
 import {
   ForbiddenError,
+  ValidationError,
+  cliFailureLines,
   createCursorCodec,
   loadDotEnv,
   systemClock,
@@ -16,7 +18,7 @@ import {
   type DbConnection,
 } from '@orbit/db';
 import { createIdentity, type IdentityModule, type TenantProvisioningPort } from '@orbit/identity';
-import { serializeError } from '@orbit/logging';
+import { createLogger } from '@orbit/logging';
 import { z } from 'zod';
 
 /**
@@ -39,7 +41,7 @@ export function loadCliEnv(
   const result = cliEnvSchema.safeParse(env);
   if (!result.success) {
     const issues = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    throw new Error(`Geçersiz CLI yapılandırması — ${issues}`);
+    throw new ValidationError(`Geçersiz CLI yapılandırması — ${issues}`);
   }
   return result.data;
 }
@@ -72,18 +74,12 @@ export function assertSeedTokenAllowed(
   }
 }
 
-/** `err` alanı pino ile aynı maskeden geçer (sürücü `params`, iç içe sırlar — BL-01); diğer alanlar olduğu gibi. */
-function cliFields(obj: object): object | '' {
-  if (Object.keys(obj).length === 0) return '';
-  return 'err' in obj ? { ...obj, err: serializeError(obj.err) } : obj;
-}
-
-export const cliLog: Logger = {
-  debug: () => undefined,
-  info: (obj, msg) => console.log(`[api] ${msg ?? ''}`, cliFields(obj)),
-  warn: (obj, msg) => console.warn(`[api] UYARI ${msg ?? ''}`, cliFields(obj)),
-  error: (obj, msg) => console.error(`[api] HATA ${msg ?? ''}`, cliFields(obj)),
-};
+/** CLI logger'ı (K-46): api ile aynı redaction/`err` serializer; eşzamanlı stdout (kısa ömürlü süreç satır kaybetmez). */
+export const cliLog: Logger = createLogger({
+  level: 'info',
+  name: 'api-cli',
+  destination: process.stdout,
+});
 
 export interface CliContext {
   db: DbConnection;
@@ -148,7 +144,11 @@ export async function createCliContext(options: CliContextOptions = {}): Promise
   return { db, identity, env, close: () => db.close() };
 }
 
+/**
+ * Hata çıktısı varsayılan olarak maskeli (K-46, BL-162 — sürücü `params:` terminal/CI loguna düşmesin): tek satır
+ * `describeError`; tam hata yalnızca `ORBIT_CLI_DEBUG=1` ile stderr'e.
+ */
 export function fail(error: unknown): never {
-  console.error(`[api] HATA: ${error instanceof Error ? error.message : String(error)}`);
+  for (const line of cliFailureLines('[api]', error, process.env).stderr) console.error(line);
   process.exit(1);
 }

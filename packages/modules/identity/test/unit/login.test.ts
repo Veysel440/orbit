@@ -438,6 +438,9 @@ describe('finalizeLogin claim normalization (BL-44)', () => {
   it.each([
     ['a control character (NameSchema: no \\p{Cc})', 'Bob\u0007'],
     ['101 characters (NameSchema max 100 — dropped, not truncated to 100)', 'B'.repeat(101)],
+    // A6a · K-44: bidi override / zero-width adda yasak — claim reddedilmez, ad düşer (yerel kısım)
+    ['a bidi override (NameSchema K-44: no \\u202E)', 'Bob\u202Eexe'],
+    ['a zero-width space (NameSchema K-44: no \\u200B)', 'A\u200BB'],
   ])(
     'BL-44: a new user whose IdP name has %s gets the e-mail local part as display name',
     async (_, name) => {
@@ -464,6 +467,9 @@ describe('finalizeLogin claim normalization (BL-44)', () => {
   it.each([
     ['a control character', 'Erin\u0007Real'],
     ['101 characters', 'E'.repeat(101)],
+    // A6a · K-44: login başarılı, placeholder ad korunur
+    ['a bidi override (\\u202E)', 'Erin\u202Eexe'],
+    ['a zero-width space (\\u200B)', 'Er\u200Bin'],
   ])(
     'BL-44: an invalid IdP name (%s) does not overwrite the invited placeholder name (K15 sync skipped)',
     async (_, name) => {
@@ -912,5 +918,51 @@ describe('login claim key length bounds (BL-158)', () => {
       sessions: 0,
       links: 0,
     });
+  });
+});
+
+/**
+ * A6a review (db D1) — IdP kimlik anahtarı `subject`/`issuer` `text` sütunlarına (`user_identities`, UNIQUE (issuer,
+ * subject)) yazılır: NUL 22021 → 500; eşsiz surrogate postgres.js'te U+FFFD olur → iki farklı `sub` (`x\ud800`,
+ * `x\udc00`) AYNI satıra düşer (kimlik birleşmesi). Sözleşme: `normalizeLoginClaims` bunları `OidcExchangeError` ile
+ * reddeder (→ IDP_ERROR); eşli surrogate (emoji) geçer.
+ */
+describe('login claim keys reject NUL / lone surrogates (A6a review, D1)', () => {
+  const claimsWith = (overrides: Partial<LoginClaims>): LoginClaims => ({
+    issuer: 'https://idp.test',
+    subject: 'sub-1',
+    email: 'bob@acme.test',
+    emailVerified: true,
+    name: 'Bob',
+    avatarUrl: null,
+    ...overrides,
+  });
+
+  it.each([
+    ['subject with NUL', { subject: 'sub\u0000x' }],
+    ['subject with a lone high surrogate', { subject: 'sub\ud800' }],
+    ['subject with a lone low surrogate', { subject: 'sub\udc00' }],
+    ['issuer with NUL', { issuer: 'https://idp.test/\u0000' }],
+    ['issuer with a lone surrogate', { issuer: 'https://idp.test/\ud800' }],
+  ])('%s is rejected with OidcExchangeError', (_, overrides) => {
+    // Arrange
+    const claims = claimsWith(overrides);
+
+    // Act
+    const attempt = () => normalizeLoginClaims(claims);
+
+    // Assert
+    expect(attempt).toThrow(OidcExchangeError);
+  });
+
+  it('a subject with a valid surrogate pair (emoji) passes through unchanged', () => {
+    // Arrange
+    const claims = claimsWith({ subject: 'sub-😀' });
+
+    // Act
+    const normalized = normalizeLoginClaims(claims);
+
+    // Assert
+    expect(normalized).toEqual(claims);
   });
 });

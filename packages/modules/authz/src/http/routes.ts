@@ -1,6 +1,7 @@
 import { UnauthorizedError } from '@orbit/core';
 import {
   BULK_BODY_LIMIT_BYTES,
+  ProjectIdOrKeySchema,
   parseOrThrow,
   type RateLimitRouteConfig,
   type RequestContext,
@@ -39,7 +40,8 @@ export interface AuthzRoutesOptions {
 const RoleIdParams = z.object({ roleId: z.uuid() }).strict();
 const SchemeIdParams = z.object({ schemeId: z.uuid() }).strict();
 const GrantParams = z.object({ schemeId: z.uuid(), grantId: z.uuid() }).strict();
-const ProjectParams = z.object({ projectIdOrKey: z.string().min(1).max(100) }).strict();
+/** `ProjectIdOrKeySchema`: kontrol karakteri / eşsiz surrogate yok (`findByKey` → Postgres). */
+const ProjectParams = z.object({ projectIdOrKey: ProjectIdOrKeySchema }).strict();
 const ProjectRoleParams = ProjectParams.extend({ roleId: z.uuid() }).strict();
 /** Rate limit etiketi (ADR-0006 §3) — yetki değil, hız kovası; tenant-admin / project.admin yazma uçları. */
 const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };

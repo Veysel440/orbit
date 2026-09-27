@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { DescriptionSchema, NameSchema } from './identity.js';
 import type { TokenScope } from './request-context.js';
+import { safeText } from './text.js';
 
 /**
  * authz modülü sözleşmeleri (M7-P3, ADR-0004, plan §6). İzin kataloğu kodda sabittir (tenant'a özel
@@ -116,8 +117,14 @@ export const GrantConditionSchema = z
       .max(48)
       .regex(CONDITION_FIELD_RE, 'Koşul alanı priority | issue_type | status | labels | cf:<uuid>')
       .transform((value) => value as ConditionField),
-    /** Değerler **id**'dir (status/issue_type adı değil; ADR-0004). */
-    in: z.array(z.string().trim().min(1).max(200)).min(1).max(CONDITION_MAX_VALUES),
+    /**
+     * Değerler **id**'dir (status/issue_type adı değil; ADR-0004). Tek satır: kontrol karakteri ve eşsiz surrogate
+     * yok — koşul `jsonb`'ye yazılır, NUL/eşsiz surrogate orada 22P05/22P02 → 500 veriyordu (BL-176).
+     */
+    in: z
+      .array(safeText(z.string().trim().min(1).max(200)))
+      .min(1)
+      .max(CONDITION_MAX_VALUES),
   })
   .strict();
 
@@ -293,6 +300,13 @@ export const SetRoleActorsInput = z
   .object({ actors: z.array(RoleActorSchema).max(MAX_ACTORS_PER_PROJECT_ROLE) })
   .strict();
 export type SetRoleActorsInput = z.infer<typeof SetRoleActorsInput>;
+
+/**
+ * `:projectIdOrKey` — uuid ya da proje anahtarı (M1 anahtar regex'i gelene kadar serbest). Kontrol karakteri / eşsiz
+ * surrogate yok: anahtar `ProjectsReadPort.findByKey` ile Postgres'e gider (NUL → 22021 → 500). Route ve application
+ * (`resolveProjectId`) aynı şemayı kullanır — başka modül/CLI de korunur (A6a review).
+ */
+export const ProjectIdOrKeySchema = safeText(z.string().min(1).max(100));
 
 /** M1 `createProject` aynı tx'te çağırır (ADR-0004 karar 5). */
 export const InitProjectInput = z

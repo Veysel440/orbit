@@ -2,6 +2,7 @@ import { ConflictError, NotFoundError, ValidationError, isUuid } from '@orbit/co
 import {
   AssignSchemeInput,
   InitProjectInput,
+  ProjectIdOrKeySchema,
   SetRoleActorsInput,
   parseOrThrow,
   type ProjectRoleActorsDto,
@@ -101,7 +102,9 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
   }
 
   return {
-    async resolveProjectId(ctx, idOrKey) {
+    async resolveProjectId(ctx, rawIdOrKey) {
+      // route dışı çağıran (M1 modülü, CLI) da korunur: NUL'lu anahtar port'a (Postgres) ulaşmaz (A6a review)
+      const idOrKey = parseOrThrow(ProjectIdOrKeySchema, rawIdOrKey, 'Geçersiz proje anahtarı');
       if (isUuid(idOrKey)) return idOrKey.toLowerCase();
       const project = await inTx(ctx, (txCtx) => deps.projects.findByKey(txCtx.tx, idOrKey));
       if (!project) throw new NotFoundError('Project not found');

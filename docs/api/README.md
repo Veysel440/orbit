@@ -30,6 +30,21 @@ sınırı; önce `VALIDATION` dönüyordu). Sınırlar: **256 KiB** (global); **
 sınırın üstüne çıkarabilir); 413 alan istemci gövdeyi böler (ör. `POST …/grants` ile parça parça). Kimlik doğrulama gövde
 okunmadan önce çalışır: kimliksiz istek gövde boyutundan bağımsız **401** alır.
 
+**Metin alanları (A6a; BL-176, BL-160/K-44, BL-195 — sözleşme değişikliği):** aşağıdaki karakterler artık **422**
+`VALIDATION` alır. Önce NUL ve eşsiz surrogate Postgres'te (`text` 22021, `jsonb` 22P05/22P02) **500** `INTERNAL`
+veriyordu; bidi/zero-width karakterli adlar kabul ediliyordu.
+- **Adlar** (tenant, üye daveti, profil, grup, rol, permission scheme, API token, servis hesabı): tüm kontrol karakterleri
+  (U+0000–001F, U+007F–009F), eşsiz surrogate, bidi gömme/override/izolat (U+202A–202E, U+2066–2069), U+200B, U+200E,
+  U+200F, U+FEFF. ZWJ (U+200D) ve ZWNJ (U+200C) serbest (emoji dizileri, Farsça). IdP `name` claim'i reddedilmez, düşer
+  (giriş başarılı; yeni kullanıcının adı e-postanın yerel kısmından türetilir, mevcut ad değişmez).
+- **Açıklamalar** (rol, scheme, grup): sekme, satır sonu (`LF`, `CR`) serbest; diğer kontrol karakterleri ve eşsiz
+  surrogate ret. Bidi/zero-width açıklamada serbest.
+- **Tek satırlı metin:** grant koşulu `in` değerleri, `PATCH /me` `locale`/`timezone`, `PATCH /tenant`
+  `settings.locale`/`settings.timezone`, `GET /members?q=`, `:projectIdOrKey` yol parametresi (önce 404) — tüm kontrol
+  karakterleri ve eşsiz surrogate ret.
+- **IdP kimlik anahtarı** (`sub`, `iss`): kontrol karakteri / eşsiz surrogate içeren claim girişi `IDP_ERROR` ile reddeder
+  (önce NUL 500 veriyordu; eşsiz surrogate iki farklı `sub` değerini aynı kimliğe düşürebiliyordu).
+
 ## Rate limit (M7-P4, [ADR-0006](../adr/0006-rate-limiting-gcra.md))
 
 GCRA (burst + sürdürülebilir hız; Redis'te paylaşılan durum). Her sınırlı yanıt şu başlıkları taşır:

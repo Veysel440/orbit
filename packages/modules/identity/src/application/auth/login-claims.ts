@@ -1,4 +1,4 @@
-import { AvatarUrlSchema, NameSchema } from '@orbit/contracts';
+import { AvatarUrlSchema, NameSchema, isSafeText } from '@orbit/contracts';
 import type { ZodType } from 'zod';
 
 import type { LoginClaims } from '../../domain/oidc-claims.js';
@@ -24,8 +24,8 @@ export type NormalizedLoginClaims = LoginClaims & { readonly [normalized]: true 
  * Kırpılmış `sub` başka bir kimliğe çarpabilir; sınırsız değer `user_identities` UNIQUE index'inde 54000 → 500 olurdu.
  */
 export function normalizeLoginClaims(claims: LoginClaims): NormalizedLoginClaims {
-  assertByteLength(claims.subject, SUBJECT_MAX_BYTES, 'subject');
-  assertByteLength(claims.issuer, ISSUER_MAX_BYTES, 'issuer');
+  assertClaimKey(claims.subject, SUBJECT_MAX_BYTES, 'subject');
+  assertClaimKey(claims.issuer, ISSUER_MAX_BYTES, 'issuer');
   const result: LoginClaims = {
     ...claims,
     name: normalizeOptional(NameSchema, claims.name),
@@ -34,11 +34,19 @@ export function normalizeLoginClaims(claims: LoginClaims): NormalizedLoginClaims
   return result as NormalizedLoginClaims;
 }
 
-function assertByteLength(value: string, maxBytes: number, claim: 'subject' | 'issuer'): void {
+/**
+ * Kimlik anahtarı `text` sütununa (UNIQUE (issuer, subject)) yazılır: uzunluk sınırı + NUL / kontrol karakteri / eşsiz
+ * surrogate yok (A6a review D1 — NUL 22021 → 500; eşsiz surrogate postgres.js'te U+FFFD olur ve iki farklı `sub` aynı
+ * satıra düşer).
+ */
+function assertClaimKey(value: string, maxBytes: number, claim: 'subject' | 'issuer'): void {
   const bytes = Buffer.byteLength(value, 'utf8');
   // değer mesaja yazılmaz (log: yalnızca sınıflandırma, BL-71)
   if (bytes === 0 || bytes > maxBytes) {
     throw new OidcExchangeError(`${claim} claim length out of range`);
+  }
+  if (!isSafeText(value)) {
+    throw new OidcExchangeError(`${claim} claim contains invalid characters`);
   }
 }
 

@@ -167,7 +167,8 @@ güvence altına girer.
 | 23502 | not_null_violation | 422 |
 | 22P02 | invalid_text_representation | 422 (bytea/uuid cast hatası dahil — G2-a sha256 olayı) |
 | 22001 | string_data_right_truncation | 422 |
-| 22021 | character_not_in_repertoire | 422 (NUL/eşsiz surrogate; BL-176) |
+| 22021 | character_not_in_repertoire | 422 (`text`'te NUL; BL-176). Eşsiz surrogate: `jsonb` 22P02, `text`'e postgres.js U+FFFD yazar (hata yok, sessiz bozulma) — sözleşmede `safeText` durdurur |
+| 22P05 | untranslatable_character | 422 (`jsonb` içinde NUL kaçışı; BL-176 — outbox payload, grant koşulu, tenant settings) |
 | 54000 | program_limit_exceeded | 422 (index tuple boyutu; BL-03) |
 | 54001 | statement_too_complex | 422 |
 | 57014 | query_canceled | 503 TIMEOUT (`statement_timeout`) |

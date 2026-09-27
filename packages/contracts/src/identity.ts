@@ -9,6 +9,7 @@ import {
   type MembershipStatus,
   type TokenScope,
 } from './request-context.js';
+import { safeText } from './text.js';
 
 /**
  * identity modülü HTTP/komut sözleşmeleri (M7-P2). Şemalar `.strict()`: bilinmeyen alan reddedilir
@@ -40,14 +41,18 @@ export const SlugSchema = z
     message: 'Slug 3-40 karakter, küçük harf/rakam/tire; tire ile başlayıp bitemez',
   });
 
-/** Kontrol karakteri yok: ad hiçbir zaman içermez; JSON'da 6 karaktere kaçar ve cursor uzunluk hesabını (A7-1) şişirir. */
-export const NameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .refine((value) => !/\p{Cc}/u.test(value), { message: 'Ad kontrol karakteri içeremez' });
-export const DescriptionSchema = z.string().trim().max(1000);
+/**
+ * Ad: kontrol karakteri, eşsiz surrogate, bidi override/izolat ve sıfır genişlikli karakter yok (BL-176, BL-160/K-44 —
+ * görünen ad sahteciliği; kontrol karakteri JSON'da 6 karaktere kaçar ve cursor uzunluk hesabını (A7-1) şişirir).
+ * ZWJ/ZWNJ serbest (emoji dizileri, Farsça). IdP `name` claim'i aynı şemadan geçer; uymayan claim düşer.
+ */
+export const NameSchema = safeText(z.string().trim().min(1).max(100), { rejectInvisible: true });
+/** Çok satırlı: `\t \n \r` serbest, diğer kontrol karakterleri + eşsiz surrogate ret (BL-176, K1). */
+export const DescriptionSchema = safeText(z.string().trim().max(1000), { multiline: true });
+
+/** Locale / saat dilimi: kontrol karakteri ve eşsiz surrogate yok (BL-195 — NUL `text`/`jsonb`'de 500 veriyordu). */
+const LocaleSchema = safeText(z.string().trim().min(2).max(16));
+const TimezoneSchema = safeText(z.string().trim().min(1).max(64));
 
 /**
  * Avatar URL'si — hem `PATCH /me` hem IdP `picture` claim'i için tek şema (BL-07/BL-44): yalnızca http(s),
@@ -73,8 +78,8 @@ export type TenantPlan = (typeof TENANT_PLANS)[number];
 
 export const TenantSettingsSchema = z
   .object({
-    locale: z.string().trim().min(2).max(16).optional(),
-    timezone: z.string().trim().min(1).max(64).optional(),
+    locale: LocaleSchema.optional(),
+    timezone: TimezoneSchema.optional(),
   })
   .strict();
 export type TenantSettings = z.infer<typeof TenantSettingsSchema>;
@@ -134,7 +139,8 @@ export type UpdateMemberInput = z.infer<typeof UpdateMemberInput>;
 /** `GET /members` — keyset sayfalı (ADR-0007): `PageQuery` + süzgeçler. */
 export const MembersListQuery = PageQuery.extend({
   status: z.enum(MEMBERSHIP_STATUSES).optional(),
-  q: z.string().trim().max(100).optional(),
+  /** Arama metni `ILIKE` parametresi olur: NUL 22021 → 500 veriyordu (BL-195). */
+  q: safeText(z.string().trim().max(100)).optional(),
 }).strict();
 export interface MembersListQuery extends PageQueryInput {
   status?: MembershipStatus;
@@ -145,8 +151,8 @@ export const UpdateProfileInput = z
   .object({
     name: NameSchema.optional(),
     avatarUrl: AvatarUrlSchema.nullable().optional(),
-    locale: z.string().trim().min(2).max(16).nullable().optional(),
-    timezone: z.string().trim().min(1).max(64).nullable().optional(),
+    locale: LocaleSchema.nullable().optional(),
+    timezone: TimezoneSchema.nullable().optional(),
   })
   .strict();
 export type UpdateProfileInput = z.infer<typeof UpdateProfileInput>;

@@ -2,6 +2,8 @@
 
 export { parseOrThrow, zodIssues, type ValidationReason } from './validation.js';
 
+export { isSafeText, safeText, type SafeTextOptions } from './text.js';
+
 export {
   PAGE_LIMIT_DEFAULT,
   PAGE_LIMIT_MAX,
@@ -134,6 +136,7 @@ export {
   PERMISSION_CATALOG,
   PERMISSION_GROUPS,
   PermissionSchema,
+  ProjectIdOrKeySchema,
   ROLE_ACTOR_TYPES,
   ReplaceGrantsInput,
   RoleActorSchema,

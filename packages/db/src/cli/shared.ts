@@ -1,10 +1,11 @@
 import { loadDotEnv } from '@orbit/core';
 import postgres, { type Sql } from 'postgres';
 
-import type { MigrationLogger } from '../migrations/runner.js';
+import type { CliLogger } from './reset-core.js';
 
-export const cliLogger: MigrationLogger = {
+export const cliLogger: CliLogger = {
   info: (message) => console.log(`[db] ${message}`),
+  warn: (message) => console.warn(`[db] UYARI: ${message}`),
 };
 
 /**

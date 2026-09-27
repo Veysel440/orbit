@@ -1,13 +1,19 @@
 import { ForbiddenError } from '@orbit/core';
 import { describe, expect, it } from 'vitest';
 
-import { RESET_DB_NAME_RE, assertResetDatabase, assertResetEnv } from '../../src/cli/reset-core.js';
+import {
+  ORBIT_REDIS_KEY_PATTERN,
+  RESET_DB_NAME_RE,
+  assertResetDatabase,
+  assertResetEnv,
+  resetRedisSkipReason,
+} from '../../src/cli/reset-core.js';
 
 /**
  * BL-22 (K-10): `db:reset` yalnızca dev/test DB'sini sıfırlar. Saf guard'lar: ortam (prod her durumda ret,
  * `ORBIT_CONFIRM_RESET` tam olarak `yes`) ve DB adı (`orbit_dev|orbit_test` + isteğe bağlı tek `_<a-z0-9>` son eki).
  * DB adı URL'den değil bağlantının `current_database()`'inden gelir — o yol integration'da
- * (`test/integration/reset.test.ts`).
+ * (`test/integration/reset.test.ts`). BG-42: Redis temizliği yalnızca `orbit:*` önekini tarar.
  */
 describe('db:reset guards (BL-22 / K-10)', () => {
   describe('assertResetDatabase', () => {
@@ -126,6 +132,68 @@ describe('db:reset guards (BL-22 / K-10)', () => {
 
       // Assert
       expect(act).not.toThrow();
+    });
+  });
+
+  describe('Redis key pattern (BG-42)', () => {
+    it('scans exactly the orbit:* prefix (not orbit* — orbitx:… belongs to someone else)', () => {
+      // Assert
+      expect(ORBIT_REDIS_KEY_PATTERN).toBe('orbit:*');
+    });
+  });
+
+  /**
+   * A5a review (security MEDIUM): `REDIS_URL` yalnızca yerel/compose Redis'ini gösteriyorsa temizlenir; TLS, parola ya da
+   * uzak host → atlama gerekçesi. Gerekçe loga yazılır: parola ve ham URL taşımaz (yalnızca host adı olabilir).
+   */
+  describe('resetRedisSkipReason (Redis target guard)', () => {
+    it.each([
+      ['TLS scheme', 'rediss://h'],
+      ['password without user', 'redis://:pw@localhost'],
+      ['user and password', 'redis://user:pw@localhost:6379'],
+      ['remote host', 'redis://cache.prod.internal:6379'],
+      ['unparseable URL', 'not a url'],
+      // A5a delta (security LOW): atlatma vektörleri — refactor gerilemesin (ör. `host` / yalnız `password` kontrolü)
+      ['userinfo-host confusion', 'redis://localhost@evil:6379'],
+      ['username only', 'redis://user@localhost'],
+      ['wildcard bind', 'redis://0.0.0.0:6379'],
+      ['loopback-looking DNS', 'redis://127.0.0.1.nip.io:6379'],
+      ['unix socket', 'unix:///tmp/redis.sock'],
+      ['IPv6 zone', 'redis://[fe80::1%25eth0]:6379'],
+      ['uppercase host', 'redis://LOCALHOST:6379'],
+      ['IPv4-mapped IPv6 loopback', 'redis://[::ffff:127.0.0.1]:6379'],
+    ])('returns a skip reason without the password or raw URL for %s', (_label, raw) => {
+      // Act
+      const reason = resetRedisSkipReason(raw);
+
+      // Assert
+      expect(typeof reason).toBe('string');
+      expect(reason).not.toContain('pw');
+      expect(reason).not.toContain(raw);
+    });
+
+    it.each([
+      ['localhost', 'redis://localhost:6379'],
+      ['loopback IPv4 with db index', 'redis://127.0.0.1:6379/15'],
+      ['loopback IPv6', 'redis://[::1]:6379'],
+      ['compose service name', 'redis://redis:6379'],
+    ])('returns null (clearable) for a local target: %s', (_label, raw) => {
+      // Act
+      const reason = resetRedisSkipReason(raw);
+
+      // Assert
+      expect(reason).toBeNull();
+    });
+
+    it.each([
+      ['undefined', undefined],
+      ['empty', ''],
+    ])('returns a skip reason when REDIS_URL is %s', (_label, raw) => {
+      // Act
+      const reason = resetRedisSkipReason(raw);
+
+      // Assert
+      expect(reason).toBe('REDIS_URL tanımlı değil');
     });
   });
 });

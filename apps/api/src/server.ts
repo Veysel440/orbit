@@ -1,5 +1,5 @@
 import { assertAppRole, assertSessionTimeouts, createDb } from '@orbit/db';
-import { createLogger } from '@orbit/logging';
+import { bootStep, createLogger } from '@orbit/logging';
 
 import { buildApp } from './app.js';
 import { createApiRedis, wireAuthz } from './authz.js';
@@ -24,13 +24,16 @@ const db = createDb({
   statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
   idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
 });
-// BL-23: rol RLS'e tabi mi (superuser/BYPASSRLS DSN'i boot'ta durdurur; relay gibi `db.db` yolları dahil)
-await assertAppRole(db);
+// BL-23: rol RLS'e tabi mi (superuser/BYPASSRLS DSN'i boot'ta durdurur; relay gibi `db.db` yolları dahil).
+// BG-15: hata ham sürücü metniyle değil, logger'dan (serializeError maskesi) geçip exit(1)
+await bootStep(log, 'assertAppRole', () => assertAppRole(db));
 // ADR-0005 E6: startup GUC'ları gerçekten indi mi (pooler/ops kayması) — uyuşmazlıkta boot durur
-await assertSessionTimeouts(db.sql, {
-  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
-  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
-});
+await bootStep(log, 'assertSessionTimeouts', () =>
+  assertSessionTimeouts(db.sql, {
+    statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+    idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+  }),
+);
 const { identity, cookies, identityHttp } = wireIdentity({ config, log });
 
 // authz L2 cache: fail-fast istemci; bağlantı hatası boot'u durdurmaz (fail-safe: DB fallback + warn).
@@ -49,20 +52,22 @@ const authz = wireAuthz({ config, log, identity, redis });
 // rate limit (ADR-0006): authz ile aynı fail-fast Redis istemcisi; kesintide in-memory yedek / auth 429
 const rateLimit = wireRateLimit(config, redis);
 
-const app = await buildApp({
-  loggerInstance: log,
-  deps: {
-    db,
-    identity,
-    authz,
-    cookies,
-    identityHttp,
-    trustProxy: config.TRUST_PROXY,
-    rateLimit,
-    // ADR-0005 E2: allowlist tam eşleşme (HSTS `cookies.secure`'dan türer — E3)
-    cors: { origins: config.CORS_ORIGINS },
-  },
-});
+const app = await bootStep(log, 'buildApp', () =>
+  buildApp({
+    loggerInstance: log,
+    deps: {
+      db,
+      identity,
+      authz,
+      cookies,
+      identityHttp,
+      trustProxy: config.TRUST_PROXY,
+      rateLimit,
+      // ADR-0005 E2: allowlist tam eşleşme (HSTS `cookies.secure`'dan türer — E3)
+      cors: { origins: config.CORS_ORIGINS },
+    },
+  }),
+);
 
 if (config.AUTH_DEV_LOGIN) {
   app.log.warn('AUTH_DEV_LOGIN açık: POST /auth/dev/login kayıtlı (yalnızca yerel geliştirme)');

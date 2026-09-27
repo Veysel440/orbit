@@ -1,7 +1,7 @@
 import { createAuthzConsumers, createRedisCacheStore } from '@orbit/authz';
 import { systemClock } from '@orbit/core';
 import { assertAppRole, assertSessionTimeouts, createDb } from '@orbit/db';
-import { createLogger } from '@orbit/logging';
+import { bootStep, createLogger } from '@orbit/logging';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 
@@ -48,13 +48,16 @@ const db = createDb({
   idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
 });
 
-// BL-23: rol RLS'e tabi mi (superuser/BYPASSRLS DSN'i boot'ta durdurur; relay gibi `db.db` yolları dahil)
-await assertAppRole(db);
+// BL-23: rol RLS'e tabi mi (superuser/BYPASSRLS DSN'i boot'ta durdurur; relay gibi `db.db` yolları dahil).
+// BG-15: hata ham sürücü metniyle değil, logger'dan (serializeError maskesi) geçip exit(1)
+await bootStep(log, 'assertAppRole', () => assertAppRole(db));
 // ADR-0005 E6: startup GUC'ları gerçekten indi mi (pooler/ops kayması) — uyuşmazlıkta boot durur
-await assertSessionTimeouts(db.sql, {
-  statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
-  idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
-});
+await bootStep(log, 'assertSessionTimeouts', () =>
+  assertSessionTimeouts(db.sql, {
+    statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+    idleInTransactionTimeoutMs: config.DB_IDLE_IN_TX_TIMEOUT_MS,
+  }),
+);
 if (config.REDIS_ALLOW_INSECURE && config.NODE_ENV === 'production') {
   log.warn(
     "REDIS_ALLOW_INSECURE=true: prod Redis parolasız/TLS'siz (yalnızca güvenilir özel ağ — ADR-0005 E5)",
@@ -143,10 +146,12 @@ const worker = new Worker(
 
 // Zamanlanmış işler (idempotent upsert; birden fazla instance aynı scheduler'ı paylaşır)
 const systemQueue = new Queue(QUEUES.system, { connection: bullConnection });
-await systemQueue.upsertJobScheduler(
-  IDENTITY_JOBS.purgeSessions,
-  { pattern: PURGE_SESSIONS_CRON },
-  { name: IDENTITY_JOBS.purgeSessions, data: {} },
+await bootStep(log, 'upsertJobScheduler', () =>
+  systemQueue.upsertJobScheduler(
+    IDENTITY_JOBS.purgeSessions,
+    { pattern: PURGE_SESSIONS_CRON },
+    { name: IDENTITY_JOBS.purgeSessions, data: {} },
+  ),
 );
 
 worker.on('ready', () => log.info({ queue: QUEUES.system }, 'bullmq worker ready'));

@@ -281,3 +281,24 @@ export function createLogger(options: CreateLoggerOptions): Logger {
 
 // `Logger` bilinçli olarak yeniden dışa açılmaz: port'lar `@orbit/core` `Logger`'ını kullanır (pino tipi modüllere sızmasın).
 export type { DestinationStream } from 'pino';
+
+// ---------- boot ----------
+
+/**
+ * Boot adımı (BG-15, BL-01 ailesi — sink: boot): `assertAppRole` / `assertSessionTimeouts` gibi top-level await
+ * adımları hata verirse ham sürücü hatası (`Failed query … params: …`) stderr'e basılmaz — `log.fatal({ err })`
+ * (`serializeError` maskesi) → `exit(1)`. CLI `fail()` (K-46) ile aynı ilke.
+ */
+export async function bootStep<T>(
+  log: Logger,
+  label: string,
+  fn: () => Promise<T>,
+  exit: (code: number) => never = (code) => process.exit(code),
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    log.fatal({ err }, `boot failed: ${label}`);
+    return exit(1);
+  }
+}

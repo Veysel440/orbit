@@ -1,4 +1,5 @@
 import { ConflictError, ValidationError, uuidv7 } from '@orbit/core';
+import { INVITED_MEMBER_DISPLAY_NAME } from '@orbit/contracts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -15,11 +16,13 @@ import {
 } from '../../src/domain/credentials.js';
 import { diffIds } from '../../src/domain/group.js';
 import {
+  assertAdminTransition,
   assertCanBeAdmin,
   assertNotLastAdmin,
   assertTransition,
   canTransition,
   countsAsActiveAdmin,
+  visibleProfile,
 } from '../../src/domain/membership.js';
 import { decideLink, isEmailVerified } from '../../src/domain/oidc-claims.js';
 import { joinWebUrl, sanitizeReturnTo } from '../../src/domain/return-to.js';
@@ -166,6 +169,31 @@ describe('membership rules', () => {
     expect(canTransition('active', 'invited')).toBe(false);
     expect(canTransition('invited', 'suspended')).toBe(false);
     expect(() => assertTransition('invited', 'suspended')).toThrow(ValidationError);
+  });
+
+  it('visibleProfile hides the real profile of an invited member (local part only for e-mail viewers)', () => {
+    const user = { name: 'Gerçek Ad', avatarUrl: 'https://cdn.example/a.png', email: 'zed@x.test' };
+    expect(visibleProfile('active', user, false)).toEqual({
+      name: 'Gerçek Ad',
+      avatarUrl: 'https://cdn.example/a.png',
+    });
+    expect(visibleProfile('suspended', user, false).name).toBe('Gerçek Ad');
+    expect(visibleProfile('invited', user, true)).toEqual({ name: 'zed', avatarUrl: null });
+    expect(visibleProfile('invited', user, false)).toEqual({
+      name: INVITED_MEMBER_DISPLAY_NAME,
+      avatarUrl: null,
+    });
+    expect(visibleProfile('invited', { ...user, email: null }, true).name).toBe(
+      INVITED_MEMBER_DISPLAY_NAME,
+    );
+  });
+
+  it('admin updates never move an invited member (activation is login / members.activate only)', () => {
+    expect(() => assertAdminTransition('invited', 'active')).toThrow(ValidationError);
+    expect(() => assertAdminTransition('invited', 'suspended')).toThrow(ValidationError);
+    expect(() => assertAdminTransition('active', 'suspended')).not.toThrow();
+    expect(() => assertAdminTransition('suspended', 'active')).not.toThrow();
+    expect(() => assertAdminTransition('active', 'invited')).toThrow(ValidationError);
   });
 
   it('protects the last active admin; service accounts never count', () => {

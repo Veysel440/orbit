@@ -215,6 +215,13 @@ export interface TenantDto {
   createdAt: string;
 }
 
+/**
+ * `invited` üyelik satırının görünen adı — e-postayı göremeyen aktör için (BL-55, K-05). Davetli kullanıcı global
+ * tablodan başka tenant'ın profilini taşıyabilir; gerçek ad/avatar yalnızca `active` sonrası görünür. E-postayı
+ * görebilen (tenant admin) yerel kısmı görür; yerel kısım da e-postanın parçası olduğu için burada gösterilmez.
+ */
+export const INVITED_MEMBER_DISPLAY_NAME = 'Davetli üye';
+
 export interface MemberDto {
   user: UserSummary & { email?: string | null };
   status: MembershipStatus;

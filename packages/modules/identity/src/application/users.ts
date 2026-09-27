@@ -7,13 +7,13 @@ import {
   type UserDto,
   type UserSummary,
 } from '@orbit/contracts';
-import type { GlobalExecutor } from '@orbit/db';
+import type { TenantTx } from '@orbit/db';
 
 import { csrfTokenFor } from '../domain/csrf.js';
 import { profileChanges } from '../domain/user.js';
 import type { AuthState } from './auth/types.js';
 import { assertCanWrite, isTenantAdmin, type CommandCtx } from './context.js';
-import { toUserDto, toUserSummary } from './dto.js';
+import { toMemberSummary, toUserDto, toUserSummary } from './dto.js';
 import { eventFrom } from './events.js';
 import type { IdentityDeps } from './ports.js';
 
@@ -68,15 +68,19 @@ export async function me(
   };
 }
 
-/** Görüntü verisi (ad/avatar) — M9 display resolver, M10, UI; canlı okunur (plan §8 notu). */
+/**
+ * Görüntü verisi (ad/avatar) — M9 display resolver, M10, UI; canlı okunur (plan §8 notu). Tenant tx'i içinde, yalnızca
+ * bu tenant'ın üyeleri (üye olmayan id dönmez); `invited` → sabit placeholder (BG-44, K-05). Görüntüleyene bağlı
+ * değil (çağıranın aktörü olmayabilir) → e-posta yerel kısmı da gösterilmez.
+ */
 export async function getDisplayMany(
   deps: IdentityDeps,
-  exec: GlobalExecutor,
+  tx: TenantTx,
   ids: readonly string[],
 ): Promise<UserSummary[]> {
   if (ids.length === 0) return [];
-  const users = await deps.repo.users.findManyByIds(exec, [...new Set(ids)]);
-  return users.map(toUserSummary);
+  const members = await deps.repo.members.findManyByUserIds(tx, [...new Set(ids)]);
+  return members.map((member) => toMemberSummary(member, false));
 }
 
 /** M4 `assignee = "ahmet"` çözümü: ad (admin için e-posta da) araması, yalnızca aktif üyeler, ≤ 20 sonuç. */

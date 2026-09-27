@@ -147,12 +147,6 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
         const lower = email.toLowerCase();
         return clone([...store.users.values()].find((u) => u.email === lower) ?? null);
       },
-      async findManyByIds(_exec, ids) {
-        return ids.flatMap((id) => {
-          const user = store.users.get(id);
-          return user ? [clone(user)] : [];
-        });
-      },
       async insert(_tx, user) {
         if (user.email && [...store.users.values()].some((u) => u.email === user.email)) {
           throw new ConflictError('Bu e-posta adresi zaten kayıtlı');
@@ -199,6 +193,14 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
         const user = member ? store.users.get(userId) : undefined;
         return member && user ? clone({ ...member, user }) : null;
       },
+      async findManyByUserIds(tx, userIds) {
+        const tenantId = tenantOf(tx);
+        return [...new Set(userIds)].flatMap((userId) => {
+          const member = store.members.get(`${tenantId}:${userId}`);
+          const user = member ? store.users.get(userId) : undefined;
+          return member && user ? [clone({ ...member, user })] : [];
+        });
+      },
       async insert(tx, membership) {
         const key = `${tenantOf(tx)}:${membership.userId}`;
         if (store.members.has(key)) throw new ConflictError('Kullanıcı zaten üye');
@@ -244,8 +246,8 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
           .filter((m) => (params.kind ? m.user.kind === params.kind : true))
           .filter((m) =>
             q
-              ? m.user.name.toLowerCase().includes(q) ||
-                (params.searchEmail === true && (m.user.email ?? '').includes(q))
+              ? (m.status !== 'invited' && m.user.name.toLowerCase().includes(q)) ||
+                (params.searchEmail === true && (m.user.email ?? '').toLowerCase().includes(q))
               : true,
           )
           .sort((a, b) => compareStrings(a.userId, b.userId))

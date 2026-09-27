@@ -59,6 +59,7 @@ export {
   GroupInput,
   GroupMemberInput,
   IDENTITY_EVENTS,
+  INVITED_MEMBER_DISPLAY_NAME,
   InviteMemberInput,
   MembersListQuery,
   NameSchema,

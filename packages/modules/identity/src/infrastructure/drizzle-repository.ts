@@ -248,14 +248,6 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .limit(1);
         return row ? toUser(row) : null;
       },
-      async findManyByIds(exec: GlobalExecutor, ids) {
-        if (ids.length === 0) return [];
-        const rows = await drizzleExecutor(exec)
-          .select()
-          .from(users)
-          .where(inArray(users.id, [...ids]));
-        return rows.map(toUser);
-      },
       insert: (tx, user) =>
         translatePgErrors(
           async () => {
@@ -315,6 +307,16 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .limit(1);
         return row ? { ...toMembership(row.member), user: toUser(row.user) } : null;
       },
+      // PK (tenant_id, user_id) üzerinden `= ANY`; users_pkey join
+      async findManyByUserIds(tx, userIds) {
+        if (userIds.length === 0) return [];
+        const rows = await drizzleTx(tx)
+          .select({ member: tenantMembers, user: users })
+          .from(tenantMembers)
+          .innerJoin(users, eq(users.id, tenantMembers.userId))
+          .where(and(forTenant(tenantMembers, tx), inArray(tenantMembers.userId, [...userIds])));
+        return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
+      },
       insert: (tx, membership) =>
         translatePgErrors(
           async () => {
@@ -344,11 +346,9 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         if (params.kind) conditions.push(eq(users.kind, params.kind));
         if (params.q) {
           const pattern = likePattern(params.q);
-          conditions.push(
-            params.searchEmail
-              ? or(ilike(users.name, pattern), ilike(users.email, pattern))
-              : ilike(users.name, pattern),
-          );
+          // davetli satırın gerçek adı aranmaz (BL-55): görünmeyen ad aramayla keşfedilmesin
+          const byName = and(ne(tenantMembers.status, 'invited'), ilike(users.name, pattern));
+          conditions.push(params.searchEmail ? or(byName, ilike(users.email, pattern)) : byName);
         }
         if (params.afterUserId) {
           conditions.push(gt(tenantMembers.userId, params.afterUserId));

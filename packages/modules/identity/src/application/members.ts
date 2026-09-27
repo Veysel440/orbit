@@ -12,9 +12,9 @@ import {
 
 import {
   activationPatch,
+  assertAdminTransition,
   assertCanBeAdmin,
   assertNotLastAdmin,
-  assertTransition,
   countsAsActiveAdmin,
   type Membership,
 } from '../domain/membership.js';
@@ -36,7 +36,10 @@ async function requireMember(
   return member;
 }
 
-/** Davet: kullanıcı yoksa yaratılır (placeholder ad), üyelik `invited`; mevcut üye → 409. */
+/**
+ * Davet: kullanıcı yoksa yaratılır (placeholder ad), üyelik `invited`; mevcut üye → 409. Yanıt, kullanıcı yeni de
+ * olsa başka tenant'ta var da olsa aynı biçimde placeholder profil taşır (`toMemberDto`, BL-55).
+ */
 export async function inviteMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
@@ -137,7 +140,7 @@ export async function updateMember(
   if (nextStatus === member.status && nextAdmin === member.isTenantAdmin) {
     return toMemberDto(member, true);
   }
-  if (nextStatus !== member.status) assertTransition(member.status, nextStatus);
+  if (nextStatus !== member.status) assertAdminTransition(member.status, nextStatus);
   if (nextAdmin && !member.isTenantAdmin) assertCanBeAdmin(member.user.kind);
 
   const wasActiveAdmin = countsAsActiveAdmin(member, member.user.kind);

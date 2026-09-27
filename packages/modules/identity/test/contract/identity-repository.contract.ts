@@ -788,5 +788,120 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       // Assert
       expect(listed.map((token) => token.name)).toEqual(['a5', 'a3', 'a1']);
     },
+
+    // ===== BL-55 (K-05): davetli satırın gerçek adı aranamaz =====
+
+    'members.list: q never matches an invited row by its real name; only by email when searchEmail':
+      async (env) => {
+        // Arrange — davetli: global users'ta gerçek adı olan kullanıcı; aktif: aynı sözcüğü adında taşıyan üye.
+        await seedTenant(env);
+        const ns = contractNamespace(env.tenantId);
+        const invitee: User = { ...userRecord(ns, 'zed'), name: 'Hidden Person' };
+        const active: User = { ...userRecord(ns, 'ann'), name: 'Hidden Ann' };
+        await env.inTenant((tx) => env.repo.users.insert(tx, invitee));
+        await env.inTenant((tx) => env.repo.users.insert(tx, active));
+        await seedMembership(env, invitee, env.tenantId, { status: 'invited', joinedAt: null });
+        await seedMembership(env, active);
+        const search = (q: string, searchEmail: boolean) =>
+          env.inTenant(async (tx) =>
+            (await env.repo.members.list(tx, { q, searchEmail, limit: 10 })).map((m) => m.userId),
+          );
+
+        // Act
+        const result = {
+          nameWithoutEmail: await search('Hidden', false),
+          nameWithEmail: await search('Hidden', true),
+          localPartWithoutEmail: await search('zed', false),
+          localPartWithEmail: await search('zed', true),
+          // ILIKE: e-posta araması da büyük/küçük harf duyarsız (fake ↔ PG aynı sözleşme)
+          upperLocalPartWithEmail: await search('ZED', true),
+        };
+
+        // Assert
+        expect(result).toEqual({
+          nameWithoutEmail: [active.id],
+          nameWithEmail: [active.id],
+          localPartWithoutEmail: [],
+          localPartWithEmail: [invitee.id],
+          upperLocalPartWithEmail: [invitee.id],
+        });
+      },
+
+    // fake ↔ PG: PG `ILIKE` saklanan e-postanın harfine bakmaz; fake e-postayı küçültmeden `includes` yapar. DB'de
+    // küçük harf CHECK'i yok (yalnızca `users_email` lower() index'i) → karışık harfli e-posta yazılabilir.
+    'members.list: searchEmail matches a stored mixed-case e-mail case-insensitively': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const ns = contractNamespace(env.tenantId);
+      const user: User = { ...userRecord(ns, 'zed'), email: `Zed@${ns}.test` };
+      await env.inTenant((tx) => env.repo.users.insert(tx, user));
+      await seedMembership(env, user);
+
+      // Act
+      const found = await env.inTenant(async (tx) =>
+        (await env.repo.members.list(tx, { q: 'zed@', searchEmail: true, limit: 10 })).map(
+          (m) => m.userId,
+        ),
+      );
+
+      // Assert
+      expect(found).toEqual([user.id]);
+    },
+
+    // ===== BG-44: görüntü verisi tenant bağlamında (global users okuması kalkar) =====
+
+    "members.findManyByUserIds: returns this tenant's memberships (every status) joined with the user; another tenant's user and unknown ids are absent":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const active = await seedUser(env, 'ann');
+        const invited = await seedUser(env, 'zed');
+        const suspended = await seedUser(env, 'sam');
+        const activeRow = await seedMembership(env, active);
+        const invitedRow = await seedMembership(env, invited, env.tenantId, {
+          status: 'invited',
+          joinedAt: null,
+        });
+        const suspendedRow = await seedMembership(env, suspended, env.tenantId, {
+          status: 'suspended',
+          suspendedAt: NOW,
+        });
+        const outsider = await seedMember(env, 'carol', tenantB);
+        const unknownId = uuidv7();
+
+        // Act
+        const rows = await env.inTenant((tx) =>
+          env.repo.members.findManyByUserIds(tx, [
+            active.id,
+            invited.id,
+            suspended.id,
+            outsider.id,
+            unknownId,
+          ]),
+        );
+
+        // Assert — sıra sözleşmenin parçası değil
+        expect([...rows].sort((a, b) => (a.userId < b.userId ? -1 : 1))).toEqual([
+          { ...activeRow, user: active },
+          { ...invitedRow, user: invited },
+          { ...suspendedRow, user: suspended },
+        ]);
+      },
+
+    'members.findManyByUserIds: an empty id list returns []': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      await seedMember(env, 'ann');
+
+      // Act
+      const rows = await env.inTenant((tx) => env.repo.members.findManyByUserIds(tx, []));
+
+      // Assert
+      expect(rows).toEqual([]);
+    },
   },
 );

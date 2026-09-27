@@ -8,6 +8,7 @@ import type {
 } from '@orbit/contracts';
 
 import type { Group } from '../domain/group.js';
+import { visibleProfile } from '../domain/membership.js';
 import type { Tenant } from '../domain/tenant.js';
 import type { User } from '../domain/user.js';
 import type { ApiTokenRecord, MemberWithUser } from './ports.js';
@@ -26,8 +27,17 @@ export function toUserDto(user: User, includeEmail: boolean): UserDto {
   };
 }
 
+/** Üyelik bağlamında görünen özet: `invited` satırı gerçek profili taşımaz (`visibleProfile`, K-05). */
+export function toMemberSummary(member: MemberWithUser, canSeeEmail: boolean): UserSummary {
+  return {
+    id: member.user.id,
+    ...visibleProfile(member.status, member.user, canSeeEmail),
+    kind: member.user.kind,
+  };
+}
+
 export function toMemberDto(member: MemberWithUser, includeEmail: boolean): MemberDto {
-  const user: MemberDto['user'] = toUserSummary(member.user);
+  const user: MemberDto['user'] = toMemberSummary(member, includeEmail);
   if (includeEmail) user.email = member.user.email;
   return {
     user,

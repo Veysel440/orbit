@@ -1,5 +1,11 @@
 import { ConflictError, ValidationError } from '@orbit/core';
-import type { MembershipStatus, UserKind } from '@orbit/contracts';
+import {
+  INVITED_MEMBER_DISPLAY_NAME,
+  type MembershipStatus,
+  type UserKind,
+} from '@orbit/contracts';
+
+import { displayNameFor, type User } from './user.js';
 
 export interface Membership {
   tenantId: string;
@@ -31,6 +37,38 @@ export function assertTransition(from: MembershipStatus, to: MembershipStatus): 
       { path: 'status', message: `${from} → ${to} geçişine izin verilmez` },
     ]);
   }
+}
+
+/**
+ * Üye satırının görünen profili (K-05; BL-55, BG-44): kullanıcı tenant'lar arası global olduğu için `invited` satır
+ * gerçek profili taşımaz — başka tenant'taki ad/avatar sızmasın, davet yanıtı hesap kehaneti olmasın. E-postayı
+ * görebilen yerel kısmı, göremeyen sabit placeholder'ı görür; gerçek profil ilk girişte (`active`) açılır.
+ */
+export function visibleProfile(
+  status: MembershipStatus,
+  user: Pick<User, 'name' | 'avatarUrl' | 'email'>,
+  canSeeEmail: boolean,
+): { name: string; avatarUrl: string | null } {
+  if (status !== 'invited') return { name: user.name, avatarUrl: user.avatarUrl };
+  const name =
+    canSeeEmail && user.email !== null
+      ? displayNameFor(null, user.email)
+      : INVITED_MEMBER_DISPLAY_NAME;
+  return { name, avatarUrl: null };
+}
+
+/**
+ * Yönetici güncellemesi (`members.update`): davetli bu yoldan hiçbir duruma geçmez — aktivasyon yalnızca ilk girişte
+ * ya da `members.activate` ile (`activationPatch`, `joinedAt`). Aksi hâlde admin davetliyi aktif yapıp başka tenant'taki
+ * gerçek profili açardı (BL-55 yan yolu, A4 review).
+ */
+export function assertAdminTransition(from: MembershipStatus, to: MembershipStatus): void {
+  if (from === 'invited') {
+    throw new ValidationError('Davetli üye yalnızca ilk girişte aktifleşir', [
+      { path: 'status', message: `${from} → ${to} bu yoldan yapılmaz` },
+    ]);
+  }
+  assertTransition(from, to);
 }
 
 /** Sayıma dahil "aktif admin": status active + is_tenant_admin + servis hesabı değil. */

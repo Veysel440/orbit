@@ -1,5 +1,10 @@
 import { ForbiddenError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
-import { API_TOKEN_MAX_TTL_MS, IDENTITY_EVENTS } from '@orbit/contracts';
+import {
+  API_TOKEN_MAX_TTL_MS,
+  IDENTITY_EVENTS,
+  INVITED_MEMBER_DISPLAY_NAME,
+  type MemberDto,
+} from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { API_TOKEN_LIMIT_PER_USER } from '../../src/domain/api-token.js';
@@ -323,6 +328,465 @@ describe('members.activate', () => {
     await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
     await expect(attempt).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(world.outbox.events).toEqual([]);
+  });
+});
+
+/**
+ * BL-55 (K-05) — davet profil placeholder'ı. `users` global: davet `findByEmail` ile BAŞKA tenant'taki mevcut
+ * kullanıcıyı bulur; `invited` satırın DTO'su o kullanıcının gerçek adını/avatarını taşımamalı (tenant'lar arası
+ * profil sızıntısı + "bu e-posta başka yerde hesap sahibi mi" kehaneti). Kural:
+ *  - e-postayı görebilen (tenant admin; `getMember`'da kendisi): ad = e-postanın yerel kısmı, avatar null, e-posta var
+ *  - göremeyen (admin olmayan üye): ad = `INVITED_MEMBER_DISPLAY_NAME`, avatar null, e-posta yok
+ *  - `q`: admin olmayanın q'su davetliyi hiç eşleştirmez; admin'in q'su davetlide yalnızca e-postayla eşleşir
+ * Aktif satırlar değişmez.
+ */
+describe('members: invited profile placeholder (BL-55)', () => {
+  const INVITEE_EMAIL = 'zed@elsewhere.test';
+  const INVITEE_LOCAL_PART = 'zed';
+  const REAL_NAME = 'Gerçek Ad';
+  const REAL_AVATAR = 'https://cdn.example/real.png';
+  const INVITED_AT = '2026-09-15T09:00:00.000Z';
+
+  /** Başka tenant'ta aktif üye olan mevcut kullanıcı (global `users`): gerçek ad + https avatar. */
+  function addUserOfAnotherTenant(world: ReturnType<typeof createWorld>): string {
+    const now = world.clock.now();
+    const otherTenantId = uuidv7();
+    const userId = uuidv7();
+    world.store.tenants.set(otherTenantId, {
+      id: otherTenantId,
+      slug: 'globex',
+      name: 'Globex',
+      plan: 'free',
+      settings: {},
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    });
+    world.store.users.set(userId, {
+      id: userId,
+      kind: 'user',
+      email: INVITEE_EMAIL,
+      name: REAL_NAME,
+      avatarUrl: REAL_AVATAR,
+      locale: null,
+      timezone: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    world.store.members.set(`${otherTenantId}:${userId}`, {
+      tenantId: otherTenantId,
+      userId,
+      status: 'active',
+      isTenantAdmin: false,
+      invitedBy: null,
+      invitedAt: now,
+      joinedAt: now,
+      suspendedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return userId;
+  }
+
+  /** acme: admin alice + aktif üye bob; başka tenant'taki kullanıcı acme'ye `name: 'zzz'` ile davet edilir. */
+  async function arrange() {
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const bob = world.addUser({ email: 'bob@acme.test', name: 'Bob' });
+    const inviteeId = addUserOfAnotherTenant(world);
+    const invited = await world.identity.members.invite(world.ctxFor(admin), {
+      email: 'Zed@Elsewhere.test',
+      name: 'zzz',
+    });
+    return { world, admin, bob, inviteeId, invited };
+  }
+
+  /** E-postayı görebilenin gördüğü davetli profili. */
+  const emailVisibleView = (id: string, email = INVITEE_EMAIL): MemberDto['user'] => ({
+    id,
+    name: email.split('@')[0]!,
+    avatarUrl: null,
+    kind: 'user',
+    email,
+  });
+
+  /** E-postayı göremeyenin gördüğü davetli profili (e-posta anahtarı hiç yok). */
+  const hiddenView = (id: string): MemberDto['user'] => ({
+    id,
+    name: INVITED_MEMBER_DISPLAY_NAME,
+    avatarUrl: null,
+    kind: 'user',
+  });
+
+  const idsOf = (page: { items: MemberDto[] }) => page.items.map((m) => m.user.id);
+
+  it("the placeholder constant is exported from @orbit/contracts as 'Davetli üye'", () => {
+    // Arrange + Act + Assert — sabit sözleşmenin parçası (web de aynı metni gösterir)
+    expect(INVITED_MEMBER_DISPLAY_NAME).toBe('Davetli üye');
+  });
+
+  it("inviting an existing user of another tenant answers with the e-mail local part and a null avatar — neither the real profile nor the supplied name 'zzz'", async () => {
+    // Arrange + Act
+    const { inviteeId, invited } = await arrange();
+
+    // Assert
+    expect(invited).toEqual({
+      user: emailVisibleView(inviteeId),
+      status: 'invited',
+      isTenantAdmin: false,
+      invitedAt: INVITED_AT,
+      joinedAt: null,
+      suspendedAt: null,
+    });
+  });
+
+  it('inviting a brand-new e-mail with a supplied name answers in the same placeholder shape (local part, null avatar): existing and new accounts are indistinguishable', async () => {
+    // Arrange
+    const world = createWorld();
+    const admin = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+
+    // Act
+    const invited = await world.identity.members.invite(world.ctxFor(admin), {
+      email: 'newbie@acme.test',
+      name: 'zzz',
+    });
+
+    // Assert
+    expect(invited.user).toEqual(emailVisibleView(invited.user.id, 'newbie@acme.test'));
+  });
+
+  it('a tenant admin listing members sees the invited row as local part + null avatar + e-mail; the active row keeps its real profile', async () => {
+    // Arrange
+    const { world, admin, bob, inviteeId } = await arrange();
+
+    // Act
+    const page = await world.identity.members.list(world.ctxFor(admin), {});
+
+    // Assert
+    const byId = new Map(page.items.map((m) => [m.user.id, m.user]));
+    expect({ invited: byId.get(inviteeId), active: byId.get(bob) }).toEqual({
+      invited: emailVisibleView(inviteeId),
+      active: { id: bob, name: 'Bob', avatarUrl: null, kind: 'user', email: 'bob@acme.test' },
+    });
+  });
+
+  it('a tenant admin reading the invited member sees local part + null avatar + e-mail', async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+
+    // Act
+    const member = await world.identity.members.get(world.ctxFor(admin), inviteeId);
+
+    // Assert
+    expect(member.user).toEqual(emailVisibleView(inviteeId));
+  });
+
+  it('the invitee reading its own membership sees local part + null avatar + its e-mail (not the profile of the other tenant)', async () => {
+    // Arrange
+    const { world, inviteeId } = await arrange();
+
+    // Act
+    const member = await world.identity.members.get(world.ctxFor(inviteeId), inviteeId);
+
+    // Assert
+    expect(member.user).toEqual(emailVisibleView(inviteeId));
+  });
+
+  it('a non-admin member listing members sees the invited row as INVITED_MEMBER_DISPLAY_NAME with a null avatar and no e-mail key', async () => {
+    // Arrange
+    const { world, bob, inviteeId } = await arrange();
+
+    // Act
+    const page = await world.identity.members.list(world.ctxFor(bob), {});
+
+    // Assert
+    const invitedRow = page.items.find((m) => m.user.id === inviteeId);
+    expect(invitedRow?.user).toEqual(hiddenView(inviteeId));
+    expect(invitedRow?.user).not.toHaveProperty('email');
+  });
+
+  it('a non-admin member reading the invited member sees INVITED_MEMBER_DISPLAY_NAME with a null avatar and no e-mail key', async () => {
+    // Arrange
+    const { world, bob, inviteeId } = await arrange();
+
+    // Act
+    const member = await world.identity.members.get(world.ctxFor(bob), inviteeId);
+
+    // Assert
+    expect(member.user).toEqual(hiddenView(inviteeId));
+    expect(member.user).not.toHaveProperty('email');
+  });
+
+  it('a non-admin member listing group members sees the invited member as INVITED_MEMBER_DISPLAY_NAME with a null avatar and no e-mail key', async () => {
+    // Arrange
+    const { world, admin, bob, inviteeId } = await arrange();
+    const group = await world.identity.groups.create(world.ctxFor(admin), { name: 'qa' });
+    await world.identity.groups.setMembers(world.ctxFor(admin), group.id, {
+      userIds: [bob, inviteeId],
+    });
+
+    // Act
+    const page = await world.identity.groups.listMembers(world.ctxFor(bob), group.id);
+
+    // Assert
+    const invitedRow = page.items.find((m) => m.user.id === inviteeId);
+    expect(invitedRow?.user).toEqual(hiddenView(inviteeId));
+    expect(invitedRow?.user).not.toHaveProperty('email');
+  });
+
+  it('a tenant admin listing group members sees the invited member as local part + null avatar + e-mail', async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+    const group = await world.identity.groups.create(world.ctxFor(admin), { name: 'qa' });
+    await world.identity.groups.addMember(world.ctxFor(admin), group.id, inviteeId);
+
+    // Act
+    const page = await world.identity.groups.listMembers(world.ctxFor(admin), group.id);
+
+    // Assert
+    expect(page.items.map((m) => m.user)).toEqual([emailVisibleView(inviteeId)]);
+  });
+
+  it("a non-admin member's q never matches the invited row: neither by the e-mail local part nor by the real name", async () => {
+    // Arrange
+    const { world, bob } = await arrange();
+
+    // Act
+    const byLocalPart = await world.identity.members.list(world.ctxFor(bob), {
+      q: INVITEE_LOCAL_PART,
+    });
+    const byRealName = await world.identity.members.list(world.ctxFor(bob), { q: 'Gerçek' });
+
+    // Assert
+    expect({ byLocalPart: idsOf(byLocalPart), byRealName: idsOf(byRealName) }).toEqual({
+      byLocalPart: [],
+      byRealName: [],
+    });
+  });
+
+  it("a tenant admin's q does not match the invited row by its real name", async () => {
+    // Arrange
+    const { world, admin } = await arrange();
+
+    // Act
+    const page = await world.identity.members.list(world.ctxFor(admin), { q: 'Gerçek' });
+
+    // Assert
+    expect(idsOf(page)).toEqual([]);
+  });
+
+  it("a tenant admin's q matches the invited row through its e-mail (local part)", async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+
+    // Act
+    const page = await world.identity.members.list(world.ctxFor(admin), {
+      q: INVITEE_LOCAL_PART,
+    });
+
+    // Assert
+    expect(idsOf(page)).toEqual([inviteeId]);
+  });
+
+  it("active rows are unchanged: a non-admin sees an active member's real name and avatar and finds it by name", async () => {
+    // Arrange
+    const { world, bob } = await arrange();
+    const carol = world.addUser({ email: 'carol@acme.test', name: 'Carol Real' });
+    world.store.users.get(carol)!.avatarUrl = 'https://cdn.example/carol.png';
+
+    // Act
+    const page = await world.identity.members.list(world.ctxFor(bob), { q: 'Carol' });
+
+    // Assert
+    expect(page.items.map((m) => m.user)).toEqual([
+      { id: carol, name: 'Carol Real', avatarUrl: 'https://cdn.example/carol.png', kind: 'user' },
+    ]);
+  });
+
+  // Güvenlik MEDIUM (BL-55 yan yolu): admin `update { status: 'active' }` ile davetliyi login beklemeden aktif
+  // yapıp gerçek profili (başka tenant'taki ad/avatar) açığa çıkarabiliyordu. `invited → active` yalnızca login
+  // (ve seed/CLI `members.activate`) yolundan; `update` bu geçişi reddeder.
+  it("a tenant admin updating an invitee to status 'active' gets ValidationError (VALIDATION); the row stays invited and nothing is published", async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+    const before = { ...world.store.members.get(`${world.tenantId}:${inviteeId}`)! };
+    world.outbox.clear();
+
+    // Act
+    const attempt = world.identity.members.update(world.ctxFor(admin), inviteeId, {
+      status: 'active',
+    });
+
+    // Assert
+    await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+    await expect(attempt).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect(world.store.members.get(`${world.tenantId}:${inviteeId}`)).toEqual(before);
+    expect(world.outbox.events).toEqual([]);
+  });
+
+  it("after the rejected 'active' update the invitee is still shown as the placeholder (local part, null avatar)", async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+    await world.identity.members
+      .update(world.ctxFor(admin), inviteeId, { status: 'active' })
+      .catch(() => undefined);
+
+    // Act
+    const member = await world.identity.members.get(world.ctxFor(admin), inviteeId);
+
+    // Assert
+    expect({ status: member.status, user: member.user }).toEqual({
+      status: 'invited',
+      user: emailVisibleView(inviteeId),
+    });
+  });
+
+  it('changing only isTenantAdmin of an invitee is still allowed: status stays invited, the flag flips, the placeholder is returned', async () => {
+    // Arrange
+    const { world, admin, inviteeId } = await arrange();
+
+    // Act
+    const updated = await world.identity.members.update(world.ctxFor(admin), inviteeId, {
+      isTenantAdmin: true,
+    });
+
+    // Assert
+    expect({
+      status: updated.status,
+      isTenantAdmin: updated.isTenantAdmin,
+      user: updated.user,
+      stored: world.store.members.get(`${world.tenantId}:${inviteeId}`)?.status,
+    }).toEqual({
+      status: 'invited',
+      isTenantAdmin: true,
+      user: emailVisibleView(inviteeId),
+      stored: 'invited',
+    });
+  });
+
+  /**
+   * BG-44 — `users.getDisplayMany(tx, ids)` tenant bağlamında: yalnızca bu tenant'ın üyeleri (her durum) döner;
+   * davetli satır HER ZAMAN sabit placeholder (display resolver'ın aktörü olmayabilir → görüntüleyene bağlı değil);
+   * başka tenant'ın kullanıcısı / bilinmeyen id sonuçta yok. Bugün global `users` okuması: gerçek profil + üye olmayan.
+   */
+  describe('users.getDisplayMany (BG-44)', () => {
+    /** Yalnızca başka bir tenant'ta üye olan kullanıcı (bu tenant'ta üyeliği yok). */
+    function addOutsider(world: ReturnType<typeof createWorld>): string {
+      const now = world.clock.now();
+      const tenantId = uuidv7();
+      const userId = uuidv7();
+      world.store.tenants.set(tenantId, {
+        id: tenantId,
+        slug: 'initech',
+        name: 'Initech',
+        plan: 'free',
+        settings: {},
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      });
+      world.store.users.set(userId, {
+        id: userId,
+        kind: 'user',
+        email: 'outsider@initech.test',
+        name: 'Outsider Real',
+        avatarUrl: 'https://cdn.example/outsider.png',
+        locale: null,
+        timezone: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      world.store.members.set(`${tenantId}:${userId}`, {
+        tenantId,
+        userId,
+        status: 'active',
+        isTenantAdmin: false,
+        invitedBy: null,
+        invitedAt: now,
+        joinedAt: now,
+        suspendedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return userId;
+    }
+
+    it('an active member (human or service account) is returned with its real name, avatar and kind', async () => {
+      // Arrange
+      const { world, admin, bob } = await arrange();
+      world.store.users.get(bob)!.avatarUrl = 'https://cdn.example/bob.png';
+      const svc = await world.identity.serviceAccounts.create(world.ctxFor(admin), {
+        name: 'ci-bot',
+      });
+
+      // Act
+      const summaries = await world.identity.users.getDisplayMany(world.ctxFor(bob).tx, [
+        bob,
+        svc.user.id,
+      ]);
+
+      // Assert
+      expect([...summaries].sort((a, b) => (a.id < b.id ? -1 : 1))).toEqual([
+        { id: bob, name: 'Bob', avatarUrl: 'https://cdn.example/bob.png', kind: 'user' },
+        { id: svc.user.id, name: 'ci-bot', avatarUrl: null, kind: 'service' },
+      ]);
+    });
+
+    it("an invitee whose global user has another tenant's real profile is returned as INVITED_MEMBER_DISPLAY_NAME with a null avatar (kind kept)", async () => {
+      // Arrange
+      const { world, admin, inviteeId } = await arrange();
+
+      // Act — tutamak admin'inki: admin bile e-posta/yerel kısım görmez (görüntüleyene bağlı değil)
+      const summaries = await world.identity.users.getDisplayMany(world.ctxFor(admin).tx, [
+        inviteeId,
+      ]);
+
+      // Assert
+      expect(summaries).toEqual([
+        { id: inviteeId, name: INVITED_MEMBER_DISPLAY_NAME, avatarUrl: null, kind: 'user' },
+      ]);
+    });
+
+    it('a user who is a member only of another tenant is absent (no cross-tenant profile read)', async () => {
+      // Arrange
+      const { world, bob } = await arrange();
+      const outsider = addOutsider(world);
+
+      // Act
+      const summaries = await world.identity.users.getDisplayMany(world.ctxFor(bob).tx, [
+        outsider,
+        bob,
+      ]);
+
+      // Assert
+      expect(summaries.map((s) => s.id)).toEqual([bob]);
+    });
+
+    it('a repeated id is returned once', async () => {
+      // Arrange
+      const { world, bob } = await arrange();
+
+      // Act
+      const summaries = await world.identity.users.getDisplayMany(world.ctxFor(bob).tx, [
+        bob,
+        bob,
+        bob,
+      ]);
+
+      // Assert
+      expect(summaries.map((s) => s.id)).toEqual([bob]);
+    });
+
+    it('an empty id list returns []', async () => {
+      // Arrange
+      const { world, bob } = await arrange();
+
+      // Act
+      const summaries = await world.identity.users.getDisplayMany(world.ctxFor(bob).tx, []);
+
+      // Assert
+      expect(summaries).toEqual([]);
+    });
   });
 });
 

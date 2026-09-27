@@ -70,7 +70,10 @@ export interface MembersListParams {
   status?: MembershipStatus;
   /** `users.kind` süzgeci (servis hesapları listesi). */
   kind?: UserKind;
-  /** ad (ve `searchEmail` ise e-posta) içinde arama (ILIKE). */
+  /**
+   * ad (ve `searchEmail` ise e-posta) içinde arama (ILIKE). `invited` satırın adı aranmaz (BL-55: DTO'da gerçek ad
+   * görünmez) — davetli yalnızca e-postayla (`searchEmail`) eşleşir.
+   */
   q?: string;
   /**
    * E-posta sütunu aramaya dahil mi — yalnızca e-postayı görebilen aktör için `true`: gizli e-posta
@@ -123,7 +126,6 @@ export interface IdentityRepository {
   users: {
     findById(exec: GlobalExecutor, id: string): Promise<User | null>;
     findByEmail(exec: GlobalExecutor, email: string): Promise<User | null>;
-    findManyByIds(exec: GlobalExecutor, ids: readonly string[]): Promise<User[]>;
     insert(tx: TenantTx, user: User): Promise<void>;
     update(
       tx: TenantTx,
@@ -142,6 +144,11 @@ export interface IdentityRepository {
   };
   members: {
     find(tx: TenantTx, userId: string): Promise<MemberWithUser | null>;
+    /**
+     * Bu tenant'ın verilen kullanıcılara ait üyelikleri (her durum), kullanıcıyla join; üye olmayan / başka tenant'ın
+     * kullanıcısı dönmez (BG-44 — görüntü verisi global `users`'tan değil üyelikten okunur). Sıra vaat edilmez.
+     */
+    findManyByUserIds(tx: TenantTx, userIds: readonly string[]): Promise<MemberWithUser[]>;
     insert(tx: TenantTx, membership: Membership): Promise<void>;
     update(
       tx: TenantTx,

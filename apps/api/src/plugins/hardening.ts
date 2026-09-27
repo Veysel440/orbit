@@ -1,7 +1,7 @@
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import { CSRF_HEADER_NAME, RATE_LIMIT_HEADERS, REQUEST_ID_HEADER } from '@orbit/contracts';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
 
 /**
@@ -64,7 +64,8 @@ const CORS_MAX_AGE_SECONDS = 600;
 /**
  * CORS allowlist (E2): listede olmayan origin → CORS başlıkları yok (istek yine işlenir; tarayıcı yanıtı
  * okuyamaz; tarayıcı dışı istemciler origin'siz çalışır). `credentials: true` (çerez), `Vary: Origin`.
- * Preflight: `@fastify/cors` `onRequest`'te 204 ile erken döner → authenticate/rate-limit görmez.
+ * Preflight: allowlist'teki origin'in preflight'ı `@fastify/cors` `onRequest`'te 204 ile erken döner; allowlist dışı /
+ * origin'siz `OPTIONS` 404'e düşer. Kimlik/limit/tenant'ın hangi istekleri atladığı `pipeline.ts`'te (BL-132).
  */
 async function corsAllowlistPlugin(app: FastifyInstance, options: CorsOptions): Promise<void> {
   const allowed = new Set(options.origins);
@@ -83,14 +84,3 @@ async function corsAllowlistPlugin(app: FastifyInstance, options: CorsOptions): 
 }
 
 export const corsAllowlist = fp(corsAllowlistPlugin, { name: 'cors-allowlist' });
-
-/**
- * Kimlik/limit/tenant plugin'lerinin atladığı istekler: bilinmeyen route (404 handler kimlik istemez) ve
- * `OPTIONS`. `@fastify/cors` bir `OPTIONS *` catch-all route'u kaydeder: allowlist'teki origin'in preflight'ı
- * onRequest'te 204 ile biter; allowlist DIŞI ya da origin'siz `OPTIONS` ise hook zincirinden geçip
- * `callNotFound()`'a düşer — kimlik/limit/tenant istemeden **404** olmalı (401 değil; sözleşme
- * `hardening-headers.test.ts`'te sabit).
- */
-export function isPreflightPassthrough(request: FastifyRequest): boolean {
-  return request.is404 || request.method === 'OPTIONS';
-}

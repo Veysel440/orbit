@@ -14,6 +14,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastif
 import { authenticate } from './plugins/authenticate.js';
 import { errorMapper } from './plugins/error-mapper.js';
 import { corsAllowlist, securityHeaders, type CorsOptions } from './plugins/hardening.js';
+import { optionsRouteGuard } from './plugins/pipeline.js';
 import { rateLimit, type RateLimitOptions } from './plugins/rate-limit.js';
 import { tenantContext } from './plugins/tenant-context.js';
 import { healthRoutes } from './routes/health.js';
@@ -62,7 +63,7 @@ export const CONNECTION_TIMEOUT_MS = 75_000;
 
 /**
  * Composition root. Sıra (M7 request pipeline'ı, docs/modules/M7-identity.plan.md §9.1 + M7-P4 §3.4):
- *   1. error-mapper  2. helmet (E3)  3. cors (E2; preflight erken 204)  4. cookie  5. authenticate (onRequest; CSRF E1)
+ *   0. optionsRouteGuard (onRoute; BL-132)  1. error-mapper  2. helmet (E3)  3. cors (E2; preflight erken 204)  4. cookie  5. authenticate (onRequest; CSRF E1)
  *   6. rate-limit (onRequest; aktör bilinir, ADR-0006)  7. tenantContext (preHandler)  8. modül router'ları
  *      (identity: /auth/*, /me*, /tenant, /members, /groups, /service-accounts · authz: /permissions,
  *       /project-roles, /permission-schemes, /projects/:idOrKey/*, /me/browsable-projects)
@@ -91,6 +92,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // süresinin parçası → açıkça aynı sınır (Node yalnızca ≤ requestTimeout değeri anlamlı sayar)
   app.server.headersTimeout = REQUEST_TIMEOUT_MS;
 
+  // BL-132: `OPTIONS` route'u yalnızca cors catch-all'ı olabilir — diğer her plugin/route'tan ÖNCE (onRoute)
+  await app.register(optionsRouteGuard);
   await app.register(errorMapper);
   // ADR-0005 E3: HSTS ⇔ AUTH_COOKIE_SECURE (Secure çerez = TLS dağıtımı); ayrı bir knob değil
   await app.register(securityHeaders, { hsts: options.deps?.cookies.secure ?? false });

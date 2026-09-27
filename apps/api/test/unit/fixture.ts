@@ -115,6 +115,8 @@ export interface FixtureOptions {
   captureLogs?: boolean;
   /** ADR-0005 E2 allowlist; verilmezse CORS plugin'i kaydedilmez. */
   cors?: { origins: readonly string[] };
+  /** `ready()`'den önce yalnızca-test route'ları eklemek için (tam pipeline + CORS ile hata yolları). */
+  extendApp?: (app: FastifyInstance) => void;
 }
 
 export async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
@@ -206,6 +208,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
       ...(options.cors ? { cors: options.cors } : {}),
     },
   });
+  options.extendApp?.(app);
   await app.ready();
   return {
     app,

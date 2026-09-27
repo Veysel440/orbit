@@ -11,7 +11,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
 
-import { isPreflightPassthrough } from './hardening.js';
+import { isPreflightPassthrough } from './pipeline.js';
 
 export interface AuthenticateOptions {
   db: DbConnection;
@@ -23,8 +23,9 @@ export interface AuthenticateOptions {
 /**
  * CSRF (ADR-0005 E1/E2): yalnızca ÇEREZLE kimliklenmiş MUTASYON istekleri denetlenir. Açık muafiyetler:
  *   - Bearer API token: çerez dikkate alınmaz (ADR-0005 karar 5), tarayıcı otomatik ekleyemez → muaf
- *   - GET/HEAD/OPTIONS: durum değiştirmez (route'lar yan etkisiz olmalı) → muaf; OPTIONS ayrıca kimlik denetimine hiç girmez
- *     (`isPreflightPassthrough`: allowlist'teki preflight cors'ta 204, diğerleri 404)
+ *   - GET/HEAD/OPTIONS: durum değiştirmez (route'lar yan etkisiz olmalı) → muaf; OPTIONS yalnızca cors catch-all'ına
+ *     (`OPTIONS *`) eşlenebilir — `optionsRouteGuard` başka OPTIONS route'unu boot'ta reddeder — ve kimlik denetimine girmez
+ *     (`isPreflightPassthrough`, `pipeline.ts`: allowlist'teki preflight cors'ta 204, diğerleri 404)
  * Başlık yok → 403 `CSRF_TOKEN_MISSING`; uyuşmuyor (başka oturumun token'ı dahil) → 403 `CSRF_TOKEN_INVALID`.
  */
 const CSRF_CHECKED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -42,7 +43,7 @@ async function authenticatePlugin(
   const cookieName = sessionCookieName(options.cookies);
 
   app.addHook('onRequest', async (request, reply) => {
-    // bilinmeyen route (404 handler'ı kimlik istemez; route'un varlığı sır değil) ve OPTIONS → atla
+    // bilinmeyen route (404 handler'ı kimlik istemez; route'un varlığı sır değil) ve cors catch-all `OPTIONS *` → atla
     if (isPreflightPassthrough(request)) return;
     const level = request.routeOptions.config.auth ?? 'member';
     if (level === 'public') return;

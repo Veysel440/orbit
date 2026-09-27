@@ -3,7 +3,7 @@ import type { IdentityModule } from '@orbit/identity';
 import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
 
-import { isPreflightPassthrough } from './hardening.js';
+import { isPreflightPassthrough } from './pipeline.js';
 
 export interface TenantContextOptions {
   identity: IdentityModule;

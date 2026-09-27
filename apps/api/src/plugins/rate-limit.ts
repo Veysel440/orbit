@@ -9,7 +9,7 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
-import { isPreflightPassthrough } from './hardening.js';
+import { isPreflightPassthrough } from './pipeline.js';
 
 import type { RateLimitKey, RateLimitOutcome, RateLimiter } from '../rate-limit/limiter.js';
 import {

@@ -148,6 +148,7 @@ export {
   SetRoleActorsInput,
   UpdateRoleInput,
   UpdateSchemeInput,
+  conditionByteLength,
   permissionMeta,
   type AuthzAggregateType,
   type AuthzChange,

@@ -153,9 +153,7 @@ export const GrantConditionsSchema = z
     message: 'Aynı koşul alanı birden çok kez verilemez',
   })
   .superRefine((clauses, ctx) => {
-    // `TextEncoder` (Node + tarayıcı) — `Buffer` bu paketi Node'a bağlardı; contracts ileride `apps/web`
-    // paketine giriyor (`next.config.ts` `transpilePackages` notu).
-    const bytes = new TextEncoder().encode(JSON.stringify(clauses)).length;
+    const bytes = conditionByteLength(clauses);
     if (bytes > CONDITION_MAX_BYTES) {
       ctx.addIssue({
         code: 'custom',
@@ -171,6 +169,17 @@ export const GrantConditionsSchema = z
       });
     }
   });
+
+const utf8 = new TextEncoder();
+
+/**
+ * Koşulun bütçe ölçüsü: kompakt JSON'un UTF-8 baytı (BG-32 — contracts şeması ile domain `conditionBytes` tek ölçü;
+ * domain boş koşulu 0 sayar). `TextEncoder` (Node + tarayıcı) — `Buffer` bu paketi Node'a bağlardı; contracts ileride
+ * `apps/web` paketine giriyor (`next.config.ts` `transpilePackages` notu).
+ */
+export function conditionByteLength(clauses: readonly GrantCondition[]): number {
+  return utf8.encode(JSON.stringify(clauses)).length;
+}
 
 /** Dizi/nesne iç içe geçme derinliği; ilkel değer 1. */
 function jsonDepth(value: unknown, depth = 1): number {

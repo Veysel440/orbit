@@ -4,6 +4,7 @@ import {
   GRANTEE_TYPES_WITH_ID,
   MAX_GRANTS_PER_SCHEME,
   SCHEME_CONDITION_MAX_BYTES,
+  conditionByteLength,
   type GrantCondition,
   type GrantInput,
   type GranteeType,
@@ -124,11 +125,9 @@ export function assertGrantLimit(currentCount: number, adding: number): void {
   }
 }
 
-const utf8 = new TextEncoder();
-
-/** Bir koşulun bütçe ölçüsü (contracts `CONDITION_MAX_BYTES` ile aynı: JSON'un UTF-8 baytı); boş koşul 0. */
+/** Bir koşulun bütçe ölçüsü: contracts `conditionByteLength` (şemanın `CONDITION_MAX_BYTES` ölçüsü, BG-32); boş koşul 0. */
 export function conditionBytes(condition: readonly GrantCondition[]): number {
-  return condition.length === 0 ? 0 : utf8.encode(JSON.stringify(condition)).length;
+  return condition.length === 0 ? 0 : conditionByteLength(condition);
 }
 
 /**

@@ -1,10 +1,12 @@
 /**
  * @orbit/db/testing — test yardımcıları. YALNIZCA test dosyalarından ve modüllerin `src/testing/` fake'lerinden
- * (`tenantTxStub`) import edilir; üretim `src/**` import etmez (apps/<x>/src taraması migrator DSN'inin uygulama
+ * (`tenantTxStub`, `withCanonicalUuidArgs`, `createInMemoryOutbox`) import edilir; üretim `src/**` import etmez
+ * (apps/<x>/src taraması migrator DSN'inin uygulama
  * koduna sızmasını zaten engeller).
  * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
  */
 import {
+  isUuid,
   loadDotEnv,
   uuidv7,
   type Clock,
@@ -29,6 +31,120 @@ import { createTenantTxStub, type TenantTx } from '../tenant.js';
  */
 export function tenantTxStub(tenantId: string): TenantTx {
   return createTenantTxStub(tenantId);
+}
+
+/**
+ * Fake repository'yi Postgres `uuid` semantiğine hizalar (BG-37, BL-196): PG `uuid` karşılaştırması harf duyarsız ve
+ * çıktısı küçük harf, `text`/`jsonb` ise harfi korur; fake'ler `Map`/`===` ile harf duyarlı. Sarmalayıcı YALNIZCA id
+ * taşıyan değerleri küçük harfe çevirir:
+ *  - düz nesne alanlarında anahtarı `id`/`ids`, `…Id`/`…Ids` ya da `…By` (kullanıcı id'si: `createdBy`, `assignedBy`) olan
+ *    uuid biçimli metin (dizi içindekiler dahil); diğer anahtarların metni (`name`, `subject`, koşul `in` değerleri)
+ *    olduğu gibi kalır, dizi/nesne alt ağaçlarına aynı kuralla inilir;
+ *  - konumsal metin argümanı (ör. `findById(ctx, id)`) uuid biçimliyse — `verbatimArgs`'ta adı geçen metotlar hariç
+ *    (`users.findLink(exec, issuer, subject)`: `text` sütunu).
+ * Değişmeyen nesne aynı referansla geçer (ctx / TenantTx kimliği korunur); sembol anahtarlı nesneler (TenantTx tutamağı),
+ * `Date` ve düz olmayan değerler olduğu gibi. Düz olmayan repository (class örneği) sessizce eksik sarılmasın → `TypeError`.
+ */
+export function withCanonicalUuidArgs<T extends object>(
+  repository: T,
+  options: { verbatimArgs?: readonly string[] } = {},
+): T {
+  const verbatim = new Set(options.verbatimArgs ?? []);
+  const seen = new Set<string>();
+  const wrapped = wrapNamespace(repository, '', verbatim, seen) as T;
+  // yanlış yazılmış / yeniden adlandırılmış metot muafiyeti sessizce kaldırmasın
+  const unknown = [...verbatim].filter((name) => !seen.has(name));
+  if (unknown.length > 0) {
+    throw new TypeError(
+      `withCanonicalUuidArgs: verbatimArgs bilinmeyen metot: ${unknown.join(', ')}`,
+    );
+  }
+  return wrapped;
+}
+
+/** Id taşıyan nesne anahtarları (Drizzle `uuid` sütun adları; `canonical-uuid-args.test.ts` bunu şemaya kilitler). */
+export const CANONICAL_ID_KEY_RE = /^(id|ids)$|(Id|Ids|By)$/;
+
+function wrapNamespace(
+  target: object,
+  path: string,
+  verbatim: ReadonlySet<string>,
+  seen: Set<string>,
+): object {
+  if (!isPlainObject(target)) {
+    throw new TypeError(`withCanonicalUuidArgs: düz nesne bekleniyordu (${path || 'kök'})`);
+  }
+  const wrapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(target)) {
+    const name = path ? `${path}.${key}` : key;
+    if (typeof value === 'function') {
+      seen.add(name);
+      const method = value as (...args: unknown[]) => unknown;
+      wrapped[key] = verbatim.has(name)
+        ? (...args: unknown[]) => method.apply(target, args)
+        : (...args: unknown[]) => method.apply(target, args.map(canonicalArg));
+    } else if (typeof value === 'object' && value !== null) {
+      wrapped[key] = wrapNamespace(value, name, verbatim, seen);
+    } else {
+      wrapped[key] = value;
+    }
+  }
+  return wrapped;
+}
+
+/** Konumsal argüman: metin → uuid ise küçük harf; dizi → öğe öğe; nesne → anahtar kuralı. */
+function canonicalArg(value: unknown): unknown {
+  if (typeof value === 'string') return canonicalUuid(value);
+  if (Array.isArray(value)) return mapArray(value, canonicalArg);
+  return canonicalObject(value);
+}
+
+/** Id anahtarı altındaki değer: metin ya da metin dizisi. */
+function canonicalIdValue(value: unknown): unknown {
+  if (typeof value === 'string') return canonicalUuid(value);
+  if (Array.isArray(value)) return mapArray(value, canonicalIdValue);
+  return value;
+}
+
+/** Id olmayan anahtar altındaki değer: metin korunur, alt ağaçlara anahtar kuralıyla inilir. */
+function canonicalNested(value: unknown): unknown {
+  if (Array.isArray(value)) return mapArray(value, canonicalNested);
+  return canonicalObject(value);
+}
+
+function canonicalObject(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, inner] of Object.entries(value)) {
+    const mapped = CANONICAL_ID_KEY_RE.test(key) ? canonicalIdValue(inner) : canonicalNested(inner);
+    if (mapped !== inner) changed = true;
+    next[key] = mapped;
+  }
+  return changed ? next : value;
+}
+
+function mapArray(values: readonly unknown[], fn: (value: unknown) => unknown): unknown {
+  let changed = false;
+  const next = values.map((value) => {
+    const mapped = fn(value);
+    if (mapped !== value) changed = true;
+    return mapped;
+  });
+  return changed ? next : values;
+}
+
+function canonicalUuid(value: string): string {
+  return isUuid(value) ? value.toLowerCase() : value;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return (
+    (proto === Object.prototype || proto === null) &&
+    Object.getOwnPropertySymbols(value).length === 0
+  );
 }
 
 /** `OutboxPort<TenantTx>` fake'i — tüm modüllerin tek kopyası (BL-02); `tenantId` tutamaktan, `eventId` uuidv7. */

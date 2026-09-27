@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { UuidSchema } from './ids.js';
+
 /**
  * İstek bağlamı sözleşmesi (M7). identity plugin'leri doldurur (`request.ctx`), authz ve diğer
  * modüller okur. Fastify tipleri buraya girmez; yalnızca saf veri.
@@ -25,7 +27,7 @@ export interface Actor {
 
 export const ActorSchema = z
   .object({
-    userId: z.uuid(),
+    userId: UuidSchema,
     kind: z.enum(ACTOR_KINDS),
     tokenScopes: z.array(TokenScopeSchema).readonly().optional(),
   })

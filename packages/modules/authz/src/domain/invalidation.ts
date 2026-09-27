@@ -3,6 +3,7 @@ import {
   AUTHZ_EVENTS,
   AuthzChangedPayloadSchema,
   IDENTITY_EVENTS,
+  UuidSchema,
   type AuthzInvalidate,
 } from '@orbit/contracts';
 import { z } from 'zod';
@@ -27,18 +28,18 @@ export function gensForInvalidate(invalidate: AuthzInvalidate): GenTarget[] {
   return dedupe(out);
 }
 
-const UserIdPayload = z.looseObject({ userId: z.uuid() });
+const UserIdPayload = z.looseObject({ userId: UuidSchema });
 const GroupMembersChangedPayload = z.looseObject({
-  added: z.array(z.uuid()).default([]),
-  removed: z.array(z.uuid()).default([]),
+  added: z.array(UuidSchema).default([]),
+  removed: z.array(UuidSchema).default([]),
   bulk: z.boolean().default(false),
 });
 const GroupDeletedPayload = z.looseObject({
-  memberIds: z.array(z.uuid()).default([]),
+  memberIds: z.array(UuidSchema).default([]),
   bulk: z.boolean().default(false),
 });
 const ProjectPayload = z.looseObject({
-  projectId: z.uuid(),
+  projectId: UuidSchema,
   changes: z
     .array(z.looseObject({ field: z.string(), from: z.unknown(), to: z.unknown() }))
     .default([]),

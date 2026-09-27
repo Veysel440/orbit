@@ -3,10 +3,10 @@ import {
   SchemeInput,
   SetDefaultSchemeInput,
   UpdateSchemeInput,
+  UuidSchema,
   parseOrThrow,
   type SchemeDto,
 } from '@orbit/contracts';
-import { z } from 'zod';
 
 import {
   assertSchemeConditionBudget,
@@ -30,15 +30,13 @@ export interface SchemesApi {
   setDefault(ctx: CommandCtx, input: SetDefaultSchemeInput): Promise<void>;
 }
 
-const SchemeId = z.uuid();
-
 export async function requireScheme(
   deps: Pick<AuthzDeps, 'repo'>,
   ctx: AuthzCtx,
   rawSchemeId: string,
   mode: 'read' | 'lock' = 'read',
 ): Promise<PermissionScheme> {
-  const schemeId = parseOrThrow(SchemeId, rawSchemeId, 'Geçersiz scheme id');
+  const schemeId = parseOrThrow(UuidSchema, rawSchemeId, 'Geçersiz scheme id');
   const scheme =
     mode === 'lock'
       ? await deps.repo.schemes.findByIdForUpdate(ctx, schemeId)

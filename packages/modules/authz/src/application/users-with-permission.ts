@@ -1,4 +1,10 @@
-import { PermissionSchema, parseOrThrow, type AuthzScope, type Permission } from '@orbit/contracts';
+import {
+  PermissionSchema,
+  UuidSchema,
+  parseOrThrow,
+  type AuthzScope,
+  type Permission,
+} from '@orbit/contracts';
 import { z } from 'zod';
 
 import type { AuthzCtx, AuthzDeps, AuthzLoadCtx } from './context.js';
@@ -32,7 +38,7 @@ export interface UsersWithPermissionApi {
   ): Promise<UsersWithPermissionResult>;
 }
 
-const UserIdList = z.array(z.uuid()).max(5000);
+const UserIdList = z.array(UuidSchema).max(5000);
 
 export function createUsersWithPermissionApi(
   deps: AuthzDeps,
@@ -50,7 +56,7 @@ export function createUsersWithPermissionApi(
 
     async usersWithPermission(ctx, rawPermission, rawProjectId) {
       const permission = parseOrThrow(PermissionSchema, rawPermission, 'Bilinmeyen izin');
-      const projectId = parseOrThrow(z.uuid(), rawProjectId, 'Geçersiz proje id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
       const assignment = await deps.repo.assignments.get(ctx, projectId);
       const schemeId =
         assignment?.schemeId ?? (await deps.repo.schemes.findDefault(ctx))?.id ?? null;

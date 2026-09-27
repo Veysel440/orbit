@@ -1,6 +1,11 @@
 import { ConflictError, NotFoundError, uuidv7 } from '@orbit/core';
-import { RoleInput, UpdateRoleInput, parseOrThrow, type RoleDto } from '@orbit/contracts';
-import { z } from 'zod';
+import {
+  RoleInput,
+  UpdateRoleInput,
+  UuidSchema,
+  parseOrThrow,
+  type RoleDto,
+} from '@orbit/contracts';
 
 import {
   assertRoleDeletable,
@@ -21,14 +26,12 @@ export interface RolesApi {
   delete(ctx: CommandCtx, roleId: string): Promise<void>;
 }
 
-const RoleId = z.uuid();
-
 /** Yetki denetimi application katmanında (tenant admin), route'ta değil (plan §7.3). */
 export function createRolesApi(deps: AuthzDeps, decisions: DecisionApi): RolesApi {
   const { repo } = deps;
 
   async function requireRole(ctx: AuthzCtx, rawRoleId: string): Promise<ProjectRole> {
-    const roleId = parseOrThrow(RoleId, rawRoleId, 'Geçersiz rol id');
+    const roleId = parseOrThrow(UuidSchema, rawRoleId, 'Geçersiz rol id');
     const role = await repo.roles.findById(ctx, roleId);
     if (!role) throw new NotFoundError('Role not found');
     return role;

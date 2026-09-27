@@ -903,5 +903,108 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       // Assert
       expect(rows).toEqual([]);
     },
+
+    // ===== uuid harf duyarsızlığı (A6a · BG-37): Postgres `uuid` harf duyarsız; fake aynısını yapmalı =====
+
+    'members.find with the UPPER-case user id returns the same membership as the lower-case id (BG-37)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedUser(env, 'alice');
+        const membership = await seedMembership(env, user);
+
+        // Act
+        const found = await env.inTenant(async (tx) => ({
+          lower: await env.repo.members.find(tx, user.id),
+          upper: await env.repo.members.find(tx, user.id.toUpperCase()),
+        }));
+
+        // Assert
+        const expected = { ...membership, user };
+        expect(found).toEqual({ lower: expected, upper: expected });
+      },
+
+    'groups.findById with the UPPER-case id returns the same group as the lower-case id (BG-37)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+
+        // Act
+        const found = await env.inTenant(async (tx) => ({
+          lower: await env.repo.groups.findById(tx, group.id),
+          upper: await env.repo.groups.findById(tx, group.id.toUpperCase()),
+        }));
+
+        // Assert
+        expect(found).toEqual({ lower: group, upper: group });
+      },
+
+    'groups.memberIds with the UPPER-case group id returns the same member ids (BG-37)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+      const member = await seedMember(env, 'alice');
+      await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [member.id], null, NOW));
+
+      // Act
+      const found = await env.inTenant(async (tx) => ({
+        lower: await env.repo.groups.memberIds(tx, group.id),
+        upper: await env.repo.groups.memberIds(tx, group.id.toUpperCase()),
+      }));
+
+      // Assert
+      expect(found).toEqual({ lower: [member.id], upper: [member.id] });
+    },
+
+    'groups.groupIdsOf with the UPPER-case user id returns the same group ids (BG-37)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+      const member = await seedMember(env, 'alice');
+      await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [member.id], null, NOW));
+
+      // Act
+      const found = await env.inTenant(async (tx) => ({
+        lower: await env.repo.groups.groupIdsOf(tx, member.id),
+        upper: await env.repo.groups.groupIdsOf(tx, member.id.toUpperCase()),
+      }));
+
+      // Assert
+      expect(found).toEqual({ lower: [group.id], upper: [group.id] });
+    },
+
+    // BL-196: harf duyarsızlığı yalnızca `uuid` sütunları için — `text` sütunları (IdP subject) PG'de harfini korur
+    'users: an uuid-shaped UPPER-case IdP subject is stored verbatim and looked up case-sensitively (BL-196)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const user = await seedUser(env, 'alice');
+        const ns = contractNamespace(env.tenantId);
+        const subject = uuidv7().toUpperCase();
+        const link: IdentityLink = {
+          id: uuidv7(),
+          userId: user.id,
+          issuer: `https://idp.${ns}.test`,
+          subject,
+          email: user.email,
+          lastLoginAt: NOW,
+          createdAt: NOW,
+        };
+        await env.inTenant((tx) => env.repo.users.insertLink(tx, link));
+
+        // Act
+        const found = {
+          exact: await env.repo.users.findLink(env.global, link.issuer, subject),
+          lower: await env.repo.users.findLink(env.global, link.issuer, subject.toLowerCase()),
+        };
+
+        // Assert
+        expect(found).toEqual({ exact: link, lower: null });
+      },
   },
 );

@@ -1,7 +1,7 @@
 import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
 import type { MembershipStatus, RoleActor } from '@orbit/contracts';
 import { tenantOfHandle, type DbConnection, type TenantRef, type TenantTx } from '@orbit/db';
-import { tenantTxStub } from '@orbit/db/testing';
+import { tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
 
 import type { AuthzCtx } from '../application/context.js';
 import type {
@@ -180,7 +180,12 @@ function byKeys(a: readonly string[], b: readonly string[]): number {
   return 0;
 }
 
+/** PG `uuid` semantiği: BÜYÜK harfli id argümanları küçük harfe çevrilir (BG-37; `withCanonicalUuidArgs`). */
 export function createInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepository {
+  return withCanonicalUuidArgs(buildInMemoryAuthzRepository(store));
+}
+
+function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepository {
   const t = (ctx: AuthzCtx): string => {
     // gerçek repository filtreyi tutamaktan okur; fake ayrıca bağlamın tutarlılığını (tenantOfHandle) doğrular
     return tenantOfHandle(ctx.tx, ctx.tenantId, 'in-memory authz');

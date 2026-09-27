@@ -623,5 +623,140 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
         await expect(attempt).rejects.toBeInstanceOf(ValidationError);
         expect(await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id))).toEqual([]);
       },
+
+    // ---------- uuid harf duyarsızlığı (A6a · BG-37): Postgres `uuid` harf duyarsız; fake aynısını yapmalı ----------
+
+    'roles.findById with the UPPER-case id returns the same role as the lower-case id (BG-37)':
+      async (env) => {
+        // Arrange
+        const role = makeRole({ name: 'QA' });
+        await seed(env, { roles: [role] });
+
+        // Act
+        const found = await run(env, async (ctx) => ({
+          lower: await env.repo.roles.findById(ctx, role.id),
+          upper: await env.repo.roles.findById(ctx, role.id.toUpperCase()),
+        }));
+
+        // Assert
+        expect(found).toEqual({ lower: role, upper: role });
+      },
+
+    'schemes.findById with the UPPER-case id returns the same scheme as the lower-case id (BG-37)':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme({ name: 'Locked' });
+        await seed(env, { schemes: [scheme] });
+
+        // Act
+        const found = await run(env, async (ctx) => ({
+          lower: await env.repo.schemes.findById(ctx, scheme.id),
+          upper: await env.repo.schemes.findById(ctx, scheme.id.toUpperCase()),
+        }));
+
+        // Assert
+        expect(found).toEqual({ lower: scheme, upper: scheme });
+      },
+
+    'assignments.get with the UPPER-case project id returns the same assignment as the lower-case id (BG-37)':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme({ name: 'Assigned' });
+        const project = uuidv7();
+        await seed(env, { schemes: [scheme] });
+        await run(env, (ctx) =>
+          env.repo.assignments.upsert(ctx, {
+            projectId: project,
+            schemeId: scheme.id,
+            assignedBy: null,
+            at: T0,
+          }),
+        );
+
+        // Act
+        const found = await run(env, async (ctx) => ({
+          lower: await env.repo.assignments.get(ctx, project),
+          upper: await env.repo.assignments.get(ctx, project.toUpperCase()),
+        }));
+
+        // Assert
+        const expected = { schemeId: scheme.id, assignedAt: T0 };
+        expect(found).toEqual({ lower: expected, upper: expected });
+      },
+
+    'roleActors.listForProjectRole with UPPER-case project and role ids returns the same actors (BG-37)':
+      async (env) => {
+        // Arrange
+        const role = makeRole();
+        const project = uuidv7();
+        await seed(env, {
+          roles: [role],
+          actors: [
+            { projectId: project, roleId: role.id, actors: [user(ACTOR.U1), group(ACTOR.G1)] },
+          ],
+        });
+
+        // Act
+        const found = await run(env, async (ctx) => ({
+          lower: await env.repo.roleActors.listForProjectRole(ctx, project, role.id),
+          upper: await env.repo.roleActors.listForProjectRole(
+            ctx,
+            project.toUpperCase(),
+            role.id.toUpperCase(),
+          ),
+        }));
+
+        // Assert
+        const expected = [group(ACTOR.G1), user(ACTOR.U1)];
+        expect(found).toEqual({ lower: expected, upper: expected });
+      },
+
+    'grants.findById with UPPER-case scheme and grant ids returns the same grant (BG-37)': async (
+      env,
+    ) => {
+      // Arrange
+      const scheme = makeScheme();
+      const grant = makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U1 });
+      await seed(env, { schemes: [scheme], grants: [grant] });
+
+      // Act
+      const found = await run(env, async (ctx) => ({
+        lower: await env.repo.grants.findById(ctx, scheme.id, grant.id),
+        upper: await env.repo.grants.findById(ctx, scheme.id.toUpperCase(), grant.id.toUpperCase()),
+      }));
+
+      // Assert
+      expect(found).toEqual({ lower: grant, upper: grant });
+    },
+
+    // BL-196: harf duyarsızlığı yalnızca `uuid` sütunları için — `jsonb` koşul değerleri ve `text` adlar PG'de harfini korur
+    'grants: an uuid-shaped UPPER-case condition value round-trips unchanged (BL-196)': async (
+      env,
+    ) => {
+      // Arrange
+      const scheme = makeScheme();
+      const statusId = uuidv7().toUpperCase();
+      const grant = makeGrant(scheme.id, { condition: [{ field: 'status', in: [statusId] }] });
+      await seed(env, { schemes: [scheme], grants: [grant] });
+
+      // Act
+      const found = await run(env, (ctx) => env.repo.grants.findById(ctx, scheme.id, grant.id));
+
+      // Assert
+      expect(found?.condition).toEqual([{ field: 'status', in: [statusId] }]);
+    },
+
+    'roles: an uuid-shaped UPPER-case role name is stored verbatim (BL-196)': async (env) => {
+      // Arrange
+      const name = uuidv7().toUpperCase();
+      const role = makeRole({ name });
+      await seed(env, { roles: [role] });
+
+      // Act
+      const found = await run(env, (ctx) => env.repo.roles.findById(ctx, role.id));
+
+      // Assert
+      expect(found?.name).toBe(name);
+    },
   },
 );

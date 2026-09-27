@@ -5,6 +5,7 @@ import {
   PageQuery,
   SetGroupMembersInput,
   UpdateGroupInput,
+  UuidSchema,
   parseOrThrow,
   type GroupDeletedPayload,
   type GroupDto,
@@ -24,7 +25,16 @@ import { capUserList, eventFrom, groupMembersChangedEvent } from './events.js';
 import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps } from './ports.js';
 
-async function requireGroup(deps: IdentityDeps, ctx: CommandCtx, groupId: string): Promise<Group> {
+/**
+ * Grup id'si doğrulanır (uuid olmayan id HTTP dışı çağıranda PG'de 22P02 → 500 olurdu; fake'te 404) ve dönen grubun id'si
+ * DB'den kanonik küçük harftir — komutlar event/aggregate id'sini ham girdiden değil buradan alır (BG-39).
+ */
+async function requireGroup(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  rawGroupId: string,
+): Promise<Group> {
+  const groupId = parseOrThrow(UuidSchema, rawGroupId, 'Geçersiz grup id');
   const group = await deps.repo.groups.findById(ctx.tx, groupId);
   if (!group) throw new NotFoundError('Group not found');
   return group;
@@ -63,12 +73,13 @@ export async function createGroup(
 export async function updateGroup(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
+  rawGroupId: string,
   rawInput: UpdateGroupInput,
 ): Promise<GroupDto> {
   assertTenantAdmin(ctx);
   const input = parseOrThrow(UpdateGroupInput, rawInput);
-  const group = await requireGroup(deps, ctx, groupId);
+  const group = await requireGroup(deps, ctx, rawGroupId);
+  const groupId = group.id;
   const changes: Array<{ field: string; from: unknown; to: unknown }> = [];
   if (input.name !== undefined && input.name !== group.name) {
     changes.push({ field: 'name', from: group.name, to: input.name });
@@ -101,10 +112,11 @@ export async function updateGroup(
 export async function deleteGroup(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
+  rawGroupId: string,
 ): Promise<void> {
   assertTenantAdmin(ctx);
-  const group = await requireGroup(deps, ctx, groupId);
+  const group = await requireGroup(deps, ctx, rawGroupId);
+  const groupId = group.id;
   const memberIds = await deps.repo.groups.memberIds(ctx.tx, groupId);
   const deleted = await deps.repo.groups.delete(ctx.tx, groupId);
   if (!deleted) throw new NotFoundError('Group not found');
@@ -147,10 +159,10 @@ export async function listGroups(
 export async function getGroup(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
+  rawGroupId: string,
 ): Promise<GroupDto> {
-  const group = await requireGroup(deps, ctx, groupId);
-  const memberCount = (await deps.repo.groups.memberIds(ctx.tx, groupId)).length;
+  const group = await requireGroup(deps, ctx, rawGroupId);
+  const memberCount = (await deps.repo.groups.memberIds(ctx.tx, group.id)).length;
   return toGroupDto({ ...group, memberCount });
 }
 
@@ -158,7 +170,7 @@ export async function getGroup(
 export async function listGroupMembers(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
+  rawGroupId: string,
   rawQuery: PageQuery = {},
 ): Promise<Page<MemberDto>> {
   const query = parseOrThrow(PageQuery, rawQuery);
@@ -166,7 +178,7 @@ export async function listGroupMembers(
   // cursor (saf girdi) grup aramasından ÖNCE doğrulanır: geçersiz cursor + var olmayan grup → 422 (404 değil)
   return listPage(deps, ctx, LIST_SORTS.groupMembers, query, {
     fetch: async (after, limit) => {
-      await requireGroup(deps, ctx, groupId);
+      const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
       return deps.repo.groups.listMembers(ctx.tx, groupId, {
         ...(after ? { afterUserId: after[0] } : {}),
         limit,
@@ -198,12 +210,13 @@ async function assertEligible(
 export async function setGroupMembers(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
+  rawGroupId: string,
   rawInput: SetGroupMembersInput,
 ): Promise<{ added: string[]; removed: string[] }> {
   assertTenantAdmin(ctx);
   const input = parseOrThrow(SetGroupMembersInput, rawInput);
-  await requireGroup(deps, ctx, groupId);
+  // grup id'si DB'den (kanonik küçük harf, BG-39); kullanıcı id'leri `SetGroupMembersInput` (UuidSchema) ile kanonik
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
   const next = [...new Set(input.userIds)];
   assertGroupMemberCapacity(next.length);
   const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
@@ -225,11 +238,12 @@ export async function setGroupMembers(
 export async function addGroupMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
-  userId: string,
+  rawGroupId: string,
+  rawUserId: string,
 ): Promise<void> {
   assertTenantAdmin(ctx);
-  await requireGroup(deps, ctx, groupId);
+  const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
   const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
   if (current.includes(userId)) throw new ConflictError('Kullanıcı zaten grupta');
   assertGroupMemberCapacity(current.length + 1);
@@ -241,11 +255,12 @@ export async function addGroupMember(
 export async function removeGroupMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  groupId: string,
-  userId: string,
+  rawGroupId: string,
+  rawUserId: string,
 ): Promise<void> {
   assertTenantAdmin(ctx);
-  await requireGroup(deps, ctx, groupId);
+  const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
   const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
   if (!current.includes(userId)) throw new NotFoundError('Group member not found');
   await deps.repo.groups.removeMembers(ctx.tx, groupId, [userId]);

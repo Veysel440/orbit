@@ -2,6 +2,8 @@
 
 export { parseOrThrow, zodIssues, type ValidationReason } from './validation.js';
 
+export { UuidSchema } from './ids.js';
+
 export { isSafeText, safeText, type SafeTextOptions } from './text.js';
 
 export {

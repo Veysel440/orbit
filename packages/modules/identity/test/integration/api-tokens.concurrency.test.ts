@@ -145,7 +145,8 @@ describe('api token capacity under concurrency (BG-21, real Postgres)', () => {
   }, 10_000);
 
   // ---------- BL-191: kilit anahtarı kanonik uuid olmalı ----------
-  // `z.uuid()` büyük harfi kabul eder (`/service-accounts/<UPPER>/api-tokens`); PG `uuid` eşitliği harfe duyarsız
+  // A6a'dan beri route param'ı `UuidSchema` ile küçük harfe iner; bu test komutu doğrudan BÜYÜK harfle çağırarak kilidin
+  // kendi kanonikliğini sınar. Eski durum: `z.uuid()` büyük harfi kabul eder (`/service-accounts/<UPPER>/api-tokens`); PG `uuid` eşitliği harfe duyarsız
   // (hedef bulunur, satır kanonik yazılır) ama `hashtext(tenant || ':' || userId)` ham metni hash'ler → aynı hesap
   // için harf varyantı başına AYRI kilit → sınır eşzamanlıda yine aşılır; event payload'ına büyük harf sızar.
 

@@ -4,6 +4,7 @@ import {
   GranteeTypeSchema,
   PERMISSIONS,
   PermissionSchema,
+  UuidSchema,
   type Actor,
   type AuthzScope,
   type Decision,
@@ -27,7 +28,7 @@ export const EffectiveRuleSchema = z
   .object({
     permission: PermissionSchema,
     granteeType: GranteeTypeSchema,
-    granteeId: z.uuid().nullable(),
+    granteeId: UuidSchema.nullable(),
     condition: z.array(GrantConditionSchema),
   })
   .strict();
@@ -37,7 +38,7 @@ export const EffectiveRulesSchema = z
   .object({
     membership: z.enum(['none', 'invited', 'suspended', 'active']),
     isTenantAdmin: z.boolean(),
-    schemeId: z.uuid().nullable(),
+    schemeId: UuidSchema.nullable(),
     isLead: z.boolean(),
     rules: z.array(EffectiveRuleSchema),
   })

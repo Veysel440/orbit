@@ -2,6 +2,7 @@ import { UnauthorizedError } from '@orbit/core';
 import {
   BULK_BODY_LIMIT_BYTES,
   ProjectIdOrKeySchema,
+  UuidSchema,
   parseOrThrow,
   type RateLimitRouteConfig,
   type RequestContext,
@@ -37,12 +38,12 @@ export interface AuthzRoutesOptions {
   getContext?: (request: FastifyRequest) => RequestContext | undefined;
 }
 
-const RoleIdParams = z.object({ roleId: z.uuid() }).strict();
-const SchemeIdParams = z.object({ schemeId: z.uuid() }).strict();
-const GrantParams = z.object({ schemeId: z.uuid(), grantId: z.uuid() }).strict();
+const RoleIdParams = z.object({ roleId: UuidSchema }).strict();
+const SchemeIdParams = z.object({ schemeId: UuidSchema }).strict();
+const GrantParams = z.object({ schemeId: UuidSchema, grantId: UuidSchema }).strict();
 /** `ProjectIdOrKeySchema`: kontrol karakteri / eşsiz surrogate yok (`findByKey` → Postgres). */
 const ProjectParams = z.object({ projectIdOrKey: ProjectIdOrKeySchema }).strict();
-const ProjectRoleParams = ProjectParams.extend({ roleId: z.uuid() }).strict();
+const ProjectRoleParams = ProjectParams.extend({ roleId: UuidSchema }).strict();
 /** Rate limit etiketi (ADR-0006 §3) — yetki değil, hız kovası; tenant-admin / project.admin yazma uçları. */
 const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };
 /** Toplu değiştirme uçları (1000 grant / 5000 aktör): global 256 KiB gövde sınırı yerine 512 KiB (BL-140). */

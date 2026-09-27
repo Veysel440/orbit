@@ -1,6 +1,11 @@
 import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
-import { GrantInput, ReplaceGrantsInput, parseOrThrow, type GrantDto } from '@orbit/contracts';
-import { z } from 'zod';
+import {
+  GrantInput,
+  ReplaceGrantsInput,
+  UuidSchema,
+  parseOrThrow,
+  type GrantDto,
+} from '@orbit/contracts';
 
 import {
   assertGrantLimit,
@@ -29,8 +34,6 @@ export interface GrantsApi {
     input: ReplaceGrantsInput,
   ): Promise<{ added: GrantDto[]; removed: GrantDto[] }>;
 }
-
-const GrantId = z.uuid();
 
 export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): GrantsApi {
   const { repo } = deps;
@@ -114,7 +117,7 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
     async remove(ctx, rawSchemeId, rawGrantId) {
       await decisions.assertTenantAdmin(ctx, ctx.actor);
       const scheme = await requireScheme(deps, ctx, rawSchemeId);
-      const grantId = parseOrThrow(GrantId, rawGrantId, 'Geçersiz grant id');
+      const grantId = parseOrThrow(UuidSchema, rawGrantId, 'Geçersiz grant id');
       const grant = await repo.grants.findById(ctx, scheme.id, grantId);
       if (!grant) throw new NotFoundError('Grant not found');
       await repo.grants.deleteMany(ctx, [grant.id]);

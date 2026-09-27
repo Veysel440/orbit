@@ -195,3 +195,21 @@ describe('filterUsersWithPermission on a read ctx (BL-188)', () => {
     );
   });
 });
+
+describe('assert: the 403 details carry the canonical projectId (A6a review, BG-39)', () => {
+  it('a denial for an UPPER-case projectId reports the lower-case id (another module may call with any case)', async () => {
+    // Arrange: ivan DEV@P2 → browse evet, project.admin hayır
+    const h = createHarness();
+    const projectId = h.world.projects.P2.id;
+
+    // Act
+    const run = h.authz.assert(h.readCtx().ctx, h.actor('ivan'), 'project.admin', {
+      projectId: projectId.toUpperCase(),
+    });
+
+    // Assert
+    await expect(run).rejects.toMatchObject({
+      details: { permission: 'project.admin', projectId, reason: 'no_grant' },
+    });
+  });
+});

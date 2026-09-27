@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import { ConflictError, ValidationError } from '@orbit/core';
 import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
-import { tenantTxStub } from '@orbit/db/testing';
+import { tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
 
 import type {
   ApiTokenRecord,
@@ -101,7 +101,15 @@ function assertCredentialInsert(
   }
 }
 
+/** PG `uuid` semantiği: BÜYÜK harfli id argümanları küçük harfe çevrilir (BG-37; `withCanonicalUuidArgs`). */
 export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): IdentityRepository {
+  // `findLink(exec, issuer, subject)`, `findBySlug(exec, slug)`: `text` sütunları — PG'de harf duyarlı (BL-196)
+  return withCanonicalUuidArgs(buildInMemoryIdentityRepository(store), {
+    verbatimArgs: ['users.findLink', 'tenants.findBySlug'],
+  });
+}
+
+function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): IdentityRepository {
   const lookupFor = (tenantId: string, userId: string) => {
     const member = store.members.get(`${tenantId}:${userId}`);
     const user = store.users.get(userId);

@@ -69,6 +69,31 @@ export function readSources(
   );
 }
 
+/** Blok/satır yorumlarını boşaltır (satır numaraları korunur); `://` (URL) yorum sayılmaz. */
+export function stripComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ''))
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+/**
+ * Çıplak zod uuid doğrulayıcısı (BG-39, A6a): `z.uuid(`, `z.guid(`, `z.uuidv4/6/7(` ve `z.string()….uuid(` zinciri
+ * (ör. `z.string().trim().uuid()`); boşluk/satır sonu toleranslı. `fc.uuid(`, `isUuid(`, `UuidSchema` eşleşmez.
+ * Kanonik biçim `@orbit/contracts` `UuidSchema` (küçük harfe çevirir); tanımın kendisi çağıranın istisnasıdır.
+ */
+export const BARE_ZOD_UUID_RE =
+  /(?<![\w$.])z\s*\.\s*(?:string\s*\([^()]*\)(?:\s*\.\s*\w+\s*\([^()]*\))*\s*\.\s*)?(?:uuid|guid|uuidv4|uuidv6|uuidv7)\s*\(/g;
+
+/** `<rel>:L<n>` listesi — yorumlar atlanır. */
+export function bareZodUuidHits(files: readonly ScannedFile[]): string[] {
+  return files.flatMap(({ rel, text }) => {
+    const code = stripComments(text);
+    return [...code.matchAll(BARE_ZOD_UUID_RE)].map(
+      (m) => `${rel}:L${code.slice(0, m.index).split('\n').length}`,
+    );
+  });
+}
+
 function isDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory();

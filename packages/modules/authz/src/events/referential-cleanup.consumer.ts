@@ -1,5 +1,5 @@
 import { defineConsumer, type ConsumerDefinition, type OutboxPort } from '@orbit/core';
-import { IDENTITY_EVENTS, type CleanupCause } from '@orbit/contracts';
+import { IDENTITY_EVENTS, UuidSchema, type CleanupCause } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { z } from 'zod';
 
@@ -15,9 +15,9 @@ export interface ReferentialCleanupDeps {
 
 export const REFERENTIAL_CLEANUP_NAME = 'authz.referential-cleanup';
 
-const GroupDeleted = z.looseObject({ groupId: z.uuid() });
-const MemberRemoved = z.looseObject({ userId: z.uuid() });
-const ProjectDeleted = z.looseObject({ projectId: z.uuid() });
+const GroupDeleted = z.looseObject({ groupId: UuidSchema });
+const MemberRemoved = z.looseObject({ userId: UuidSchema });
+const ProjectDeleted = z.looseObject({ projectId: UuidSchema });
 
 /**
  * `authz.referential-cleanup` (plan §8.2): FK'sız çapraz-modül referansları (project_id, actor_id, grantee_id)

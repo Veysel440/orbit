@@ -15,6 +15,7 @@ import {
   UpdateMemberInput,
   UpdateProfileInput,
   UpdateTenantInput,
+  UuidSchema,
   parseOrThrow,
   type DevLoginResponse,
   type RequestContext,
@@ -50,10 +51,10 @@ export interface IdentityRoutesOptions {
   devLoginEnabled: boolean;
 }
 
-const IdParams = z.object({ id: z.uuid() }).strict();
-const UserIdParams = z.object({ userId: z.uuid() }).strict();
-const GroupMemberParams = z.object({ id: z.uuid(), userId: z.uuid() }).strict();
-const AccountTokenParams = z.object({ userId: z.uuid(), id: z.uuid() }).strict();
+const IdParams = z.object({ id: UuidSchema }).strict();
+const UserIdParams = z.object({ userId: UuidSchema }).strict();
+const GroupMemberParams = z.object({ id: UuidSchema, userId: UuidSchema }).strict();
+const AccountTokenParams = z.object({ userId: UuidSchema, id: UuidSchema }).strict();
 
 const PUBLIC = { config: { auth: 'public' as const } };
 const AUTHENTICATED = { config: { auth: 'authenticated' as const } };

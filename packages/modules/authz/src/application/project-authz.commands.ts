@@ -4,12 +4,12 @@ import {
   InitProjectInput,
   ProjectIdOrKeySchema,
   SetRoleActorsInput,
+  UuidSchema,
   parseOrThrow,
   type ProjectRoleActorsDto,
   type ProjectSchemeDto,
   type RoleActor,
 } from '@orbit/contracts';
-import { z } from 'zod';
 
 import {
   inTx,
@@ -54,10 +54,6 @@ export interface ProjectAuthzApi {
     input: InitProjectInput,
   ): Promise<{ schemeId: string; adminUserIds: string[] }>;
 }
-
-/** Kanonik küçük harf (BL-187): event projectId'si ve cache anahtarı tek metin. */
-const ProjectId = z.uuid().transform((id) => id.toLowerCase());
-const RoleId = z.uuid();
 
 const actorKey = (actor: RoleActor): string => `${actor.type}:${actor.id}`;
 
@@ -112,14 +108,14 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
     },
 
     async getScheme(ctx, rawProjectId) {
-      const projectId = parseOrThrow(ProjectId, rawProjectId, 'Geçersiz proje id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
       await decisions.assert(ctx, ctx.actor, 'project.browse', { projectId });
       return resolveScheme(ctx, projectId);
     },
 
     async assignScheme(ctx, rawProjectId, rawInput) {
       await decisions.assertTenantAdmin(ctx, ctx.actor);
-      const projectId = parseOrThrow(ProjectId, rawProjectId, 'Geçersiz proje id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
       const input = parseOrThrow(AssignSchemeInput, rawInput);
       const previous = await repo.assignments.get(ctx, projectId);
       if (input.schemeId === null) {
@@ -152,7 +148,7 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
     },
 
     async listRoleActors(ctx, rawProjectId) {
-      const projectId = parseOrThrow(ProjectId, rawProjectId, 'Geçersiz proje id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
       await decisions.assert(ctx, ctx.actor, 'project.browse', { projectId });
       const [roles, rows] = await Promise.all([
         repo.roles.list(ctx),
@@ -174,8 +170,8 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
     },
 
     async setRoleActors(ctx, rawProjectId, rawRoleId, rawInput) {
-      const projectId = parseOrThrow(ProjectId, rawProjectId, 'Geçersiz proje id');
-      const roleId = parseOrThrow(RoleId, rawRoleId, 'Geçersiz rol id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
+      const roleId = parseOrThrow(UuidSchema, rawRoleId, 'Geçersiz rol id');
       const input = parseOrThrow(SetRoleActorsInput, rawInput);
       if (!(await decisions.isTenantAdmin(ctx, ctx.actor))) {
         await decisions.assert(ctx, ctx.actor, 'project.admin', { projectId });

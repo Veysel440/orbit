@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { UuidSchema } from './ids.js';
 import { PageQuery, type PageQuery as PageQueryInput } from './pagination.js';
 import {
   type ACTOR_KINDS,
@@ -170,11 +171,11 @@ export type UpdateGroupInput = z.infer<typeof UpdateGroupInput>;
 /** `PUT /groups/:id/members` tek istekte en çok üye (BL-140 toplu gövde hesabının girdisi). */
 export const MAX_GROUP_MEMBERS_PER_PUT = 10_000;
 export const SetGroupMembersInput = z
-  .object({ userIds: z.array(z.uuid()).max(MAX_GROUP_MEMBERS_PER_PUT) })
+  .object({ userIds: z.array(UuidSchema).max(MAX_GROUP_MEMBERS_PER_PUT) })
   .strict();
 export type SetGroupMembersInput = z.infer<typeof SetGroupMembersInput>;
 
-export const GroupMemberInput = z.object({ userId: z.uuid() }).strict();
+export const GroupMemberInput = z.object({ userId: UuidSchema }).strict();
 
 /** API token ömrü: opsiyonel, gelecekte ve en çok 2 yıl (plan K9). */
 export const API_TOKEN_MAX_TTL_MS = 2 * 365 * 24 * 60 * 60 * 1000;

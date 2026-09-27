@@ -45,6 +45,13 @@ veriyordu; bidi/zero-width karakterli adlar kabul ediliyordu.
 - **IdP kimlik anahtarı** (`sub`, `iss`): kontrol karakteri / eşsiz surrogate içeren claim girişi `IDP_ERROR` ile reddeder
   (önce NUL 500 veriyordu; eşsiz surrogate iki farklı `sub` değerini aynı kimliğe düşürebiliyordu).
 
+**UUID'ler (A6a; BG-39, BG-29):** yol parametrelerindeki ve gövdelerdeki uuid'ler harf duyarsız kabul edilir ve sınırda
+**küçük harfe** çevrilir; yanıtlar ve event payload'ları her zaman küçük harf taşır. Sonuç: aynı id'nin harf varyantı ayrı
+değer sayılmaz — `PUT /groups/:id/members` ve `PUT /projects/:projectIdOrKey/roles/:roleId/actors` mevcut üyeyi/aktörü
+BÜYÜK harfle alınca no-op (önce sahte `added` + `removed` ve event), `PUT …/grants` mevcut grant'i silip yeniden eklemez
+(grant id'si korunur), `POST /groups/:id/members` mevcut üyenin harf varyantında **409**, `DELETE /groups/:id/members/:userId`
+BÜYÜK harfle **204** (önce 404).
+
 ## Rate limit (M7-P4, [ADR-0006](../adr/0006-rate-limiting-gcra.md))
 
 GCRA (burst + sürdürülebilir hız; Redis'te paylaşılan durum). Her sınırlı yanıt şu başlıkları taşır:

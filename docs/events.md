@@ -2,6 +2,10 @@
 
 > Kural: event payload'ları **geriye uyumlu** genişler; alan silinmez; her event
 > `schemaVersion` alanı taşır. Yeni event ekleyen PR bu dosyayı günceller.
+> **UUID'ler küçük harf** (A6a, BG-39): yayıncılar id'yi sözleşme sınırında (`@orbit/contracts` `UuidSchema`) ya da DB'den
+> kanonik alır; consumer şemaları da `UuidSchema` ile parse eder → A6a öncesi outbox/stream'de kalmış BÜYÜK harfli
+> değerler okunurken küçük harfe çevrilir (payload şekli değişmedi, `schemaVersion` 1). Kırıcı değişiklik =
+> `schemaVersion` artışı + consumer'ın iki sürümü de karşılaması.
 > Altyapı: [ADR-0003 Outbox + event bus](./adr/0003-outbox-events.md) · Uygulama: P0.3 ([plan](./plans/P0.3-outbox-events.plan.md)).
 
 ## Zarf (envelope) — `@orbit/core` `EventEnvelope`

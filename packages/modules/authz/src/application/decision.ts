@@ -3,6 +3,7 @@ import {
   ActorSchema,
   AuthzScopeSchema,
   PermissionSchema,
+  UuidSchema,
   parseOrThrow,
   scopeCovers,
   type Actor,
@@ -57,13 +58,23 @@ export interface DecisionApi {
 const PermissionList = z.array(PermissionSchema).min(1).max(10);
 
 export function createDecisionApi(deps: AuthzDeps, loader: EffectiveLoader): DecisionApi {
-  const explain: DecisionApi['explain'] = async (ctx, rawActor, rawPermission, rawScope) => {
-    const actor = parseOrThrow(ActorSchema, rawActor, 'Geçersiz aktör');
-    const permission = parseOrThrow(PermissionSchema, rawPermission, 'Bilinmeyen izin');
-    const scope = parseOrThrow(AuthzScopeSchema, rawScope, 'Geçersiz yetki kapsamı');
+  /** Dış girdi tek noktada parse edilir (kanonik uuid'ler, BG-39); iç yol yalnızca parse edilmiş değeri görür. */
+  const parseInput = (rawActor: Actor, rawPermission: Permission, rawScope: AuthzScope) => ({
+    actor: parseOrThrow(ActorSchema, rawActor, 'Geçersiz aktör'),
+    permission: parseOrThrow(PermissionSchema, rawPermission, 'Bilinmeyen izin'),
+    scope: parseOrThrow(AuthzScopeSchema, rawScope, 'Geçersiz yetki kapsamı'),
+  });
+
+  const decide = async (
+    ctx: AuthzLoadCtx,
+    { actor, permission, scope }: ReturnType<typeof parseInput>,
+  ): Promise<Decision> => {
     const eff = await loader.load(ctx, actor.userId, scope.projectId);
     return evaluate(eff, actor, permission, scope);
   };
+
+  const explain: DecisionApi['explain'] = (ctx, actor, permission, scope) =>
+    decide(ctx, parseInput(actor, permission, scope));
 
   const can: DecisionApi['can'] = async (ctx, actor, permission, scope) =>
     (await explain(ctx, actor, permission, scope)).allowed;
@@ -87,15 +98,22 @@ export function createDecisionApi(deps: AuthzDeps, loader: EffectiveLoader): Dec
       }
       return false;
     },
-    async assert(ctx, actor, permission, scope) {
-      const decision = await explain(ctx, actor, permission, scope);
+    async assert(ctx, rawActor, rawPermission, rawScope) {
+      // tek parse: 403 ayrıntısı (ve audit izi) kanonik projectId taşır — başka modül BÜYÜK harfle çağırsa da (BG-39)
+      const input = parseInput(rawActor, rawPermission, rawScope);
+      const decision = await decide(ctx, input);
       if (decision.allowed) return;
       const hide =
         deps.options.hideAsNotFound &&
-        (permission === 'project.browse' || !(await can(ctx, actor, 'project.browse', scope)));
+        (input.permission === 'project.browse' ||
+          !(await decide(ctx, { ...input, permission: 'project.browse' })).allowed);
       if (hide) throw new NotFoundError('Project not found');
       throw new ForbiddenError('Missing permission', {
-        details: { permission, projectId: scope.projectId, reason: decision.reason },
+        details: {
+          permission: input.permission,
+          projectId: input.scope.projectId,
+          reason: decision.reason,
+        },
       });
     },
     isTenantAdmin,
@@ -108,7 +126,7 @@ export function createDecisionApi(deps: AuthzDeps, loader: EffectiveLoader): Dec
     },
     async effectivePermissions(ctx, rawActor, rawProjectId) {
       const actor = parseOrThrow(ActorSchema, rawActor, 'Geçersiz aktör');
-      const projectId = parseOrThrow(z.uuid(), rawProjectId, 'Geçersiz proje id');
+      const projectId = parseOrThrow(UuidSchema, rawProjectId, 'Geçersiz proje id');
       const eff = await loader.load(ctx, actor.userId, projectId);
       // projeyi göremeyen aktöre scheme yapılandırması (hangi izinlerde dinamik grant var) sızmasın: boş liste
       if (!evaluate(eff, actor, 'project.browse', { projectId }).allowed) return [];

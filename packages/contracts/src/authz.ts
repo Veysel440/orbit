@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { UuidSchema } from './ids.js';
 import { DescriptionSchema, NameSchema } from './identity.js';
 import type { TokenScope } from './request-context.js';
 import { safeText } from './text.js';
@@ -196,10 +197,10 @@ export interface GrantCondition {
 /** Issue snapshot'ı: `attrs` anahtarları koşul `field` adlarıdır (issues modülü üretir; değerler id). */
 export const IssueAuthzSnapshotSchema = z
   .object({
-    id: z.uuid(),
-    projectId: z.uuid(),
-    assigneeId: z.uuid().nullable(),
-    reporterId: z.uuid(),
+    id: UuidSchema,
+    projectId: UuidSchema,
+    assigneeId: UuidSchema.nullable(),
+    reporterId: UuidSchema,
     attrs: z.record(z.string(), z.union([z.string(), z.array(z.string()).readonly()])),
   })
   .strict();
@@ -207,10 +208,10 @@ export type IssueAuthzSnapshot = z.infer<typeof IssueAuthzSnapshotSchema>;
 
 export const AuthzScopeSchema = z
   .object({
-    projectId: z.uuid(),
+    projectId: UuidSchema,
     issue: IssueAuthzSnapshotSchema.optional(),
     /** `*_own` izinler için alt varlığın sahibi (comment/worklog/attachment yazarı). */
-    ownerId: z.uuid().optional(),
+    ownerId: UuidSchema.optional(),
   })
   .strict();
 export type AuthzScope = z.infer<typeof AuthzScopeSchema>;
@@ -257,7 +258,7 @@ export const SchemeInput = z
     name: NameSchema,
     description: DescriptionSchema.optional(),
     /** Verilirse grant'ler bu scheme'den kopyalanır. */
-    copyFromSchemeId: z.uuid().optional(),
+    copyFromSchemeId: UuidSchema.optional(),
   })
   .strict();
 export type SchemeInput = z.infer<typeof SchemeInput>;
@@ -267,14 +268,14 @@ export const UpdateSchemeInput = z
   .strict();
 export type UpdateSchemeInput = z.infer<typeof UpdateSchemeInput>;
 
-export const SetDefaultSchemeInput = z.object({ schemeId: z.uuid() }).strict();
+export const SetDefaultSchemeInput = z.object({ schemeId: UuidSchema }).strict();
 export type SetDefaultSchemeInput = z.infer<typeof SetDefaultSchemeInput>;
 
 export const GrantInput = z
   .object({
     permission: PermissionSchema,
     granteeType: GranteeTypeSchema,
-    granteeId: z.uuid().optional(),
+    granteeId: UuidSchema.optional(),
     condition: GrantConditionsSchema.optional(),
   })
   .strict();
@@ -287,12 +288,14 @@ export const ReplaceGrantsInput = z
 export type ReplaceGrantsInput = z.infer<typeof ReplaceGrantsInput>;
 
 /** `null` → atama satırı silinir (tenant varsayılanına dön). */
-export const AssignSchemeInput = z.object({ schemeId: z.uuid().nullable() }).strict();
+export const AssignSchemeInput = z.object({ schemeId: UuidSchema.nullable() }).strict();
 export type AssignSchemeInput = z.infer<typeof AssignSchemeInput>;
 
 export const ROLE_ACTOR_TYPES = ['user', 'group'] as const;
 export type RoleActorType = (typeof ROLE_ACTOR_TYPES)[number];
-export const RoleActorSchema = z.object({ type: z.enum(ROLE_ACTOR_TYPES), id: z.uuid() }).strict();
+export const RoleActorSchema = z
+  .object({ type: z.enum(ROLE_ACTOR_TYPES), id: UuidSchema })
+  .strict();
 export type RoleActor = z.infer<typeof RoleActorSchema>;
 
 export const MAX_ACTORS_PER_PROJECT_ROLE = 5000;
@@ -310,7 +313,7 @@ export const ProjectIdOrKeySchema = safeText(z.string().min(1).max(100));
 
 /** M1 `createProject` aynı tx'te çağırır (ADR-0004 karar 5). */
 export const InitProjectInput = z
-  .object({ projectId: z.uuid(), creatorId: z.uuid(), leadId: z.uuid().optional() })
+  .object({ projectId: UuidSchema, creatorId: UuidSchema, leadId: UuidSchema.optional() })
   .strict();
 export type InitProjectInput = z.infer<typeof InitProjectInput>;
 
@@ -330,11 +333,11 @@ export interface RoleDto {
 
 export const GrantDtoSchema = z
   .object({
-    id: z.uuid(),
-    schemeId: z.uuid(),
+    id: UuidSchema,
+    schemeId: UuidSchema,
     permission: PermissionSchema,
     granteeType: GranteeTypeSchema,
-    granteeId: z.uuid().nullable(),
+    granteeId: UuidSchema.nullable(),
     condition: z.array(GrantConditionSchema),
     createdAt: z.string(),
   })
@@ -386,8 +389,8 @@ export const AUTHZ_EVENTS = { changed: 'authz.changed' } as const;
 export const AuthzInvalidateSchema = z
   .object({
     tenant: z.literal(true).optional(),
-    userIds: z.array(z.uuid()).optional(),
-    projectIds: z.array(z.uuid()).optional(),
+    userIds: z.array(UuidSchema).optional(),
+    projectIds: z.array(UuidSchema).optional(),
     browse: z.literal(true).optional(),
   })
   .strict();
@@ -396,7 +399,7 @@ export type AuthzInvalidate = z.infer<typeof AuthzInvalidateSchema>;
 const RoleChange = z
   .object({
     kind: z.enum(['role.created', 'role.updated', 'role.deleted']),
-    roleId: z.uuid(),
+    roleId: UuidSchema,
     name: z.string(),
     builtinKey: z.enum(BUILTIN_ROLE_KEYS).nullable(),
   })
@@ -404,8 +407,8 @@ const RoleChange = z
 const RoleActorsReplaced = z
   .object({
     kind: z.literal('role_actors.replaced'),
-    projectId: z.uuid(),
-    roleId: z.uuid(),
+    projectId: UuidSchema,
+    roleId: UuidSchema,
     added: z.array(RoleActorSchema),
     removed: z.array(RoleActorSchema),
   })
@@ -413,29 +416,29 @@ const RoleActorsReplaced = z
 const SchemeChange = z
   .object({
     kind: z.enum(['scheme.created', 'scheme.updated', 'scheme.deleted']),
-    schemeId: z.uuid(),
+    schemeId: UuidSchema,
     name: z.string(),
-    copiedFrom: z.uuid().optional(),
+    copiedFrom: UuidSchema.optional(),
   })
   .strict();
 const SchemeDefaultChanged = z
   .object({
     kind: z.literal('scheme.default_changed'),
-    schemeId: z.uuid(),
-    previousSchemeId: z.uuid(),
+    schemeId: UuidSchema,
+    previousSchemeId: UuidSchema,
   })
   .strict();
 const GrantChange = z
   .object({
     kind: z.enum(['grant.added', 'grant.removed']),
-    schemeId: z.uuid(),
+    schemeId: UuidSchema,
     grant: GrantDtoSchema,
   })
   .strict();
 const GrantsReplaced = z
   .object({
     kind: z.literal('grants.replaced'),
-    schemeId: z.uuid(),
+    schemeId: UuidSchema,
     added: z.array(GrantDtoSchema),
     removed: z.array(GrantDtoSchema),
   })
@@ -443,24 +446,24 @@ const GrantsReplaced = z
 const ProjectSchemeAssigned = z
   .object({
     kind: z.literal('project_scheme.assigned'),
-    projectId: z.uuid(),
-    schemeId: z.uuid().nullable(),
-    previousSchemeId: z.uuid().nullable(),
+    projectId: UuidSchema,
+    schemeId: UuidSchema.nullable(),
+    previousSchemeId: UuidSchema.nullable(),
   })
   .strict();
 const ProjectInitialized = z
   .object({
     kind: z.literal('project.initialized'),
-    projectId: z.uuid(),
-    schemeId: z.uuid(),
-    adminUserIds: z.array(z.uuid()),
+    projectId: UuidSchema,
+    schemeId: UuidSchema,
+    adminUserIds: z.array(UuidSchema),
   })
   .strict();
 const TenantProvisioned = z
   .object({
     kind: z.literal('tenant.provisioned'),
-    roleIds: z.array(z.uuid()),
-    defaultSchemeId: z.uuid(),
+    roleIds: z.array(UuidSchema),
+    defaultSchemeId: UuidSchema,
   })
   .strict();
 export const CLEANUP_CAUSES = ['group_deleted', 'member_removed', 'project_deleted'] as const;

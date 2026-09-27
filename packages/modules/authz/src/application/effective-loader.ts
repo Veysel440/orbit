@@ -1,6 +1,6 @@
 import { InternalError, uuidv7 } from '@orbit/core';
 import { tenantOfHandle } from '@orbit/db';
-import { PermissionSchema, type BrowsableProjectsDto } from '@orbit/contracts';
+import { PermissionSchema, UuidSchema, type BrowsableProjectsDto } from '@orbit/contracts';
 import { z } from 'zod';
 
 import { computeBrowsable } from '../domain/browse.js';
@@ -39,7 +39,7 @@ const CachedBrowse = z.object({
   gens: z.object({ t: z.string(), u: z.string(), b: z.string() }),
   result: z.union([
     z.object({ all: z.literal(true) }).strict(),
-    z.object({ all: z.literal(false), projectIds: z.array(z.uuid()) }).strict(),
+    z.object({ all: z.literal(false), projectIds: z.array(UuidSchema) }).strict(),
   ]),
 });
 

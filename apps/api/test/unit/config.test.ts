@@ -589,3 +589,57 @@ describe('BL-141: production URLs must be https and not a local host', () => {
     ).toBe('http://127.0.0.1:4000/auth/oidc/callback');
   });
 });
+
+describe('BL-159 (K-43): production TRUST_PROXY rejects "almost everyone" CIDRs', () => {
+  /** Taban 0.0.0.0 / :: (her yazımı), v4 önek < 8, v6 önek < 32, IPv4-mapped v6'da (N − 96) < 8. */
+  const TOO_WIDE = [
+    ['IPv4 half of the internet', '0.0.0.0/1'],
+    ['IPv4 base 0.0.0.0 with /8', '0.0.0.0/8'],
+    ['IPv4 bare unspecified address', '0.0.0.0'],
+    ['IPv6 half of the space', '::/1'],
+    ['IPv6 base :: spelled 0:0::', '0:0::/40'],
+    ['IPv6 bare unspecified address', '::'],
+    ['IPv4 prefix 7 (< 8)', '10.0.0.0/7'],
+    ['IPv6 prefix 31 (< 32)', 'fd00::/31'],
+    ['IPv4-mapped /96 (= IPv4 /0)', '::ffff:0.0.0.0/96'],
+    ['IPv4-mapped /103 (= IPv4 /7)', '::ffff:10.0.0.0/103'],
+    ['a wide item after a valid one', '10.0.0.0/8, 0.0.0.0/1'],
+    // A5b · BL-194: mapped aralığın IPv4 başı yalnızca `::ffff:<ondalık>.` yazımından okunuyordu; onaltılık / açık /
+    // `0::` yazımında octet 0'a düşer, `0.0.0.0` ile `1.0.0.0` aralıkta olmadığından geniş aralık kabul edilirdi
+    ['IPv4-mapped hex /97 (= IPv4 128.0.0.0/1)', '::ffff:8000:0/97'],
+    ['IPv4-mapped expanded /100', '0:0:0:0:0:ffff:c000:0/100'],
+    ['IPv4-mapped 0:: prefix', '0::ffff:128.0.0.0/97'],
+    ['IPv4-mapped hex /101 (= 64.0.0.0/5)', '::ffff:4000:0/101'],
+    // delta (security): tek sayılı taban — maskelenince 10.0.0.0/7, (10, 11) çifti
+    ['IPv4-mapped odd base /103 (= 10.0.0.0/7)', '::ffff:b00:0/103'],
+  ] as const;
+
+  /** Gerçek proxy ağları: v4 /8, mapped /104 (= v4 /8; ondalık ve onaltılık yazım), v6 /32, ad kısayolları, tek ip. */
+  const PROXY_NETWORKS = [
+    '10.0.0.0/8',
+    '::ffff:10.0.0.0/104',
+    '::ffff:a00:0/104',
+    'fd00::/32',
+    '2001:db8::/32',
+    'loopback',
+    'uniquelocal',
+    '127.0.0.1',
+  ] as const;
+
+  it.each(TOO_WIDE)('production rejects %s (%s), naming TRUST_PROXY', (_label, value) => {
+    expect(() => loadConfig({ ...PROD_FULL, TRUST_PROXY: value })).toThrow(/TRUST_PROXY/);
+  });
+
+  it.each(PROXY_NETWORKS)('production accepts the proxy network %s (control)', (value) => {
+    expect(loadConfig({ ...PROD_FULL, TRUST_PROXY: value }).TRUST_PROXY).toEqual([value]);
+  });
+
+  it.each(TOO_WIDE)(
+    'outside production %s (%s) is still accepted as before (control)',
+    (_label, value) => {
+      expect(loadConfig({ ...MINIMAL, TRUST_PROXY: value }).TRUST_PROXY).toEqual(
+        value.split(',').map((s) => s.trim()),
+      );
+    },
+  );
+});

@@ -45,15 +45,17 @@ const DEV_API_PUBLIC_URL = 'http://localhost:4000';
 
 type IpFamily = 'ipv4' | 'ipv6';
 
-/** Belirtilmemiş adres (`0.0.0.0`, `::`, `::ffff:0.0.0.0`): yerel host (BL-141). */
+/** Belirtilmemiş adres (`0.0.0.0`, `::`, `::ffff:0.0.0.0`): yerel host (BL-141) ve güvenilemez proxy tabanı (K-43). */
 const UNSPECIFIED: ReadonlyArray<readonly [string, IpFamily]> = [
   ['0.0.0.0', 'ipv4'],
   ['::', 'ipv6'],
   ['::ffff:0.0.0.0', 'ipv6'],
 ];
+const UNSPECIFIED_ADDRESSES = new BlockList();
 /** Yerel/anlamsız hedef adresler (BL-141): loopback 127/8, `::1`, belirtilmemiş, IPv4-mapped ve IPv4-compatible loopback. */
 const LOCAL_ADDRESSES = new BlockList();
 for (const [address, family] of UNSPECIFIED) {
+  UNSPECIFIED_ADDRESSES.addAddress(address, family);
   LOCAL_ADDRESSES.addAddress(address, family);
 }
 LOCAL_ADDRESSES.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -158,8 +160,8 @@ type RefinementCtx = z.RefinementCtx<RawApiEnv>;
 
 /**
  * Production'a özgü boot reddi (dev-login reddi `apiEnvSchema`'da, OIDC kontrolünden önce): rate limit kapalı,
- * güvensiz Redis (E5), yer tutucu sır, http/localhost CORS, http/yerel dış URL'ler ve eksik `API_PUBLIC_URL` (BL-141).
- * Tüm eksiklikler tek hatada listelenir (operatör bir turda görür).
+ * güvensiz Redis (E5), yer tutucu sır, http/localhost CORS, http/yerel dış URL'ler ve eksik `API_PUBLIC_URL` (BL-141),
+ * `true` ve "neredeyse herkes" TRUST_PROXY (K-43). Tüm eksiklikler tek hatada listelenir (operatör bir turda görür).
  */
 function refineProduction(env: RawApiEnv, ctx: RefinementCtx): void {
   if (!env.RATE_LIMIT_ENABLED) {
@@ -210,6 +212,7 @@ function refineProduction(env: RawApiEnv, ctx: RefinementCtx): void {
     }
   }
   refinePublicUrls(env, ctx);
+  refineTrustProxyBreadth(env, ctx);
 }
 
 function isPublicHttpsUrl(value: string): boolean {
@@ -252,6 +255,58 @@ function refinePublicUrls(env: RawApiEnv, ctx: RefinementCtx): void {
         message: `production ortamında ${key} https ve localhost dışı olmalı: ${value}`,
       });
     }
+  }
+}
+
+const MIN_TRUST_PREFIX = { ipv4: 8, ipv6: 32 } as const;
+
+/**
+ * K-43 (BL-159): prod'da "neredeyse herkes" CIDR'ı güvenilir proxy olamaz — `/0` (BL-125) ve `true` gibi XFF'i istemci
+ * seçimli yapar. Ret: belirtilmemiş taban; v4 önek < 8; v6 önek < 32; IPv4-mapped v6 aralık IPv4'te /8'den geniş bölgeyi
+ * kapsıyorsa (proxy-addr IPv4 istemciyi `::ffff:` biçiminde eşler). Ad kısayolları ve geçersiz öğe (şema reddeder) false.
+ */
+function isTooWideTrustProxyItem(item: string): boolean {
+  // geçersiz öğeyi şema zaten reddeder (`isTrustProxyValue`); burada da açıkça false — `addSubnet` NaN önekte fırlatır
+  if (TRUST_PROXY_PRESETS.has(item) || !isTrustProxyItem(item)) return false;
+  const [ip = '', prefix] = item.split('/');
+  const family: IpFamily = isIP(ip) === 4 ? 'ipv4' : 'ipv6';
+  const bits = prefix === undefined ? (family === 'ipv4' ? 32 : 128) : Number(prefix);
+  if (UNSPECIFIED_ADDRESSES.check(ip, family) || bits < MIN_TRUST_PREFIX[family]) return true;
+  return family === 'ipv6' && coversWideMappedRange(ip, bits);
+}
+
+/**
+ * v6 aralık, IPv4-mapped bölgede /8'den geniş mi ⇔ bitişik bir /8 çiftinin (2k, 2k+1) başını birlikte kapsar. Yazımdan
+ * bağımsız (BL-194: `::ffff:8000:0/97`, `0:0:0:0:0:ffff:c000:0/100` ondalık desenle çözülmüyordu) — BlockList bit
+ * karşılaştırması; 128 kontrol yalnızca boot'ta.
+ */
+function coversWideMappedRange(ip: string, bits: number): boolean {
+  const range = new BlockList();
+  range.addSubnet(ip, bits, 'ipv6');
+  for (let octet = 0; octet < 256; octet += 2) {
+    if (
+      range.check(`::ffff:${octet}.0.0.0`, 'ipv6') &&
+      range.check(`::ffff:${octet + 1}.0.0.0`, 'ipv6')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function refineTrustProxyBreadth(env: RawApiEnv, ctx: RefinementCtx): void {
+  const trimmed = env.TRUST_PROXY.trim();
+  if (trimmed === 'true' || trimmed === 'false' || trimmed === '') return;
+  const wide = trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter(isTooWideTrustProxyItem);
+  if (wide.length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TRUST_PROXY'],
+      message: `TRUST_PROXY production'da neredeyse tüm adresleri güvenilir proxy sayamaz (taban 0.0.0.0/::, v4 önek < 8, v6 önek < 32, IPv4-mapped /8'den geniş): ${wide.join(', ')} — proxy ağını dar CIDR ile verin`,
+    });
   }
 }
 

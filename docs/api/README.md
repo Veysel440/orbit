@@ -46,7 +46,9 @@ Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group
 reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket); proxy arkasında proxy
 ip/CIDR **listesi** verilir (IP = proxy'nin gördüğü istemci). `TRUST_PROXY=true` tüm hop'lara güvenir → IP istemci
 seçimli olur (auth kovası atlatılır); production config'i reddeder. `/0` önekli CIDR (`0.0.0.0/0`, `::/0`) `true`
-ile aynı anlama geldiği için her ortamda reddedilir (BL-125).
+ile aynı anlama geldiği için her ortamda reddedilir (BL-125); production'da "neredeyse herkes" aralıkları da reddedilir
+(K-43, BL-159): taban `0.0.0.0` / `::`, IPv4 önek < 8, IPv6 önek < 32, IPv4'te /8'den geniş IPv4-mapped aralık
+(`::ffff:0.0.0.0/96` gibi).
 
 ## Sayfalama (M7-P4, [ADR-0007](../adr/0007-cursor-pagination.md))
 

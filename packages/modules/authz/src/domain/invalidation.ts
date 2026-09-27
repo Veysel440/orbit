@@ -2,7 +2,11 @@ import { isUuid } from '@orbit/core';
 import {
   AUTHZ_EVENTS,
   AuthzChangedPayloadSchema,
+  GroupDeletedPayloadSchema,
+  GroupMembersChangedPayloadSchema,
   IDENTITY_EVENTS,
+  TenantMemberRemovedPayloadSchema,
+  TenantMemberUpdatedPayloadSchema,
   UuidSchema,
   type AuthzInvalidate,
 } from '@orbit/contracts';
@@ -28,72 +32,77 @@ export function gensForInvalidate(invalidate: AuthzInvalidate): GenTarget[] {
   return dedupe(out);
 }
 
-const UserIdPayload = z.looseObject({ userId: UuidSchema });
-const GroupMembersChangedPayload = z.looseObject({
-  added: z.array(UuidSchema).default([]),
-  removed: z.array(UuidSchema).default([]),
-  bulk: z.boolean().default(false),
-});
-const GroupDeletedPayload = z.looseObject({
-  memberIds: z.array(UuidSchema).default([]),
-  bulk: z.boolean().default(false),
-});
-const ProjectPayload = z.looseObject({
+/**
+ * Planlanan projects event'leri (M1; docs/events.md "planlanan") — contracts'a M1 planıyla taşınır. Tek tanım: cache
+ * invalidation ve referential-cleanup aynı şemayı kullanır.
+ */
+const ProjectUpdatedPayload = z.looseObject({
   projectId: UuidSchema,
-  changes: z
-    .array(z.looseObject({ field: z.string(), from: z.unknown(), to: z.unknown() }))
-    .default([]),
+  changes: z.array(z.looseObject({ field: z.string(), from: z.unknown(), to: z.unknown() })),
 });
+export const ProjectDeletedPayloadSchema = z.looseObject({ projectId: UuidSchema });
+
+/** `gensForEvent` sonucu: `malformed` → dinlenen tipin payload'ı şemaya uymadı (consumer WARN yazar). */
+export interface EventGens {
+  targets: GenTarget[];
+  malformed: boolean;
+}
+
+const TENANT: GenTarget[] = [{ kind: 't' }];
 
 /**
- * Dinlenen event → gen hedefleri. Bilinmeyen/bozuk payload → boş liste (consumer loglar; fırlatmaz —
- * yanlış payload yüzünden DLQ'ya düşmek staleness'ı uzatır, güvenli taraf tenant gen'i değildir ama
- * cache TTL'i üst sınırdır).
+ * Dinlenen event → gen hedefleri (BL-92). Dinlenmeyen tip → hedef yok. Dinlenen tipte şemaya uymayan payload →
+ * **tenant gen'i** + `malformed` (güvenli taraf: bayat yetki servis edilmez; sessiz kayıp yok). Fırlatmaz — DLQ'ya
+ * düşmek invalidation'ı yalnızca geciktirirdi. Identity payload'ları contracts şemalarıyla (tek tanım) parse edilir.
  */
-export function gensForEvent(eventType: string, payload: unknown): GenTarget[] {
+export function gensForEvent(eventType: string, payload: unknown): EventGens {
+  const parse = <T>(schema: z.ZodType<T>, map: (data: T) => GenTarget[]): EventGens => {
+    const parsed = schema.safeParse(payload);
+    return parsed.success
+      ? { targets: map(parsed.data), malformed: false }
+      : { targets: [...TENANT], malformed: true };
+  };
+
   switch (eventType) {
-    case AUTHZ_EVENTS.changed: {
-      // kendi event'imiz: şema uyuşmazlığında (ileride alan eklenmesi) güvenli taraf = tenant gen'i (bayat yetki servis edilmez)
-      const parsed = AuthzChangedPayloadSchema.safeParse(payload);
-      return parsed.success ? gensForInvalidate(parsed.data.invalidate) : [{ kind: 't' }];
-    }
+    case AUTHZ_EVENTS.changed:
+      // kendi event'imiz .strict(): şema uyuşmazlığında (ileride alan eklenmesi) tenant gen'i
+      return parse(AuthzChangedPayloadSchema, (data) => gensForInvalidate(data.invalidate));
     case IDENTITY_EVENTS.memberUpdated:
-    case IDENTITY_EVENTS.memberRemoved: {
-      const parsed = UserIdPayload.safeParse(payload);
-      return parsed.success ? [{ kind: 'u', userId: parsed.data.userId }] : [];
-    }
-    case IDENTITY_EVENTS.groupMembersChanged: {
-      const parsed = GroupMembersChangedPayload.safeParse(payload);
-      if (!parsed.success) return [];
-      const { added, removed, bulk } = parsed.data;
-      if (bulk || (added.length === 0 && removed.length === 0)) return [{ kind: 't' }];
-      return dedupe([...added, ...removed].map((userId) => ({ kind: 'u', userId })));
-    }
-    case IDENTITY_EVENTS.groupDeleted: {
-      const parsed = GroupDeletedPayload.safeParse(payload);
-      if (!parsed.success) return [];
-      const { memberIds, bulk } = parsed.data;
-      // üyeler bilinmiyorsa (bulk ya da boş liste) tenant gen'i; ayrıca cleanup consumer'ı kendi event'ini yayınlar
-      if (bulk || memberIds.length === 0) return [{ kind: 't' }];
-      return memberIds.map((userId) => ({ kind: 'u', userId }));
-    }
-    case PROJECT_EVENTS.updated: {
-      const parsed = ProjectPayload.safeParse(payload);
-      if (!parsed.success) return [];
-      const lead = parsed.data.changes.find((change) => change.field === 'lead');
-      if (!lead) return [];
-      const out: GenTarget[] = [{ kind: 'p', projectId: parsed.data.projectId }, { kind: 'b' }];
-      for (const value of [lead.from, lead.to]) {
-        if (typeof value === 'string' && isUuid(value)) out.push({ kind: 'u', userId: value });
-      }
-      return dedupe(out);
-    }
-    case PROJECT_EVENTS.deleted: {
-      const parsed = ProjectPayload.safeParse(payload);
-      return parsed.success ? [{ kind: 'p', projectId: parsed.data.projectId }, { kind: 'b' }] : [];
-    }
+      return parse(TenantMemberUpdatedPayloadSchema, (data) => [
+        { kind: 'u', userId: data.userId },
+      ]);
+    case IDENTITY_EVENTS.memberRemoved:
+      return parse(TenantMemberRemovedPayloadSchema, (data) => [
+        { kind: 'u', userId: data.userId },
+      ]);
+    case IDENTITY_EVENTS.groupMembersChanged:
+      return parse(GroupMembersChangedPayloadSchema, ({ added, removed, bulk }) => {
+        if (bulk || (added.length === 0 && removed.length === 0)) return [...TENANT];
+        return dedupe([...added, ...removed].map((userId) => ({ kind: 'u', userId })));
+      });
+    case IDENTITY_EVENTS.groupDeleted:
+      return parse(GroupDeletedPayloadSchema, ({ memberIds, bulk }) => {
+        // üyeler bilinmiyorsa (bulk ya da boş liste) tenant gen'i; ayrıca cleanup consumer'ı kendi event'ini yayınlar
+        if (bulk || memberIds.length === 0) return [...TENANT];
+        return dedupe(memberIds.map((userId) => ({ kind: 'u', userId })));
+      });
+    case PROJECT_EVENTS.updated:
+      return parse(ProjectUpdatedPayload, ({ projectId, changes }) => {
+        const lead = changes.find((change) => change.field === 'lead');
+        if (!lead) return [];
+        const out: GenTarget[] = [{ kind: 'p', projectId }, { kind: 'b' }];
+        for (const value of [lead.from, lead.to]) {
+          if (typeof value === 'string' && isUuid(value)) out.push({ kind: 'u', userId: value });
+        }
+        return dedupe(out);
+      });
+    case PROJECT_EVENTS.deleted:
+      return parse(ProjectDeletedPayloadSchema, ({ projectId }) => [
+        { kind: 'p', projectId },
+        { kind: 'b' },
+      ]);
     default:
-      return [];
+      return { targets: [], malformed: false };
   }
 }
 

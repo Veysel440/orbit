@@ -9,9 +9,8 @@ import { joinWebUrl } from '../../domain/return-to.js';
 import { cookieMaxAgeSeconds, sessionExpiry, sessionsToEvict } from '../../domain/session.js';
 import type { Tenant } from '../../domain/tenant.js';
 import { displayNameFor, normalizeEmail, profileChanges, type User } from '../../domain/user.js';
-import { eventFrom } from '../events.js';
+import { eventFrom, memberUpdatedEvent, memberUpdatedPayload } from '../events.js';
 import type { IdentityDeps, MemberWithUser, SessionRecord } from '../ports.js';
-import { memberUpdatedPayload } from '../tenants.js';
 import type { NormalizedLoginClaims } from './login-claims.js';
 import type { LoginRejection, LoginSuccess } from './types.js';
 
@@ -199,14 +198,9 @@ async function activateOnLogin(
   await deps.repo.members.update(tx, member.userId, patch);
   await deps.outbox.publish(
     tx,
-    eventFrom(
+    memberUpdatedEvent(
       { actor: { userId: member.userId, kind: 'user' }, requestId: null },
-      {
-        aggregateType: 'tenant_member',
-        aggregateId: member.userId,
-        eventType: IDENTITY_EVENTS.memberUpdated,
-        payload: memberUpdatedPayload(member.userId, { ...member, ...patch }, member),
-      },
+      memberUpdatedPayload(member.userId, { ...member, ...patch }, member),
     ),
   );
 }

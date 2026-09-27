@@ -6,6 +6,10 @@
 > kanonik alır; consumer şemaları da `UuidSchema` ile parse eder → A6a öncesi outbox/stream'de kalmış BÜYÜK harfli
 > değerler okunurken küçük harfe çevrilir (payload şekli değişmedi, `schemaVersion` 1). Kırıcı değişiklik =
 > `schemaVersion` artışı + consumer'ın iki sürümü de karşılaması.
+> **Payload şemaları** (A6b, BL-92): yayıncılar `@orbit/contracts` interface'ine bağlı (identity: `application/events.ts`
+> tipli kurucuları tek yayın noktası); consumer'lar aynı interface'e `satisfies z.ZodType<…>` ile bağlı contracts zod
+> şemalarıyla parse eder — **toleranslı** (`looseObject`: bilinmeyen alan kabul), varsayılan yok (zorunlu alan eksik =
+> bozuk). Kendi event'i olan `authz.changed` `.strict()` şemasında kalır. Bozuk payload ne yapılır → "Tüketim sözleşmesi".
 > Altyapı: [ADR-0003 Outbox + event bus](./adr/0003-outbox-events.md) · Uygulama: P0.3 ([plan](./plans/P0.3-outbox-events.plan.md)).
 
 ## Zarf (envelope) — `@orbit/core` `EventEnvelope`
@@ -39,6 +43,9 @@ Taşıma: `outbox_events` → relay (`FOR UPDATE SKIP LOCKED`, tek leader) → R
   aynı event ikinci teslimde handler ÇALIŞMAZ. Handler hatası = rollback → retry (backoff) → `maxAttempts` sonra DLQ.
 - Sıra: aynı stream, consumer başına sıralı işleme; aynı aggregate'in event'leri `occurredAt` sırasıyla gelir.
   Yine de handler, payload'a değil güncel duruma güvenir (event = tetikleyici).
+- **Bozuk payload** (dinlenen tipin payload'ı şemaya uymuyor) sessizce ack'lenmez; consumer ne yapacağını seçer ve
+  log'a payload değeri yazmaz (yalnızca `eventId`, `eventType`, `tenantId`, zod yolu + kodu):
+  - `authz.cache-invalidator` → fırlatmaz: **tenant gen'i** yenilenir + WARN (güvenli taraf; DLQ yalnızca geciktirirdi).
 
 ## DLQ — `orbit:events:dlq`
 
@@ -95,4 +102,6 @@ type FieldChange = {
 };
 ```
 
-_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` **uygulandı** (M7-P3; consumer'lar `authz.cache-invalidator` + `authz.referential-cleanup`, `apps/worker/src/main.ts`'te kayıtlı; plan §8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri **uygulandı** (M7-P2): adlar `@orbit/contracts` `IDENTITY_EVENTS`, payload tipleri `packages/contracts/src/identity.ts`, yayıncı `packages/modules/identity/src/application/*` (plan §8, [M7-identity.plan.md](./modules/M7-identity.plan.md)); `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` **uygulandı** (M7-P3; consumer'lar `authz.cache-invalidator` + `authz.referential-cleanup`, `apps/worker/src/main.ts`'te kayıtlı; plan §8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri **uygulandı** (M7-P2): adlar `@orbit/contracts` `IDENTITY_EVENTS`, payload tipleri `packages/contracts/src/identity.ts` (authz'nin tükettiği dördünün consumer şemaları da orada:
+`TenantMemberUpdatedPayloadSchema`, `TenantMemberRemovedPayloadSchema`, `GroupMembersChangedPayloadSchema`,
+`GroupDeletedPayloadSchema` — A6b, BL-92), yayıncı `packages/modules/identity/src/application/*` (plan §8, [M7-identity.plan.md](./modules/M7-identity.plan.md)); `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._

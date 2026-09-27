@@ -7,7 +7,6 @@ import {
   parseOrThrow,
   type MemberDto,
   type Page,
-  type TenantMemberRemovedPayload,
 } from '@orbit/contracts';
 
 import {
@@ -21,10 +20,15 @@ import {
 import { displayNameFor, type User } from '../domain/user.js';
 import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toMemberDto } from './dto.js';
-import { eventFrom, groupMembersChangedEvent } from './events.js';
+import {
+  eventFrom,
+  groupMembersChangedEvent,
+  memberRemovedEvent,
+  memberUpdatedEvent,
+  memberUpdatedPayload,
+} from './events.js';
 import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps, MemberWithUser } from './ports.js';
-import { memberUpdatedPayload } from './tenants.js';
 
 async function requireMember(
   deps: IdentityDeps,
@@ -165,12 +169,7 @@ export async function updateMember(
 
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'tenant_member',
-      aggregateId: userId,
-      eventType: IDENTITY_EVENTS.memberUpdated,
-      payload: memberUpdatedPayload(userId, updated, member),
-    }),
+    memberUpdatedEvent(ctx, memberUpdatedPayload(userId, updated, member)),
   );
   return toMemberDto({ ...updated, user: member.user }, true);
 }
@@ -201,12 +200,7 @@ export async function activateMember(
 
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'tenant_member',
-      aggregateId: userId,
-      eventType: IDENTITY_EVENTS.memberUpdated,
-      payload: memberUpdatedPayload(userId, updated, member),
-    }),
+    memberUpdatedEvent(ctx, memberUpdatedPayload(userId, updated, member)),
   );
   return toMemberDto({ ...updated, user: member.user }, true);
 }
@@ -240,15 +234,9 @@ export async function removeMember(
   const deleted = await deps.repo.members.delete(ctx.tx, userId);
   if (!deleted) throw new NotFoundError('Member not found');
 
-  const payload: TenantMemberRemovedPayload = { userId, removedBy: ctx.actor.userId };
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'tenant_member',
-      aggregateId: userId,
-      eventType: IDENTITY_EVENTS.memberRemoved,
-      payload,
-    }),
+    memberRemovedEvent(ctx, { userId, removedBy: ctx.actor.userId }),
   );
 }
 

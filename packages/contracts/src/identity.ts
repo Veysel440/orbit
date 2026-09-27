@@ -5,6 +5,7 @@ import { PageQuery, type PageQuery as PageQueryInput } from './pagination.js';
 import {
   type ACTOR_KINDS,
   MEMBERSHIP_STATUSES,
+  MembershipStatusSchema,
   TOKEN_SCOPES,
   TokenScopeSchema,
   type MembershipStatus,
@@ -352,6 +353,41 @@ export interface GroupDeletedPayload {
   memberIds: string[];
   bulk: boolean;
 }
+
+/**
+ * Consumer şemaları (BL-92): tek tanım, yukarıdaki interface'lere `satisfies z.ZodType<…>` ile bağlı (alan adı/tipi
+ * ayrışırsa derleme kırılır). Toleranslı: `looseObject` bilinmeyen alanı kabul eder ve korur (geriye uyumlu
+ * genişleme); uuid'ler `UuidSchema` ile küçük harfe iner (A6a öncesi outbox/stream'de kalmış BÜYÜK harfli değerler
+ * okunur). Varsayılan yok: zorunlu alan eksikse parse başarısız — consumer'ların bozuk payload semantiği
+ * `docs/events.md`'de. Listeler yayıncının tavanıyla (`EVENT_USER_LIST_CAP`) sınırlı; üstü sözleşme dışı.
+ */
+const EventUserList = z.array(UuidSchema).max(EVENT_USER_LIST_CAP);
+
+export const TenantMemberUpdatedPayloadSchema = z.looseObject({
+  userId: UuidSchema,
+  status: MembershipStatusSchema,
+  isTenantAdmin: z.boolean(),
+  previous: z.looseObject({ status: MembershipStatusSchema, isTenantAdmin: z.boolean() }),
+}) satisfies z.ZodType<TenantMemberUpdatedPayload>;
+
+export const TenantMemberRemovedPayloadSchema = z.looseObject({
+  userId: UuidSchema,
+  removedBy: UuidSchema.nullable(),
+}) satisfies z.ZodType<TenantMemberRemovedPayload>;
+
+export const GroupMembersChangedPayloadSchema = z.looseObject({
+  groupId: UuidSchema,
+  added: EventUserList,
+  removed: EventUserList,
+  bulk: z.boolean(),
+}) satisfies z.ZodType<GroupMembersChangedPayload>;
+
+export const GroupDeletedPayloadSchema = z.looseObject({
+  groupId: UuidSchema,
+  name: z.string(),
+  memberIds: EventUserList,
+  bulk: z.boolean(),
+}) satisfies z.ZodType<GroupDeletedPayload>;
 
 export type LoginFailureReason =
   | 'NOT_A_MEMBER'

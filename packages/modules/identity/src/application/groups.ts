@@ -7,7 +7,6 @@ import {
   UpdateGroupInput,
   UuidSchema,
   parseOrThrow,
-  type GroupDeletedPayload,
   type GroupDto,
   type MemberDto,
   type Page,
@@ -21,7 +20,7 @@ import {
 } from '../domain/group.js';
 import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
 import { toGroupDto, toMemberDto } from './dto.js';
-import { capUserList, eventFrom, groupMembersChangedEvent } from './events.js';
+import { eventFrom, groupDeletedEvent, groupMembersChangedEvent } from './events.js';
 import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps } from './ports.js';
 
@@ -120,21 +119,9 @@ export async function deleteGroup(
   const memberIds = await deps.repo.groups.memberIds(ctx.tx, groupId);
   const deleted = await deps.repo.groups.delete(ctx.tx, groupId);
   if (!deleted) throw new NotFoundError('Group not found');
-  const capped = capUserList(memberIds);
-  const payload: GroupDeletedPayload = {
-    groupId,
-    name: group.name,
-    memberIds: capped.ids,
-    bulk: capped.bulk,
-  };
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'group',
-      aggregateId: groupId,
-      eventType: IDENTITY_EVENTS.groupDeleted,
-      payload,
-    }),
+    groupDeletedEvent(ctx, { groupId, name: group.name, memberIds }),
   );
 }
 

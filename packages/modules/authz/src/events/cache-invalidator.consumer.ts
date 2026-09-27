@@ -25,7 +25,7 @@ export const CACHE_INVALIDATOR_NAME = 'authz.cache-invalidator';
 /**
  * `authz.cache-invalidator` (plan §8.2): event → gen token'larını yeniler (§7.5 tablosu, domain/invalidation).
  * Redis yan etkisi tx dışı; retry'da tekrar SET zararsız (ekstra miss). Redis kesintisi → fırlatır → runner
- * retry → DLQ; staleness üst sınırı L2 TTL (belgelenmiş kabul).
+ * retry → DLQ; staleness üst sınırı L2 TTL (belgelenmiş kabul). Bozuk payload fırlatmaz: tenant gen'i + WARN.
  */
 export function createCacheInvalidatorConsumer(
   deps: CacheInvalidatorDeps,
@@ -56,7 +56,14 @@ export function createCacheInvalidatorConsumer(
       PROJECT_EVENTS.deleted,
     ],
     async handle(event, ctx) {
-      const targets = gensForEvent(event.eventType, event.payload);
+      const { targets, malformed } = gensForEvent(event.eventType, event.payload);
+      if (malformed) {
+        // BL-92: sessiz kayıp yok — tenant gen'i yenilenir; log'a payload değeri girmez (yalnızca zarf alanları)
+        ctx.log.warn(
+          { eventId: event.eventId, eventType: event.eventType, tenantId: event.tenantId },
+          "authz: event payload'ı sözleşmeye uymuyor; tenant gen'i yenileniyor",
+        );
+      }
       if (targets.length === 0) {
         ctx.log.debug(
           { eventId: event.eventId, eventType: event.eventType },

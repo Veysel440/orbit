@@ -144,6 +144,7 @@ export {
   genTargetKey,
   gensForEvent,
   gensForInvalidate,
+  type EventGens,
   type GenTarget,
 } from './domain/invalidation.js';
 

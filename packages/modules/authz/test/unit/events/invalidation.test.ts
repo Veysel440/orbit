@@ -1,5 +1,13 @@
 import { FixedClock, silentLogger, uuidv7, type EventEnvelope } from '@orbit/core';
-import { AUTHZ_EVENTS, IDENTITY_EVENTS, type AuthzChange } from '@orbit/contracts';
+import {
+  AUTHZ_EVENTS,
+  IDENTITY_EVENTS,
+  type AuthzChange,
+  type GroupDeletedPayload,
+  type GroupMembersChangedPayload,
+  type TenantMemberRemovedPayload,
+  type TenantMemberUpdatedPayload,
+} from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -9,6 +17,8 @@ import {
   genTargetKey,
   gensForEvent,
   gensForInvalidate,
+  type EventGens,
+  type GenTarget,
 } from '../../../src/index.js';
 import {
   buildTestAuthzConsumers,
@@ -17,13 +27,33 @@ import {
   createInMemoryOutbox,
   fakeTx,
 } from '../../../src/testing/index.js';
-import { createHarness, recordingCache, type CacheCall } from '../helpers.js';
+import { capturingLogger, createHarness, recordingCache, type CacheCall } from '../helpers.js';
 
 const u1 = uuidv7();
 const u2 = uuidv7();
 const p1 = uuidv7();
 
-const keysOf = (targets: ReturnType<typeof gensForEvent>) => targets.map(genTargetKey).sort();
+const keysOf = (targets: readonly GenTarget[]): string[] => targets.map(genTargetKey).sort();
+
+/** `gensForEvent` sonucu karşılaştırılabilir biçimde (BL-92): sıralı gen anahtarları + bozuk payload bayrağı. */
+const mapped = (result: EventGens): { keys: string[]; malformed: boolean } => ({
+  keys: keysOf(result.targets),
+  malformed: result.malformed,
+});
+
+// Sözleşme literal'leri (BL-92): identity payload'ları contracts interface'lerine bağlı; eksik alan = bozuk.
+const memberUpdatedPayload = {
+  userId: u1,
+  status: 'suspended',
+  isTenantAdmin: false,
+  previous: { status: 'active', isTenantAdmin: false },
+} satisfies TenantMemberUpdatedPayload;
+const memberRemovedPayload = { userId: u1, removedBy: null } satisfies TenantMemberRemovedPayload;
+
+/** Deterministik, harf karışık id'ler: A6a öncesi stream mesajlarındaki BÜYÜK harfli uuid'ler. */
+const LEGACY_USER = '0199abcd-ef01-7abc-8def-0123456789ab';
+const LEGACY_OTHER = '0199fedc-ba98-7fed-bcba-fedcba987654';
+const LEGACY_GROUP = '0199aaaa-bbbb-7ccc-addd-eeeeffffaaaa';
 
 describe('invalidation mapping (plan §7.5 table)', () => {
   it('invalidate block → gen targets', () => {
@@ -35,104 +65,195 @@ describe('invalidation mapping (plan §7.5 table)', () => {
     expect(keysOf(gensForInvalidate({ projectIds: [p1], browse: true }))).toEqual(['b', `p:${p1}`]);
   });
 
-  it('identity events', () => {
+  it('identity events with full contract payloads map to user/tenant gens and are not malformed', () => {
+    expect(mapped(gensForEvent(IDENTITY_EVENTS.memberUpdated, memberUpdatedPayload))).toEqual({
+      keys: [`u:${u1}`],
+      malformed: false,
+    });
+    expect(mapped(gensForEvent(IDENTITY_EVENTS.memberRemoved, memberRemovedPayload))).toEqual({
+      keys: [`u:${u1}`],
+      malformed: false,
+    });
     expect(
-      keysOf(gensForEvent(IDENTITY_EVENTS.memberUpdated, { userId: u1, status: 'suspended' })),
-    ).toEqual([`u:${u1}`]);
-    expect(keysOf(gensForEvent(IDENTITY_EVENTS.memberRemoved, { userId: u1 }))).toEqual([
-      `u:${u1}`,
-    ]);
-    expect(
-      keysOf(
+      mapped(
         gensForEvent(IDENTITY_EVENTS.groupMembersChanged, {
           groupId: p1,
           added: [u1],
           removed: [u2],
           bulk: false,
-        }),
+        } satisfies GroupMembersChangedPayload),
       ),
-    ).toEqual([`u:${u1}`, `u:${u2}`].sort());
+    ).toEqual({ keys: [`u:${u1}`, `u:${u2}`].sort(), malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(IDENTITY_EVENTS.groupMembersChanged, {
           groupId: p1,
           added: [],
           removed: [],
           bulk: true,
-        }),
+        } satisfies GroupMembersChangedPayload),
       ),
-    ).toEqual(['t']);
+    ).toEqual({ keys: ['t'], malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(IDENTITY_EVENTS.groupDeleted, {
           groupId: p1,
           name: 'qa',
           memberIds: [u1],
           bulk: false,
-        }),
+        } satisfies GroupDeletedPayload),
       ),
-    ).toEqual([`u:${u1}`]);
+    ).toEqual({ keys: [`u:${u1}`], malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(IDENTITY_EVENTS.groupDeleted, {
           groupId: p1,
           name: 'qa',
           memberIds: [],
           bulk: true,
-        }),
+        } satisfies GroupDeletedPayload),
       ),
-    ).toEqual(['t']);
+    ).toEqual({ keys: ['t'], malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(IDENTITY_EVENTS.groupDeleted, {
           groupId: p1,
           name: 'qa',
           memberIds: [],
           bulk: false,
-        }),
+        } satisfies GroupDeletedPayload),
       ),
-    ).toEqual(['t']);
+    ).toEqual({ keys: ['t'], malformed: false });
   });
 
-  it('project events (planned M1 shapes)', () => {
+  it('project events (planned M1 shapes); project.updated without a lead change is not malformed', () => {
     expect(
-      keysOf(
+      mapped(
         gensForEvent(PROJECT_EVENTS.updated, {
           projectId: p1,
           changes: [{ field: 'name', from: 'a', to: 'b' }],
         }),
       ),
-    ).toEqual([]);
+    ).toEqual({ keys: [], malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(PROJECT_EVENTS.updated, {
           projectId: p1,
           changes: [{ field: 'lead', from: u1, to: u2 }],
         }),
       ),
-    ).toEqual(['b', `p:${p1}`, `u:${u1}`, `u:${u2}`].sort());
+    ).toEqual({ keys: ['b', `p:${p1}`, `u:${u1}`, `u:${u2}`].sort(), malformed: false });
     expect(
-      keysOf(
+      mapped(
         gensForEvent(PROJECT_EVENTS.updated, {
           projectId: p1,
           changes: [{ field: 'lead', from: null, to: u2 }],
         }),
       ),
-    ).toEqual(['b', `p:${p1}`, `u:${u2}`].sort());
-    expect(keysOf(gensForEvent(PROJECT_EVENTS.deleted, { projectId: p1 }))).toEqual([
-      'b',
-      `p:${p1}`,
-    ]);
+    ).toEqual({ keys: ['b', `p:${p1}`, `u:${u2}`].sort(), malformed: false });
+    expect(mapped(gensForEvent(PROJECT_EVENTS.deleted, { projectId: p1 }))).toEqual({
+      keys: ['b', `p:${p1}`],
+      malformed: false,
+    });
   });
 
-  it('unknown event / malformed payload → no targets (no throw); malformed authz.changed → tenant gen (safe side)', () => {
-    expect(gensForEvent('issue.updated', {})).toEqual([]);
-    expect(gensForEvent(IDENTITY_EVENTS.memberUpdated, { nope: 1 })).toEqual([]);
-    // kendi event'imiz şemaya uymuyorsa bayat yetki servis etmektense tenant gen'i yenilenir (security review L3)
-    expect(gensForEvent(AUTHZ_EVENTS.changed, { change: { kind: 'bogus' } })).toEqual([
-      { kind: 't' },
-    ]);
+  it('an event type the invalidator does not listen to maps to no targets and is not malformed', () => {
+    expect(gensForEvent('issue.updated', {})).toEqual({ targets: [], malformed: false });
   });
+
+  // BL-92: bozuk payload artık sessizce `[]` değil — güvenli taraf tenant gen'i + `malformed` bayrağı (consumer WARN).
+  // Eski `tenant_member.updated { nope: 1 } → []` beklentisi buradaki tablonun 2. satırı oldu.
+  it.each<[string, unknown]>([
+    [AUTHZ_EVENTS.changed, { change: { kind: 'bogus' } }],
+    [IDENTITY_EVENTS.memberUpdated, { nope: 1 }],
+    [IDENTITY_EVENTS.memberRemoved, { userId: 'not-a-uuid', removedBy: null }],
+    [
+      IDENTITY_EVENTS.groupMembersChanged,
+      { groupId: p1, added: ['not-a-uuid'], removed: [], bulk: false },
+    ],
+    [IDENTITY_EVENTS.groupDeleted, { groupId: p1, name: 'qa', memberIds: 'u1', bulk: false }],
+    [PROJECT_EVENTS.updated, { projectId: 'not-a-uuid', changes: [] }],
+    [PROJECT_EVENTS.deleted, {}],
+  ])(
+    'malformed %s payload bumps the tenant gen and is flagged malformed (BL-92: no silent invalidation loss)',
+    (eventType, payload) => {
+      expect(gensForEvent(eventType, payload)).toEqual({
+        targets: [{ kind: 't' }],
+        malformed: true,
+      });
+    },
+  );
+
+  // Contracts şemalarında `.default` yok: eski yerel kopyalar eksik alanı varsayılanla doldurup kullanıcı
+  // gen'lerine gidiyordu (ör. `bulk` yok → false → yalnızca listelenenler) — sözleşme dışı mesaj tenant gen'i yeniler.
+  it.each<[string, string, unknown]>([
+    [
+      'tenant_member.updated without status/isTenantAdmin/previous',
+      IDENTITY_EVENTS.memberUpdated,
+      { userId: u1, status: 'suspended' },
+    ],
+    ['tenant_member.removed without removedBy', IDENTITY_EVENTS.memberRemoved, { userId: u1 }],
+    [
+      'group_members.changed without bulk',
+      IDENTITY_EVENTS.groupMembersChanged,
+      { groupId: p1, added: [u1], removed: [u2] },
+    ],
+    [
+      'group.deleted without memberIds',
+      IDENTITY_EVENTS.groupDeleted,
+      { groupId: p1, name: 'qa', bulk: false },
+    ],
+  ])(
+    '%s is malformed: tenant gen instead of defaulted user gens (BL-92: no .default)',
+    (_, eventType, payload) => {
+      expect(gensForEvent(eventType, payload)).toEqual({
+        targets: [{ kind: 't' }],
+        malformed: true,
+      });
+    },
+  );
+
+  it.each<[string, string, unknown, string[]]>([
+    [
+      'tenant_member.updated',
+      IDENTITY_EVENTS.memberUpdated,
+      { ...memberUpdatedPayload, userId: LEGACY_USER.toUpperCase() },
+      [`u:${LEGACY_USER}`],
+    ],
+    [
+      'tenant_member.removed',
+      IDENTITY_EVENTS.memberRemoved,
+      { userId: LEGACY_USER.toUpperCase(), removedBy: LEGACY_OTHER.toUpperCase() },
+      [`u:${LEGACY_USER}`],
+    ],
+    [
+      'group_members.changed',
+      IDENTITY_EVENTS.groupMembersChanged,
+      {
+        groupId: LEGACY_GROUP.toUpperCase(),
+        added: [LEGACY_OTHER.toUpperCase()],
+        removed: [LEGACY_USER.toUpperCase()],
+        bulk: false,
+      },
+      [`u:${LEGACY_OTHER}`, `u:${LEGACY_USER}`].sort(),
+    ],
+    [
+      'group.deleted',
+      IDENTITY_EVENTS.groupDeleted,
+      {
+        groupId: LEGACY_GROUP.toUpperCase(),
+        name: 'QA',
+        memberIds: [LEGACY_USER.toUpperCase()],
+        bulk: false,
+      },
+      [`u:${LEGACY_USER}`],
+    ],
+  ])(
+    'old (pre-A6a) %s message with UPPER-case ids is not malformed and bumps lower-case user gens',
+    (_, eventType, payload, keys) => {
+      expect(mapped(gensForEvent(eventType, payload))).toEqual({ keys, malformed: false });
+    },
+  );
 
   it('invariant: every change kind bumps ≥ 1 gen carried by each affected entry (eff {t,u,p}, browse {t,u,b})', () => {
     const grant = {
@@ -212,7 +333,7 @@ describe('invalidation mapping (plan §7.5 table)', () => {
     ];
     for (const c of cases) {
       const targets = keysOf(
-        gensForEvent(AUTHZ_EVENTS.changed, { change: c.change, invalidate: c.invalidate }),
+        gensForEvent(AUTHZ_EVENTS.changed, { change: c.change, invalidate: c.invalidate }).targets,
       );
       const effCovered = targets.some((k) => k === 't' || k.startsWith('u:') || k.startsWith('p:'));
       const browseCovered = targets.some((k) => k === 't' || k.startsWith('u:') || k === 'b');
@@ -236,6 +357,41 @@ function envelope(tenantId: string, eventType: string, payload: unknown): EventE
     occurredAt: new Date().toISOString(),
   };
 }
+
+/** Payload'a konan nöbetçi metin: hiçbir log argümanında görünmemeli (BL-92 — log'a payload değeri girmez). */
+const SENTINEL = 'SENTINEL-PAYLOAD-VALUE';
+
+/** Bozuk `group_members.changed`: `added` uuid değil (nöbetçi) ve `bulk` yok. */
+const malformedGroupMembersChanged = { groupId: p1, added: [SENTINEL], removed: [] };
+
+/** Kaydedici logger + kaydedici cache ile cache-invalidator; logger hem deps'e hem consumer ctx'ine verilir. */
+function invalidatorWithCapture() {
+  const clock = new FixedClock('2026-09-15T10:00:00.000Z');
+  const calls: CacheCall[] = [];
+  const log = capturingLogger();
+  const [invalidator] = buildTestAuthzConsumers({
+    cache: recordingCache(createMemoryCacheStore(clock), [], calls),
+    clock,
+    log,
+    keyPrefix: 'test:authz',
+    repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+    outbox: createInMemoryOutbox({ clock }).port,
+  });
+  const tenantId = uuidv7();
+  return {
+    invalidator: invalidator!,
+    calls,
+    log,
+    tenantId,
+    keys: cacheKeys('test:authz'),
+    ctx: { tx: fakeTx(tenantId), log, clock, attempt: 1 },
+  };
+}
+
+const setManyKeys = (calls: readonly CacheCall[]): string[][] =>
+  calls
+    .filter((call) => call.op === 'setMany')
+    .map((call) => (call.entries ?? []).map((entry) => entry.key));
 
 describe('consumers', () => {
   it('cache-invalidator bumps exactly the mapped gen keys; missing keys are created', async () => {
@@ -369,6 +525,69 @@ describe('consumers', () => {
     expect(bumped).toEqual(
       [`test:authz:gen:p:${tenantId}:${project}`, `test:authz:gen:u:${tenantId}:${user}`].sort(),
     );
+  });
+
+  it('cache-invalidator bumps only the tenant gen for a malformed group_members.changed (BL-92: no silent loss)', async () => {
+    // Arrange
+    const h = invalidatorWithCapture();
+
+    // Act
+    await h.invalidator.handle(
+      envelope(h.tenantId, IDENTITY_EVENTS.groupMembersChanged, malformedGroupMembersChanged),
+      h.ctx,
+    );
+
+    // Assert — tek pipeline, tek anahtar: genTenant
+    expect(setManyKeys(h.calls)).toEqual([[h.keys.genTenant(h.tenantId)]]);
+  });
+
+  it('cache-invalidator logs exactly one warn with eventId/eventType/tenantId and no payload value for a malformed payload (BL-92)', async () => {
+    // Arrange
+    const h = invalidatorWithCapture();
+    const event = envelope(
+      h.tenantId,
+      IDENTITY_EVENTS.groupMembersChanged,
+      malformedGroupMembersChanged,
+    );
+
+    // Act
+    await h.invalidator.handle(event, h.ctx);
+
+    // Assert
+    const warnings = h.log.warnings();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.obj).toMatchObject({
+      eventId: event.eventId,
+      eventType: IDENTITY_EVENTS.groupMembersChanged,
+      tenantId: h.tenantId,
+    });
+    expect(JSON.stringify(h.log.entries)).not.toContain(SENTINEL);
+  });
+
+  it('cache-invalidator does not warn for a valid group_members.changed and bumps the listed user gens', async () => {
+    // Arrange
+    const h = invalidatorWithCapture();
+    const payload = {
+      groupId: p1,
+      added: [u1],
+      removed: [u2],
+      bulk: false,
+    } satisfies GroupMembersChangedPayload;
+
+    // Act
+    await h.invalidator.handle(
+      envelope(h.tenantId, IDENTITY_EVENTS.groupMembersChanged, payload),
+      h.ctx,
+    );
+
+    // Assert
+    expect({
+      warnings: h.log.warnings(),
+      bumped: setManyKeys(h.calls).map((keys) => [...keys].sort()),
+    }).toEqual({
+      warnings: [],
+      bumped: [[h.keys.genUser(h.tenantId, u1), h.keys.genUser(h.tenantId, u2)].sort()],
+    });
   });
 
   it('referential-cleanup deletes actors/grants/assignments and publishes cleanup once (idempotent)', async () => {

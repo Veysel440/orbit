@@ -12,7 +12,7 @@ import type { Membership } from '../domain/membership.js';
 import type { User } from '../domain/user.js';
 import { assertTenantAdmin, type CommandCtx } from './context.js';
 import { toMemberDto } from './dto.js';
-import { eventFrom } from './events.js';
+import { eventFrom, memberUpdatedEvent } from './events.js';
 import { removeMember } from './members.js';
 import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps, MemberWithUser } from './ports.js';
@@ -65,16 +65,11 @@ export async function createServiceAccount(
   );
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'tenant_member',
-      aggregateId: user.id,
-      eventType: IDENTITY_EVENTS.memberUpdated,
-      payload: {
-        userId: user.id,
-        status: 'active',
-        isTenantAdmin: false,
-        previous: { status: 'invited', isTenantAdmin: false },
-      },
+    memberUpdatedEvent(ctx, {
+      userId: user.id,
+      status: 'active',
+      isTenantAdmin: false,
+      previous: { status: 'invited', isTenantAdmin: false },
     }),
   );
   return toMemberDto({ ...membership, user }, true);

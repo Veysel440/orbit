@@ -5,7 +5,6 @@ import {
   UpdateTenantInput,
   parseOrThrow,
   type TenantDto,
-  type TenantMemberUpdatedPayload,
 } from '@orbit/contracts';
 import type { DbConnection } from '@orbit/db';
 
@@ -195,18 +194,4 @@ export async function provisionTenant(
     deps.provisioning.provision(tx, { tenantId: tenant.id, actorId }),
   );
   return { tenantId: tenant.id };
-}
-
-/** invited→active aktivasyonunda kullanılan yardımcı (finalizeLogin ile aynı payload şekli). */
-export function memberUpdatedPayload(
-  userId: string,
-  next: Pick<Membership, 'status' | 'isTenantAdmin'>,
-  previous: Pick<Membership, 'status' | 'isTenantAdmin'>,
-): TenantMemberUpdatedPayload {
-  return {
-    userId,
-    status: next.status,
-    isTenantAdmin: next.isTenantAdmin,
-    previous: { status: previous.status, isTenantAdmin: previous.isTenantAdmin },
-  };
 }

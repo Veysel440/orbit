@@ -1,6 +1,6 @@
 import cookie from '@fastify/cookie';
 import { registerAuthzRoutes, type AuthzModule } from '@orbit/authz';
-import { REQUEST_ID_HEADER } from '@orbit/contracts';
+import { BODY_LIMIT_BYTES, REQUEST_ID_HEADER } from '@orbit/contracts';
 import { systemClock, uuidv7, type Clock } from '@orbit/core';
 import type { DbConnection } from '@orbit/db';
 import {
@@ -48,6 +48,19 @@ export interface BuildAppOptions {
 export const API_VERSION = process.env['npm_package_version'] ?? '0.0.0';
 
 /**
+ * BL-140: isteğin **alınması** (başlık + gövde) için üst sınır — slowloris / yavaş gövde bağlantı tutamaz. Yanıt süresini
+ * sınırlamaz (SSE / uzun yanıt etkilenmez); sunucu geneli, route bazlı değil (yavaş bağlantıda büyük dosya yükleme
+ * ileride presigned doğrudan yükleme ister). Node bunu ~30 s aralıkla denetler → fiilî sınır 30–60 s.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Soket inaktivite sınırı (ölü bağlantı yedeği). Fastify `keepAliveTimeout`'undan (72 s) BÜYÜK: daha kısası boştaki
+ * keep-alive soketini LB idle süresinden (ör. 60 s) önce keser → 502 yarışı; bayt yazmayan SSE / uzun handler da düşer
+ * (SSE heartbeat < 75 s). A5b kararı 2.
+ */
+export const CONNECTION_TIMEOUT_MS = 75_000;
+
+/**
  * Composition root. Sıra (M7 request pipeline'ı, docs/modules/M7-identity.plan.md §9.1 + M7-P4 §3.4):
  *   1. error-mapper  2. helmet (E3)  3. cors (E2; preflight erken 204)  4. cookie  5. authenticate (onRequest; CSRF E1)
  *   6. rate-limit (onRequest; aktör bilinir, ADR-0006)  7. tenantContext (preHandler)  8. modül router'ları
@@ -69,7 +82,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // istemciden gelen header'a güvenilmez (log injection); her istek kendi id'sini alır, yanıtta döner
     requestIdHeader: false,
     trustProxy: options.deps?.trustProxy ?? false,
+    // BL-140: global 256 KiB; toplu uçlar route düzeyinde `BULK_BODY_LIMIT_BYTES` (modül route tanımı)
+    bodyLimit: BODY_LIMIT_BYTES,
+    requestTimeout: REQUEST_TIMEOUT_MS,
+    connectionTimeout: CONNECTION_TIMEOUT_MS,
   });
+  // Fastify 5 `requestTimeout` verilince `headersTimeout`'u Node varsayılanında (60 s) bırakır; başlıklar da istek
+  // süresinin parçası → açıkça aynı sınır (Node yalnızca ≤ requestTimeout değeri anlamlı sayar)
+  app.server.headersTimeout = REQUEST_TIMEOUT_MS;
 
   await app.register(errorMapper);
   // ADR-0005 E3: HSTS ⇔ AUTH_COOKIE_SECURE (Secure çerez = TLS dağıtımı); ayrı bir knob değil

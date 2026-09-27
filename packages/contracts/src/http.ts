@@ -22,6 +22,23 @@ export const REQUEST_ID_HEADER = 'x-request-id';
  */
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 
+/**
+ * İstek gövdesi üst sınırı (BL-140): global 256 KiB — tek varlık girdilerinin en büyüğü (tek grant, 16 KiB koşul) ≈ 16 KiB.
+ * Toplu uçlar (`PUT …/grants`, `PUT …/roles/:roleId/actors`, `PUT /groups/:id/members`) route düzeyinde
+ * `BULK_BODY_LIMIT_BYTES`: meşru en büyük kompakt gövdeleri 396 124 / 305 012 / 390 013 B (a5.md hesabı; contracts
+ * `body-limits.test.ts` sabitlerden üretir — `MAX_*` ya da koşul bütçesi büyürse kırmızı olur). Girintili JSON sığmayabilir.
+ */
+export const BODY_LIMIT_BYTES = 256 * 1024;
+export const BULK_BODY_LIMIT_BYTES = 512 * 1024;
+
+/** 413 gövdesinin `code`'u (K-34; `details` = `PayloadTooLargeDetails`). */
+export const PAYLOAD_TOO_LARGE = 'PAYLOAD_TOO_LARGE';
+
+/** 413 `details`: route'un fiili gövde sınırı (bayt) — istemci gövdeyi bu sınıra göre böler. */
+export interface PayloadTooLargeDetails {
+  limitBytes: number;
+}
+
 /** `Retry-After` (saniye): 429 (rate limit) ve 503 (`UNAVAILABLE`) yanıtlarında. */
 export const RETRY_AFTER_HEADER = 'retry-after';
 

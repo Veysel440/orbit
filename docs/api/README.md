@@ -7,13 +7,22 @@ komutu ile üretilir (Faz 1'de eklenir) ve contract test'te snapshot olarak kar�
 
 Tüm hatalar `{ "error": { "code", "message", "details?", "requestId" } }` biçimindedir
 (`apps/api/src/plugins/error-mapper.ts`); `code` → HTTP: `UNAUTHORIZED` 401 · `FORBIDDEN` 403 ·
-`NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `RATE_LIMITED` 429 ·
-`UNAVAILABLE` 503 · `INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
+`NOT_FOUND` 404 · `CONFLICT` 409 · `VALIDATION` 422 (Fastify şema hatası 400) · `PAYLOAD_TOO_LARGE` 413 ·
+`RATE_LIMITED` 429 · `UNAVAILABLE` 503 · `INTERNAL` 500. Her yanıt `x-request-id` (uuidv7) taşır.
 
 **503 `UNAVAILABLE`** (M7-P4 E6): `details.reason = TIMEOUT` — sorgu `statement_timeout`'a takıldı, işlem **geri
 alındı**, `Retry-After: 1` → her istek (mutasyon dahil) tekrar edilebilir; `details.reason = CONNECTION` — DB bağlantısı
 koptu, sonuç **belirsiz** (COMMIT anında olabilir), `Retry-After: 2` → yalnızca idempotent istekler (GET/HEAD) tekrar
 edilmeli, mutasyonlar önce durumu okumalı.
+
+**413 `PAYLOAD_TOO_LARGE`** (A5b, BL-140; K-34): gövde route sınırını aştı →
+`{ error: { code: 'PAYLOAD_TOO_LARGE', message, details: { limitBytes }, requestId } }` (`limitBytes` = o route'un fiili
+sınırı; önce `VALIDATION` dönüyordu). Sınırlar: **256 KiB** (global); **512 KiB** yalnızca toplu değiştirme uçlarında —
+`PUT /permission-schemes/:schemeId/grants` (≤ 1000 grant, koşul bütçesi dahil en büyük kompakt gövde ≈ 387 KiB),
+`PUT /projects/:projectIdOrKey/roles/:roleId/actors` (5000 aktör ≈ 298 KiB), `PUT /groups/:id/members` (10 000 üye
+≈ 381 KiB). Sınır teldeki bayttır: gövdeyi **kompakt JSON** gönderin (girinti ya da `\uXXXX` kaçışı en büyük meşru gövdeyi
+sınırın üstüne çıkarabilir); 413 alan istemci gövdeyi böler (ör. `POST …/grants` ile parça parça). Kimlik doğrulama gövde
+okunmadan önce çalışır: kimliksiz istek gövde boyutundan bağımsız **401** alır.
 
 ## Rate limit (M7-P4, [ADR-0006](../adr/0006-rate-limiting-gcra.md))
 
@@ -109,6 +118,16 @@ başına advisory lock, BG-21).
 | Login: üye değil / e-posta doğrulanmamış / akış geçersiz / IdP yanıtı doğrulanamadı | tarayıcı akışı → `WEB_URL/login?error=NOT_A_MEMBER \| EMAIL_NOT_VERIFIED \| FLOW_INVALID \| IDP_ERROR` (`IDP_ERROR`: code exchange hatası ya da `sub` UTF-8 1..255 bayt / `iss` 1..2048 bayt dışı — kırpma yok, K-42) |
 | Tenant admin değil (üye/grup/rol/scheme yönetimi) | **403** |
 | Son aktif tenant admin'i düşürme/askıya alma/çıkarma | **409** `CONFLICT`, `details.reason = LAST_TENANT_ADMIN` |
+
+> ### Dağıtım notları — URL'ler, zaman sınırları (A5b)
+>
+> - **`requestTimeout` 30 s** (BL-140): isteğin **alınması** (başlıklar dahil; `headersTimeout` da 30 s) — yavaş gövde /
+>   slowloris bağlantıyı tutamaz. Yanıt süresini sınırlamaz (SSE / uzun yanıt etkilenmez). Sunucu genelidir, route bazlı
+>   değil: yavaş bağlantıda 30 s'yi aşan büyük yükleme (ileride ek dosya) presigned doğrudan yükleme ister. Node bu süreyi
+>   ~30 s aralıkla denetler → fiilî üst sınır 30–60 s.
+> - **`connectionTimeout` 75 s** (soket inaktivitesi) > `keepAliveTimeout` 72 s: önündeki LB / reverse proxy'nin
+>   upstream idle süresi **< 72 s** olmalı (ör. ALB 60 s) — aksi hâlde API boştaki keep-alive soketini LB'den önce kapatır
+>   → aralıklı 502. SSE gibi uzun akışlar 75 s'den kısa aralıkla heartbeat yazmalı.
 
 ## CORS ve güvenlik başlıkları (M7-P4, [ADR-0005 ek karar E2/E3](../adr/0005-authentication.md))
 

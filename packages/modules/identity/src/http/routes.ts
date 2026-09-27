@@ -1,5 +1,6 @@
 import { ForbiddenError } from '@orbit/core';
 import {
+  BULK_BODY_LIMIT_BYTES,
   CreateApiTokenInput,
   CreateServiceAccountInput,
   DevLoginInput,
@@ -62,6 +63,8 @@ const AUTHENTICATED = { config: { auth: 'authenticated' as const } };
  */
 const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };
 const LIMIT_AUTH = { config: { rateLimit: 'auth' as const } };
+/** Toplu değiştirme ucu (10 000 üye): global 256 KiB gövde sınırı yerine 512 KiB (BL-140). */
+const BULK_ADMIN = { ...LIMIT_ADMIN, bodyLimit: BULK_BODY_LIMIT_BYTES };
 
 /** `authenticated` seviyesi için bağlam: askıdaki üye de (`/me`, logout, oturumlar). */
 function lenientCtx(
@@ -333,7 +336,7 @@ export async function registerIdentityRoutes(
       return withCtx(request, (ctx) => identity.groups.listMembers(ctx, id, query));
     });
 
-    scope.put('/groups/:id/members', LIMIT_ADMIN, async (request) => {
+    scope.put('/groups/:id/members', BULK_ADMIN, async (request) => {
       const { id } = parseOrThrow(IdParams, request.params);
       const body = parseOrThrow(SetGroupMembersInput, request.body);
       return withCtx(request, (ctx) => identity.groups.setMembers(ctx, id, body));

@@ -16,12 +16,16 @@ export {
 } from './pagination.js';
 
 export {
+  BODY_LIMIT_BYTES,
+  BULK_BODY_LIMIT_BYTES,
   CSRF_HEADER_NAME,
+  PAYLOAD_TOO_LARGE,
   RATE_LIMIT_GROUPS,
   RATE_LIMIT_HEADERS,
   RATE_LIMIT_SCOPES,
   REQUEST_ID_HEADER,
   RETRY_AFTER_HEADER,
+  type PayloadTooLargeDetails,
   type RateLimitGroup,
   type RateLimitRouteConfig,
   type RateLimitScope,
@@ -61,6 +65,7 @@ export {
   IDENTITY_EVENTS,
   INVITED_MEMBER_DISPLAY_NAME,
   InviteMemberInput,
+  MAX_GROUP_MEMBERS_PER_PUT,
   MembersListQuery,
   NameSchema,
   RETURN_TO_MAX,

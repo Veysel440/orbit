@@ -1,5 +1,10 @@
 import { UnauthorizedError } from '@orbit/core';
-import { parseOrThrow, type RateLimitRouteConfig, type RequestContext } from '@orbit/contracts';
+import {
+  BULK_BODY_LIMIT_BYTES,
+  parseOrThrow,
+  type RateLimitRouteConfig,
+  type RequestContext,
+} from '@orbit/contracts';
 import type { DbConnection, TenantTx } from '@orbit/db';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -38,6 +43,8 @@ const ProjectParams = z.object({ projectIdOrKey: z.string().min(1).max(100) }).s
 const ProjectRoleParams = ProjectParams.extend({ roleId: z.uuid() }).strict();
 /** Rate limit etiketi (ADR-0006 §3) — yetki değil, hız kovası; tenant-admin / project.admin yazma uçları. */
 const LIMIT_ADMIN = { config: { rateLimit: 'admin' as const } };
+/** Toplu değiştirme uçları (1000 grant / 5000 aktör): global 256 KiB gövde sınırı yerine 512 KiB (BL-140). */
+const BULK_ADMIN = { ...LIMIT_ADMIN, bodyLimit: BULK_BODY_LIMIT_BYTES };
 
 /**
  * authz HTTP uçları (plan §9; OpenAPI tag `authz`). Prefix yok. Tümü `member` seviyesi (identity pipeline'ı
@@ -147,7 +154,7 @@ export async function registerAuthzRoutes(
       );
       return reply.code(201).send(grant);
     });
-    scope.put('/permission-schemes/:schemeId/grants', LIMIT_ADMIN, async (request) => {
+    scope.put('/permission-schemes/:schemeId/grants', BULK_ADMIN, async (request) => {
       const { schemeId } = parseOrThrow(SchemeIdParams, request.params);
       return withCtx(request, (ctx) => authz.grants.replace(ctx, schemeId, request.body as never));
     });
@@ -184,7 +191,7 @@ export async function registerAuthzRoutes(
         authz.projectAuthz.listRoleActors(ctx, await resolveProjectId(ctx, projectIdOrKey)),
       );
     });
-    scope.put('/projects/:projectIdOrKey/roles/:roleId/actors', LIMIT_ADMIN, async (request) => {
+    scope.put('/projects/:projectIdOrKey/roles/:roleId/actors', BULK_ADMIN, async (request) => {
       const { projectIdOrKey, roleId } = parseOrThrow(ProjectRoleParams, request.params);
       return withCtx(request, async (ctx) => {
         const projectId = await resolveProjectId(ctx, projectIdOrKey);

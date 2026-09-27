@@ -1,4 +1,8 @@
-import { RETRY_AFTER_HEADER } from '@orbit/contracts';
+import {
+  PAYLOAD_TOO_LARGE,
+  RETRY_AFTER_HEADER,
+  type PayloadTooLargeDetails,
+} from '@orbit/contracts';
 import { UnavailableError, isAppError, type SerializedAppError } from '@orbit/core';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
@@ -10,8 +14,25 @@ import { mapInfrastructureError } from './infra-errors.js';
  * tek çeviri noktası burasıdır. Beklenmeyen hatalar loglanır ve 500 ile *sızdırılmadan* döner.
  */
 
+/** AppError kodları + Fastify'ın kendi 4xx'lerinden türetilen HTTP kodları (K-34; bugün yalnız 413). */
+export type ErrorResponseCode = SerializedAppError['code'] | typeof PAYLOAD_TOO_LARGE;
+
 export interface ErrorResponse {
-  error: SerializedAppError & { requestId: string };
+  error: Omit<SerializedAppError, 'code'> & { code: ErrorResponseCode; requestId: string };
+}
+
+/** Fastify 4xx → gövde kodu ve `details` (K-34: 413 kendi kodunu taşır; 415/406/400 BL-136 ile). */
+function fastifyClientError(
+  error: FastifyError,
+  request: FastifyRequest,
+): Pick<ErrorResponse['error'], 'code' | 'details'> {
+  if (error.statusCode === 404) return { code: 'NOT_FOUND', details: undefined };
+  // BL-140: route'un FİİLİ sınırı (toplu uçta 512 KiB, diğerlerinde global 256 KiB) — istemci gövdeyi bölebilsin
+  if (error.statusCode === 413) {
+    const details: PayloadTooLargeDetails = { limitBytes: request.routeOptions.bodyLimit };
+    return { code: PAYLOAD_TOO_LARGE, details };
+  }
+  return { code: 'VALIDATION', details: 'validation' in error ? error.validation : undefined };
 }
 
 function isFastifyError(error: unknown): error is FastifyError {
@@ -51,12 +72,7 @@ async function errorMapperPlugin(app: FastifyInstance): Promise<void> {
     if (isFastifyError(error) && typeof error.statusCode === 'number' && error.statusCode < 500) {
       request.log.info({ code: error.code, requestId }, error.message);
       const body: ErrorResponse = {
-        error: {
-          code: error.statusCode === 404 ? 'NOT_FOUND' : 'VALIDATION',
-          message: error.message,
-          details: 'validation' in error ? error.validation : undefined,
-          requestId,
-        },
+        error: { ...fastifyClientError(error, request), message: error.message, requestId },
       };
       return reply.status(error.statusCode).send(body);
     }

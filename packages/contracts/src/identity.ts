@@ -161,7 +161,11 @@ export const UpdateGroupInput = z
   .strict();
 export type UpdateGroupInput = z.infer<typeof UpdateGroupInput>;
 
-export const SetGroupMembersInput = z.object({ userIds: z.array(z.uuid()).max(10_000) }).strict();
+/** `PUT /groups/:id/members` tek istekte en çok üye (BL-140 toplu gövde hesabının girdisi). */
+export const MAX_GROUP_MEMBERS_PER_PUT = 10_000;
+export const SetGroupMembersInput = z
+  .object({ userIds: z.array(z.uuid()).max(MAX_GROUP_MEMBERS_PER_PUT) })
+  .strict();
 export type SetGroupMembersInput = z.infer<typeof SetGroupMembersInput>;
 
 export const GroupMemberInput = z.object({ userId: z.uuid() }).strict();

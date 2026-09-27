@@ -121,6 +121,10 @@ başına advisory lock, BG-21).
 
 > ### Dağıtım notları — URL'ler, zaman sınırları (A5b)
 >
+> - **Production'da `API_PUBLIC_URL` zorunlu** (BL-141): varsayılan `http://localhost:4000` yalnızca prod dışında.
+>   `WEB_URL`, `API_PUBLIC_URL`, `OIDC_REDIRECT_URI` (açık ya da türetilen) ve her `CORS_ORIGINS` öğesi **https** ve
+>   yerel olmayan host olmalı (`localhost`, `*.localhost`, sondaki nokta, `127.0.0.0/8`, `[::1]`, `0.0.0.0`, `[::]` ve
+>   IPv4-mapped karşılıkları reddedilir); aksi boot hatası.
 > - **`requestTimeout` 30 s** (BL-140): isteğin **alınması** (başlıklar dahil; `headersTimeout` da 30 s) — yavaş gövde /
 >   slowloris bağlantıyı tutamaz. Yanıt süresini sınırlamaz (SSE / uzun yanıt etkilenmez). Sunucu genelidir, route bazlı
 >   değil: yavaş bağlantıda 30 s'yi aşan büyük yükleme (ileride ek dosya) presigned doğrudan yükleme ister. Node bu süreyi

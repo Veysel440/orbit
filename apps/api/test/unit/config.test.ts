@@ -12,6 +12,8 @@ const REDIS = 'redis://localhost:6379';
 /** Prod senaryoları için (ADR-0005 E5: parolasız redis:// production'da reddedilir). */
 const SECURE_REDIS = 'rediss://redis.internal:6380';
 const PROD_WEB = 'https://app.orbit.example';
+/** A5b BL-141: production'da `API_PUBLIC_URL` zorunlu (https + yerel host dışı); prod fikstürlerinin hepsi taşır. */
+const PROD_API = 'https://api.orbit.example';
 /** Zorunlu asgari: DB + Redis + AUTH_SECRET; OIDC yerine dev-login (yerel geliştirme senaryosu). */
 const MINIMAL = {
   DATABASE_URL: APP_URL,
@@ -82,6 +84,7 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: SECURE_REDIS,
       WEB_URL: PROD_WEB,
+      API_PUBLIC_URL: PROD_API,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -102,6 +105,7 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: SECURE_REDIS,
       WEB_URL: PROD_WEB,
+      API_PUBLIC_URL: PROD_API,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -171,6 +175,7 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: SECURE_REDIS,
       WEB_URL: PROD_WEB,
+      API_PUBLIC_URL: PROD_API,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -212,6 +217,7 @@ describe('loadConfig', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: SECURE_REDIS, // prod: E5 refine (parolasız redis:// reddedilir)
       WEB_URL: PROD_WEB, // prod: CORS allowlist https + localhost dışı
+      API_PUBLIC_URL: PROD_API, // prod: zorunlu, https + yerel host dışı (A5b BL-141)
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -232,6 +238,7 @@ describe('loadConfig', () => {
         NODE_ENV: 'production',
         REDIS_URL: SECURE_REDIS,
         WEB_URL: PROD_WEB,
+        API_PUBLIC_URL: PROD_API,
       });
     expect(boot).toThrow(/AUTH_DEV_LOGIN.*OIDC_ISSUER.*OIDC_CLIENT_ID.*OIDC_CLIENT_SECRET/);
     // OIDC tam verilmişse geriye yalnızca dev-login reddi kalır
@@ -241,6 +248,7 @@ describe('loadConfig', () => {
         NODE_ENV: 'production',
         REDIS_URL: SECURE_REDIS,
         WEB_URL: PROD_WEB,
+        API_PUBLIC_URL: PROD_API,
         OIDC_ISSUER: 'https://accounts.google.com',
         OIDC_CLIENT_ID: 'cid',
         OIDC_CLIENT_SECRET: 'csecret',
@@ -281,6 +289,7 @@ describe('rate limit configuration (ADR-0006 §3)', () => {
       DATABASE_URL: APP_URL,
       REDIS_URL: SECURE_REDIS,
       WEB_URL: PROD_WEB,
+      API_PUBLIC_URL: PROD_API,
       AUTH_SECRET: SECRET,
       OIDC_ISSUER: 'https://accounts.google.com',
       OIDC_CLIENT_ID: 'cid',
@@ -342,6 +351,7 @@ describe('Redis AUTH/TLS and DB timeouts (ADR-0005 E5/E6)', () => {
   const production = {
     DATABASE_URL: APP_URL,
     WEB_URL: PROD_WEB,
+    API_PUBLIC_URL: PROD_API,
     AUTH_SECRET: SECRET,
     OIDC_ISSUER: 'https://accounts.google.com',
     OIDC_CLIENT_ID: 'cid',
@@ -414,5 +424,168 @@ describe('Redis AUTH/TLS and DB timeouts (ADR-0005 E5/E6)', () => {
     expect(() => loadConfig({ ...MINIMAL, DB_IDLE_IN_TX_TIMEOUT_MS: '9999999' })).toThrow(
       /DB_IDLE_IN_TX_TIMEOUT_MS/,
     );
+  });
+});
+
+/** Tam https production ortamı (A5b): her URL https ve yerel host dışı; `API_PUBLIC_URL` açık. */
+const PROD_FULL = {
+  DATABASE_URL: APP_URL,
+  REDIS_URL: SECURE_REDIS,
+  WEB_URL: PROD_WEB,
+  API_PUBLIC_URL: PROD_API,
+  CORS_ORIGINS: PROD_WEB,
+  AUTH_SECRET: SECRET,
+  OIDC_ISSUER: 'https://accounts.google.com',
+  OIDC_CLIENT_ID: 'cid',
+  OIDC_CLIENT_SECRET: 'csecret',
+  NODE_ENV: 'production',
+};
+
+/**
+ * Yerel host biçimleri (A5b BL-141): `localhost`, `*.localhost`, sondaki nokta, `127.0.0.0/8`, `[::1]`, `0.0.0.0`,
+ * `[::]`. `new URL('https://[::1]').hostname === '[::1]'` (köşeli parantezli) → `'::1'` karşılaştırması onu kaçırır.
+ * A5b security LOW: `localhost.localdomain`, `ip6-localhost`, `ip6-loopback` ve IPv4-compatible `[::127.0.0.1]` de yerel.
+ */
+const LOCAL_HTTPS_ORIGINS = [
+  'https://localhost',
+  'https://localhost:3000',
+  'https://localhost.',
+  'https://app.localhost',
+  'https://127.0.0.1:3000',
+  'https://127.0.0.2',
+  'https://127.1.2.3',
+  'https://[::1]:3000',
+  'https://0.0.0.0',
+  'https://[::]:3000',
+  // A5b security LOW: yaygın /etc/hosts yerel adları ve IPv4-compatible loopback (`[::127.0.0.1]` → `[::7f00:1]`)
+  'https://localhost.localdomain',
+  'https://ip6-localhost',
+  'https://ip6-loopback',
+  'https://[::127.0.0.1]',
+  'https://[::7f00:1]', // aynı adresin kanonik yazımı (CORS_ORIGINS origin biçim kontrolünü geçer)
+  // koruma: WHATWG URL bunları 127.0.0.1 / `::ffff:7f00:1`'e normalize eder (bugün de ret)
+  'https://[::ffff:7f00:1]',
+  'https://0177.0.0.1',
+  'https://127.1',
+  'https://0x7f.1',
+] as const;
+
+describe('BL-141: production URLs must be https and not a local host', () => {
+  it('a fully https production environment loads; OIDC_REDIRECT_URI is derived from API_PUBLIC_URL (control)', () => {
+    // Act
+    const config = loadConfig({ ...PROD_FULL });
+
+    // Assert
+    expect({
+      WEB_URL: config.WEB_URL,
+      API_PUBLIC_URL: config.API_PUBLIC_URL,
+      CORS_ORIGINS: config.CORS_ORIGINS,
+      OIDC_REDIRECT_URI: config.OIDC_REDIRECT_URI,
+    }).toEqual({
+      WEB_URL: PROD_WEB,
+      API_PUBLIC_URL: PROD_API,
+      CORS_ORIGINS: [PROD_WEB],
+      OIDC_REDIRECT_URI: `${PROD_API}/auth/oidc/callback`,
+    });
+  });
+
+  it('production without API_PUBLIC_URL is a boot error naming the variable as mandatory (no silent http://localhost:4000 default)', () => {
+    // Arrange
+    const withoutApiUrl = Object.fromEntries(
+      Object.entries(PROD_FULL).filter(([key]) => key !== 'API_PUBLIC_URL'),
+    );
+
+    // Act + Assert
+    expect(() => loadConfig(withoutApiUrl)).toThrow(/API_PUBLIC_URL.*zorunlu/);
+  });
+
+  it.each([
+    'http://localhost:3000',
+    'http://app.orbit.example',
+    'https://localhost:3000',
+    'https://127.0.0.2',
+    'https://[::1]:3000',
+  ])(
+    'production rejects WEB_URL=%s even when CORS_ORIGINS is an explicit https list (login redirect origin)',
+    (webUrl) => {
+      expect(() => loadConfig({ ...PROD_FULL, WEB_URL: webUrl })).toThrow(/WEB_URL/);
+    },
+  );
+
+  it.each([
+    'http://api.orbit.example',
+    'http://localhost:4000',
+    'https://localhost:4000',
+    'https://api.localhost',
+    'https://[::1]:4000',
+  ])('production rejects an explicit API_PUBLIC_URL=%s', (apiUrl) => {
+    expect(() => loadConfig({ ...PROD_FULL, API_PUBLIC_URL: apiUrl })).toThrow(/API_PUBLIC_URL/);
+  });
+
+  it.each([
+    'https://localhost/cb',
+    'http://api.orbit.example/auth/oidc/callback',
+    'https://127.0.0.2/auth/oidc/callback',
+    'https://[::1]/auth/oidc/callback',
+  ])('production rejects an explicit OIDC_REDIRECT_URI=%s', (redirectUri) => {
+    expect(() => loadConfig({ ...PROD_FULL, OIDC_REDIRECT_URI: redirectUri })).toThrow(
+      /OIDC_REDIRECT_URI/,
+    );
+  });
+
+  it.each(LOCAL_HTTPS_ORIGINS)(
+    'production rejects the local-host CORS origin %s (every item of CORS_ORIGINS)',
+    (origin) => {
+      expect(() => loadConfig({ ...PROD_FULL, CORS_ORIGINS: `${PROD_WEB}, ${origin}` })).toThrow(
+        /CORS_ORIGINS/,
+      );
+    },
+  );
+
+  // Yerel host kararı `loadConfig` üzerinden sınanır (yardımcının export'u yok — tek tüketici config)
+  it.each(LOCAL_HTTPS_ORIGINS)(
+    'production rejects the local-host WEB_URL %s even with an explicit public CORS_ORIGINS',
+    (webUrl) => {
+      expect(() => loadConfig({ ...PROD_FULL, WEB_URL: webUrl })).toThrow(/WEB_URL/);
+    },
+  );
+
+  it('production accepts the public https origin https://app.orbit.example as CORS_ORIGINS and WEB_URL (control)', () => {
+    // Act
+    const config = loadConfig({
+      ...PROD_FULL,
+      WEB_URL: 'https://app.orbit.example',
+      CORS_ORIGINS: 'https://app.orbit.example',
+    });
+
+    // Assert
+    expect({ WEB_URL: config.WEB_URL, CORS_ORIGINS: config.CORS_ORIGINS }).toEqual({
+      WEB_URL: 'https://app.orbit.example',
+      CORS_ORIGINS: ['https://app.orbit.example'],
+    });
+  });
+
+  it('outside production http://localhost URLs stay allowed and API_PUBLIC_URL still defaults to http://localhost:4000 with the derived redirect URI (control)', () => {
+    // Act
+    const config = loadConfig({
+      ...MINIMAL,
+      WEB_URL: 'http://localhost:3000',
+      CORS_ORIGINS: 'http://localhost:3000, https://[::1]:3000, https://127.0.0.2',
+    });
+
+    // Assert
+    expect({
+      API_PUBLIC_URL: config.API_PUBLIC_URL,
+      OIDC_REDIRECT_URI: config.OIDC_REDIRECT_URI,
+      CORS_ORIGINS: config.CORS_ORIGINS,
+    }).toEqual({
+      API_PUBLIC_URL: 'http://localhost:4000',
+      OIDC_REDIRECT_URI: 'http://localhost:4000/auth/oidc/callback',
+      CORS_ORIGINS: ['http://localhost:3000', 'https://[::1]:3000', 'https://127.0.0.2'],
+    });
+    expect(
+      loadConfig({ ...MINIMAL, NODE_ENV: 'test', API_PUBLIC_URL: 'http://127.0.0.1:4000' })
+        .OIDC_REDIRECT_URI,
+    ).toBe('http://127.0.0.1:4000/auth/oidc/callback');
   });
 });

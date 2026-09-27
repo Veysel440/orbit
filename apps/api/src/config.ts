@@ -7,7 +7,7 @@ import {
   ok,
   type Result,
 } from '@orbit/core';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 
 import { APP_DATABASE_URL_MESSAGE, isAppDatabaseUrl } from '@orbit/db';
 import { z } from 'zod';
@@ -40,7 +40,46 @@ const limitSpec = (fallback: GroupLimit) =>
 
 /** `.env.example` yer tutucusu (`change-me…`) ve benzerleri (security-auditor Adım 3 LOW). */
 const PLACEHOLDER_SECRET_RE = /change[-_ ]?me|replace[-_ ]?me|example|placeholder/i;
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+/** Prod dışı `API_PUBLIC_URL` varsayılanı (prod'da zorunlu — BL-141). */
+const DEV_API_PUBLIC_URL = 'http://localhost:4000';
+
+type IpFamily = 'ipv4' | 'ipv6';
+
+/** Belirtilmemiş adres (`0.0.0.0`, `::`, `::ffff:0.0.0.0`): yerel host (BL-141). */
+const UNSPECIFIED: ReadonlyArray<readonly [string, IpFamily]> = [
+  ['0.0.0.0', 'ipv4'],
+  ['::', 'ipv6'],
+  ['::ffff:0.0.0.0', 'ipv6'],
+];
+/** Yerel/anlamsız hedef adresler (BL-141): loopback 127/8, `::1`, belirtilmemiş, IPv4-mapped ve IPv4-compatible loopback. */
+const LOCAL_ADDRESSES = new BlockList();
+for (const [address, family] of UNSPECIFIED) {
+  LOCAL_ADDRESSES.addAddress(address, family);
+}
+LOCAL_ADDRESSES.addSubnet('127.0.0.0', 8, 'ipv4');
+LOCAL_ADDRESSES.addAddress('::1', 'ipv6');
+LOCAL_ADDRESSES.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+LOCAL_ADDRESSES.addSubnet('::127.0.0.0', 104, 'ipv6'); // IPv4-compatible (kullanımdan kalkmış) `[::127.0.0.1]`
+/** Yaygın `/etc/hosts` loopback adları (RFC 6761 `*.localhost` ayrıca). */
+const LOCAL_NAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+]);
+
+/**
+ * WHATWG `URL.hostname` yerel mi (BL-141): loopback adları, `*.localhost` (RFC 6761), sondaki nokta, 127/8, `[::1]`,
+ * `0.0.0.0`, `[::]`, IPv4-mapped/compatible karşılıkları. Girdi `new URL()` ile normalize edilmiş olmalı (`127.1`,
+ * `0x7f.1`, `0177.0.0.1` → `127.0.0.1`; büyük harf, IDN, `%2e`); IPv6 köşeli parantezli gelir (`'[::1]'` — eski küme
+ * bunu kaçırıyordu).
+ */
+function isLocalUrlHost(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '').replace(/^\[(.*)\]$/, '$1');
+  if (LOCAL_NAMES.has(host) || host.endsWith('.localhost')) return true;
+  const family = isIP(host);
+  return family !== 0 && LOCAL_ADDRESSES.check(host, family === 4 ? 'ipv4' : 'ipv6');
+}
 
 /**
  * API ortam şeması. Bilinçli olarak migrator DSN alanı (`*_MIGRATOR`) YOKTUR ve olmayacaktır:
@@ -97,7 +136,8 @@ export const apiEnvObject = z.object({
   AUTH_COOKIE_DOMAIN: z.string().min(1).optional(),
   /** `POST /auth/dev/login` — yalnızca prod dışı; kapalıyken route kaydedilmez. */
   AUTH_DEV_LOGIN: bool('false'),
-  API_PUBLIC_URL: z.url().default('http://localhost:4000'),
+  /** API'nin dış adresi (türetilen `OIDC_REDIRECT_URI`); prod dışı varsayılan `http://localhost:4000`, **prod'da zorunlu** (BL-141). */
+  API_PUBLIC_URL: z.url().optional(),
   /** Login sonrası dönüş origin'i (returnTo yalnızca bu origin altında). */
   WEB_URL: z.url().default('http://localhost:3000'),
   /** CORS allowlist (ADR-0005 E2): virgüllü origin listesi, tam eşleşme; varsayılan `WEB_URL` origin'i. */
@@ -118,7 +158,8 @@ type RefinementCtx = z.RefinementCtx<RawApiEnv>;
 
 /**
  * Production'a özgü boot reddi (dev-login reddi `apiEnvSchema`'da, OIDC kontrolünden önce): rate limit kapalı,
- * güvensiz Redis (E5), yer tutucu sır, http/localhost CORS. Tüm eksiklikler tek hatada listelenir (operatör bir turda görür).
+ * güvensiz Redis (E5), yer tutucu sır, http/localhost CORS, http/yerel dış URL'ler ve eksik `API_PUBLIC_URL` (BL-141).
+ * Tüm eksiklikler tek hatada listelenir (operatör bir turda görür).
  */
 function refineProduction(env: RawApiEnv, ctx: RefinementCtx): void {
   if (!env.RATE_LIMIT_ENABLED) {
@@ -160,12 +201,55 @@ function refineProduction(env: RawApiEnv, ctx: RefinementCtx): void {
   // CORS_ORIGINS unutulunca WEB_URL varsayılanı (http://localhost:3000) + credentials allowlist'te kalmasın
   const origins = parseOrigins(env.CORS_ORIGINS ?? env.WEB_URL);
   for (const origin of isOk(origins) ? origins.value : []) {
-    const url = new URL(origin);
-    if (url.protocol !== 'https:' || LOCAL_HOSTNAMES.has(url.hostname)) {
+    if (!isPublicHttpsUrl(origin)) {
       ctx.addIssue({
         code: 'custom',
         path: ['CORS_ORIGINS'],
         message: `production ortamında CORS_ORIGINS/WEB_URL https ve localhost dışı olmalı: ${origin}`,
+      });
+    }
+  }
+  refinePublicUrls(env, ctx);
+}
+
+function isPublicHttpsUrl(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === 'https:' && !isLocalUrlHost(url.hostname);
+}
+
+/** Açık değer yoksa `API_PUBLIC_URL` + `/auth/oidc/callback`. */
+function derivedRedirectUri(apiPublicUrl: string): string {
+  return `${apiPublicUrl.replace(/\/$/, '')}/auth/oidc/callback`;
+}
+
+/**
+ * BL-141: CORS dışındaki dış URL'ler de https + yerel olmayan host — `WEB_URL` (login sonrası `returnTo` / `?error=`
+ * hedefi; açık `CORS_ORIGINS` verilince yukarıdaki döngü onu görmez), `API_PUBLIC_URL` (prod'da zorunlu) ve açık ya da
+ * türetilen `OIDC_REDIRECT_URI`.
+ */
+function refinePublicUrls(env: RawApiEnv, ctx: RefinementCtx): void {
+  if (env.API_PUBLIC_URL === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['API_PUBLIC_URL'],
+      message:
+        "API_PUBLIC_URL production'da zorunlu (https, localhost dışı; OIDC_REDIRECT_URI ondan türetilir)",
+    });
+  }
+  const redirectUri =
+    env.OIDC_REDIRECT_URI ??
+    (env.API_PUBLIC_URL === undefined ? undefined : derivedRedirectUri(env.API_PUBLIC_URL));
+  const urls = [
+    ['WEB_URL', env.WEB_URL],
+    ['API_PUBLIC_URL', env.API_PUBLIC_URL],
+    ['OIDC_REDIRECT_URI', redirectUri],
+  ] as const;
+  for (const [key, value] of urls) {
+    if (value !== undefined && !isPublicHttpsUrl(value)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: `production ortamında ${key} https ve localhost dışı olmalı: ${value}`,
       });
     }
   }
@@ -214,13 +298,15 @@ export const apiEnvSchema = apiEnvObject
       ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: origins.error });
       return z.NEVER;
     }
+    // prod'da tanımsızsa refineProduction zaten reddetti; burada yalnızca prod dışı varsayılan
+    const apiPublicUrl = env.API_PUBLIC_URL ?? DEV_API_PUBLIC_URL;
     return {
       ...env,
       AUTH_COOKIE_SECURE: env.AUTH_COOKIE_SECURE
         ? env.AUTH_COOKIE_SECURE === 'true'
         : env.NODE_ENV === 'production',
-      OIDC_REDIRECT_URI:
-        env.OIDC_REDIRECT_URI ?? `${env.API_PUBLIC_URL.replace(/\/$/, '')}/auth/oidc/callback`,
+      API_PUBLIC_URL: apiPublicUrl,
+      OIDC_REDIRECT_URI: env.OIDC_REDIRECT_URI ?? derivedRedirectUri(apiPublicUrl),
       TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
       CORS_ORIGINS: origins.value,
     };

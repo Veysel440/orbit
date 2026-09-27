@@ -55,7 +55,8 @@ hızlarda etkin hız en çok bir ms/T oranında düşük, ör. 9/dk → 8,9996/d
   TAT geçmişte kaldığında anahtar zaten anlamsız, kendiliğinden düşer), **biri reddediyorsa hiçbiri
   tüketilmez** ve o anahtarın `retryAfterMs`'i döner. Atomik, 1 RTT.
 - Anahtarlar (**tenant her anahtarın ilk parçası**, katalog kuralı):
-  `orbit:rl:{tenantId}:{actorId}:{group}` · tenant toplamı `orbit:rl:{tenantId}:_all` ·
+  oturum `orbit:rl:{tenantId}:{actorId}:{group}` · API token (Bearer) `orbit:rl:{tenantId}:{actorId}:bearer:{group}`
+  (A5b, BG-48 — aktör = kullanıcı × kimlik türü, bkz. §3) · tenant toplamı `orbit:rl:{tenantId}:_all` ·
   **istisna:** kimlik bilgisi olmayan `auth` uçlarında tenant/aktör yoktur → `orbit:rl:ip:{ip}:auth`
   (`request.ip`; `TRUST_PROXY=false` iken `X-Forwarded-For` **yok sayılır**; proxy ip/CIDR listesinde sağdan
   ilk güvenilmeyen hop = proxy'nin gördüğü istemci; `true` **tüm** hop'ları güvenilir sayar → en soldaki, istemcinin
@@ -67,11 +68,19 @@ hızlarda etkin hız en çok bir ms/T oranında düşük, ör. 9/dk → 8,9996/d
 
 | Grup | Varsayılan (env `RATE_LIMIT_<GRUP>=<dk>:<burst>`) | Anahtar | Redis kapalı |
 |---|---|---|---|
-| `auth` | 5/dk, burst 5 | IP (public: `/auth/oidc/start`, `/auth/oidc/callback`, `/auth/dev/login`) · aktör (`POST /me/api-tokens`, `POST /service-accounts/:id/api-tokens`) | **fail-closed → 429**, `Retry-After: 5`, `details.reason = LIMITER_UNAVAILABLE` |
-| `read` | 600/dk, burst 100 | aktör | fail-open: instance-yerel in-memory GCRA, politika **×0.5** (N instance ≈ N× gevşeme telafisi) + WARN (30 sn seyreltme) |
-| `write` | 120/dk, burst 30 | aktör | aynı |
-| `admin` | 60/dk, burst 20 | aktör | aynı |
+| `auth` | 5/dk, burst 5 | IP (public: `/auth/oidc/start`, `/auth/oidc/callback`, `/auth/dev/login`) · aktör × kimlik türü (`POST /me/api-tokens`, `POST /service-accounts/:id/api-tokens`) | **fail-closed → 429**, `Retry-After: 5`, `details.reason = LIMITER_UNAVAILABLE` |
+| `read` | 600/dk, burst 100 | aktör × kimlik türü | fail-open: instance-yerel in-memory GCRA, politika **×0.5** (N instance ≈ N× gevşeme telafisi) + WARN (30 sn seyreltme) |
+| `write` | 120/dk, burst 30 | aktör × kimlik türü | aynı |
+| `admin` | 60/dk, burst 20 | aktör × kimlik türü | aynı |
 | tenant toplamı | 3000/dk, burst 500 (`RATE_LIMIT_TENANT`) | tenant (her kimlikli istekte 2. anahtar) | aynı |
+
+**Aktör = kullanıcı × kimlik türü (A5b, BG-48 kararı b1, 2026-09-27):** çerez oturumu `…:{userId}:{group}`, API token
+(Bearer) `…:{userId}:bearer:{group}`. Gerekçe: tek kovada sızan bir `write` token sahibin `write` kovasını boşaltıp çerezli
+`DELETE /me/api-tokens/:id`'yi (iptal) bile 429'a düşürebiliyordu; `auth` kovası da (session-only mint 403 dönse bile
+limiter `onRequest`'te tüketir) aynı biçimde. Kullanıcının **tüm** token'ları tek Bearer kovası (token basarak çoğaltma
+yok) → kullanıcı başına çarpan ≤ 2×; tenant `_all` ortak, tavan değişmez; kimliksiz IP anahtarı değişmez. Geçiş: oturum
+anahtarı aynı kaldığı için oturum kovaları korunur; Bearer trafiği deploy'da bir kez taze kovaya geçer, eski ortak
+anahtardaki Bearer tüketimi ≤ 60 s (PX) içinde düşer; migration / Redis temizliği yok.
 
 Grup tespiti (`plugins/rate-limit.ts`, `onRequest`, **authenticate'ten sonra** — aktör bilinir; `tenantContext`'ten
 önce — askıdaki üye de sayılır): route `config.rateLimit` (`'auth' | 'admin' | false`) → yoksa `config.auth === 'public'`

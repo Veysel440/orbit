@@ -1,3 +1,4 @@
+import { uuidv7 } from '@orbit/core';
 import type { FastifyContextConfig, FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -811,6 +812,225 @@ describe('rate-limit plugin: enabled:false', () => {
         expect(res.statusCode).toBe(200);
         expect(noRateHeaders(res.headers)).toBe(true);
       }
+    } finally {
+      await f.app.close();
+    }
+  });
+});
+
+/**
+ * A5b · BG-48 (karar b1, ADR-0006 §3): Bearer ve oturum aynı aktör kovasını paylaşınca sızan bir token, sahibinin
+ * tarayıcı oturumunu `auth`/`write` kovasında boğar (token basma, token iptali). Yeni anahtar şeması:
+ *   oturum  `{prefix}:{tenantId}:{userId}:{group}`          (DEĞİŞMEZ)
+ *   Bearer  `{prefix}:{tenantId}:{userId}:bearer:{group}`   (kullanıcının TÜM token'ları ortak — basarak çoğaltma yok)
+ *   tenant  `{prefix}:{tenantId}:_all`                      (ikisinde ortak — tenant tavanı değişmez)
+ *   kimliksiz `{prefix}:ip:{ip}:{group}`                    (DEĞİŞMEZ)
+ */
+describe('BG-48: Bearer and session actor buckets are separate; tenant bucket stays shared', () => {
+  let f: Fixture;
+  let limiter: ReturnType<typeof recording>;
+  beforeAll(async () => {
+    limiter = recording(createMemoryRateLimiter());
+    f = await createFixture({ devLogin: true, rateLimit: { policy: SMALL, limiter } });
+  });
+  afterAll(() => f.app.close());
+
+  const mint = async (
+    session: Awaited<ReturnType<Fixture['sessionFor']>>,
+    name: string,
+    scopes: string[],
+  ): Promise<{ token: string; id: string }> => {
+    const res = await f.app.inject({
+      method: 'POST',
+      url: '/me/api-tokens',
+      cookies: session.cookies,
+      headers: session.csrf,
+      payload: { name, scopes },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return { token: res.json().token as string, id: res.json().id as string };
+  };
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+  const lastKeys = () => limiter.calls.at(-1)!.map((k) => k.key);
+
+  it('a leaked token exhausting the auth bucket with 403 SESSION_REQUIRED mints does not block the owner: cookie POST /me/api-tokens → 201', async () => {
+    // Arrange — sahibi 1 token basar (oturum auth kovası: 1/3)
+    const owner = f.addUser({ email: 'bg48-auth@acme.test' });
+    const session = await f.sessionFor(owner);
+    const leaked = await mint(session, 'leaked', ['read']);
+    const spam = () =>
+      f.app.inject({
+        method: 'POST',
+        url: '/me/api-tokens',
+        headers: bearer(leaked.token),
+        payload: { name: 'escalate', scopes: ['admin'] },
+      });
+
+    // Act — Bearer kendi kovasını 429'a kadar tüketir
+    const bearerResponses = [await spam(), await spam(), await spam(), await spam()];
+    const cookieMint = await f.app.inject({
+      method: 'POST',
+      url: '/me/api-tokens',
+      cookies: session.cookies,
+      headers: session.csrf,
+      payload: { name: 'after-spam', scopes: ['read'] },
+    });
+
+    // Assert
+    expect(bearerResponses.at(-1)!.statusCode).toBe(429);
+    expect(bearerResponses.at(-1)!.json().error.details).toMatchObject({
+      group: 'auth',
+      scope: 'actor',
+    });
+    expect(
+      cookieMint.statusCode,
+      `bearer: ${bearerResponses.map((r) => r.statusCode).join(',')} · cookie: ${cookieMint.body}`,
+    ).toBe(201);
+  });
+
+  it('a leaked write token exhausting the write bucket does not block the owner revoking it: cookie DELETE /me/api-tokens/:id → 204', async () => {
+    // Arrange
+    const owner = f.addUser({ email: 'bg48-write@acme.test' });
+    const session = await f.sessionFor(owner);
+    const leaked = await mint(session, 'leaked-write', ['write']);
+    const spam = () =>
+      f.app.inject({
+        method: 'DELETE',
+        url: `/me/api-tokens/${uuidv7()}`,
+        headers: bearer(leaked.token),
+      });
+
+    // Act
+    const bearerResponses = [await spam(), await spam(), await spam(), await spam()];
+    const revoke = await f.app.inject({
+      method: 'DELETE',
+      url: `/me/api-tokens/${leaked.id}`,
+      cookies: session.cookies,
+      headers: session.csrf,
+    });
+
+    // Assert
+    expect(bearerResponses.at(-1)!.statusCode).toBe(429);
+    expect(bearerResponses.at(-1)!.json().error.details).toMatchObject({
+      group: 'write',
+      scope: 'actor',
+    });
+    expect(
+      revoke.statusCode,
+      `bearer: ${bearerResponses.map((r) => r.statusCode).join(',')} · cookie: ${revoke.body}`,
+    ).toBe(204);
+  });
+
+  it('Bearer requests use {prefix}:{tenant}:{user}:bearer:{group} plus the shared tenant key', async () => {
+    // Arrange
+    const owner = f.addUser({ email: 'bg48-key@acme.test' });
+    const { token } = await mint(await f.sessionFor(owner), 'key', ['read']);
+
+    // Act
+    await f.app.inject({ method: 'GET', url: '/groups', headers: bearer(token) });
+
+    // Assert
+    expect(lastKeys()).toEqual([
+      `orbit:rl:${f.tenantId}:${owner}:bearer:read`,
+      `orbit:rl:${f.tenantId}:_all`,
+    ]);
+  });
+
+  it('two different tokens of the same user share one actor bucket key — minting more tokens does not multiply the budget (lock)', async () => {
+    // Arrange
+    const owner = f.addUser({ email: 'bg48-two@acme.test' });
+    const session = await f.sessionFor(owner);
+    const first = await mint(session, 'one', ['read']);
+    const second = await mint(session, 'two', ['read']);
+
+    // Act
+    await f.app.inject({ method: 'GET', url: '/groups', headers: bearer(first.token) });
+    const keysFirst = lastKeys();
+    await f.app.inject({ method: 'GET', url: '/groups', headers: bearer(second.token) });
+    const keysSecond = lastKeys();
+
+    // Assert
+    expect(keysSecond).toEqual(keysFirst);
+    expect(keysFirst.join(' ')).not.toContain(first.id);
+    expect(keysSecond.join(' ')).not.toContain(second.id);
+  });
+
+  it('a session request keeps the old actor key {prefix}:{tenant}:{user}:{group} (lock)', async () => {
+    // Arrange
+    const owner = f.addUser({ email: 'bg48-session@acme.test' });
+    const session = await f.sessionFor(owner);
+
+    // Act
+    await f.app.inject({ method: 'GET', url: '/groups', cookies: session.cookies });
+
+    // Assert
+    expect(lastKeys()).toEqual([
+      `orbit:rl:${f.tenantId}:${owner}:read`,
+      `orbit:rl:${f.tenantId}:_all`,
+    ]);
+  });
+
+  it('an unauthenticated request keeps the exact IP key orbit:rl:ip:<ip>:auth (lock)', async () => {
+    // Arrange
+    f.addUser({ email: 'bg48-ip@acme.test' });
+
+    // Act
+    await f.app.inject({
+      method: 'POST',
+      url: '/auth/dev/login',
+      remoteAddress: '10.0.0.48',
+      payload: { tenant: 'acme', email: 'bg48-ip@acme.test' },
+    });
+
+    // Assert
+    expect(lastKeys()).toEqual(['orbit:rl:ip:10.0.0.48:auth']);
+  });
+});
+
+describe('BG-48: the tenant total is shared by Bearer and session (the ceiling does not change)', () => {
+  it('a Bearer token exhausting the tenant bucket makes the same user’s session request 429 scope tenant (lock)', async () => {
+    // Arrange — tenant burst 3; aktör kovaları geniş
+    const f = await createFixture({
+      rateLimit: {
+        policy: {
+          auth: { perMinute: 600, burst: 100 },
+          read: { perMinute: 600, burst: 100 },
+          tenant: { perMinute: 60, burst: 3 },
+        },
+      },
+    });
+    try {
+      const owner = f.addUser({ email: 'bg48-tenant@acme.test' });
+      const session = await f.sessionFor(owner);
+      const minted = await f.app.inject({
+        method: 'POST',
+        url: '/me/api-tokens',
+        cookies: session.cookies,
+        headers: session.csrf,
+        payload: { name: 'tenant', scopes: ['read'] },
+      }); // tenant kovası: 1/3
+      expect(minted.statusCode).toBe(201);
+      const token = minted.json().token as string;
+      const viaBearer = () =>
+        f.app.inject({
+          method: 'GET',
+          url: '/groups',
+          headers: { authorization: `Bearer ${token}` },
+        });
+
+      // Act
+      const bearerResponses = [await viaBearer(), await viaBearer(), await viaBearer()];
+      const viaSession = await f.app.inject({
+        method: 'GET',
+        url: '/groups',
+        cookies: session.cookies,
+      });
+
+      // Assert
+      expect(bearerResponses.map((r) => r.statusCode)).toEqual([200, 200, 429]);
+      expect(bearerResponses[2]!.json().error.details).toMatchObject({ scope: 'tenant' });
+      expect(viaSession.statusCode).toBe(429);
+      expect(viaSession.json().error.details).toMatchObject({ group: 'read', scope: 'tenant' });
     } finally {
       await f.app.close();
     }

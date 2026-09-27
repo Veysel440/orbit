@@ -144,12 +144,18 @@ async function rateLimitPlugin(app: FastifyInstance, options: RateLimitOptions):
 /** Bir kararın hedefleri: en az bir öğe (tuple tipi `targets[0]` için `!` gerektirmez). */
 type LimitTargets = readonly [LimitTarget, ...LimitTarget[]];
 
-/** Kimlikli: [aktör, tenant]; kimliksiz: [ip] (ADR-0006 §2). IP bilinmiyorsa ortak `unknown` kovası (fail-closed). */
+/**
+ * Kimlikli: [aktör, tenant]; kimliksiz: [ip] (ADR-0006 §2). IP bilinmiyorsa ortak `unknown` kovası (fail-closed).
+ * Aktör = kullanıcı × kimlik türü (BG-48, ADR-0006 §3): oturum `…:{userId}:{group}`, Bearer `…:{userId}:bearer:{group}` —
+ * sızan token sahibin çerezli kovalarını (token iptali dahil) tüketemez; kullanıcının TÜM token'ları tek Bearer kovası
+ * (token basarak çoğaltma yok, çarpan ≤ 2×); tenant `_all` ikisine ortak (tavan değişmez).
+ */
 function targetsFor(request: FastifyRequest, group: RateLimitGroup, prefix: string): LimitTargets {
   const auth = request.auth;
   if (auth) {
+    const actor = auth.kind === 'session' ? auth.userId : `${auth.userId}:bearer`;
     return [
-      { key: `${prefix}:${auth.tenantId}:${auth.userId}:${group}`, scope: 'actor', slot: group },
+      { key: `${prefix}:${auth.tenantId}:${actor}:${group}`, scope: 'actor', slot: group },
       { key: `${prefix}:${auth.tenantId}:_all`, scope: 'tenant', slot: 'tenant' },
     ];
   }

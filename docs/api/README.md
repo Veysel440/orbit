@@ -45,8 +45,9 @@ Aşımda **429** `RATE_LIMITED` + `Retry-After` (sn, kesin) ve `details: { group
 | `admin` | 60/dk, burst 20 | `actor` | tenant-admin / `project.admin` yazma uçları (üye/grup/servis hesabı/rol/scheme/grant/atama) |
 | tenant toplamı | 3000/dk, burst 500 (`RATE_LIMIT_TENANT`) | `tenant` | kimlikli her istek (ikinci anahtar) |
 
-`actor` anahtarı **kullanıcı**dır (oturum ve API token'lar aynı kovayı paylaşır; token basarak limit
-çoğaltılamaz). `/health` limitsiz; CORS preflight limitsiz. **Redis erişilemezse:** `auth` grubu 429
+`actor` anahtarı **kullanıcı × kimlik türü**dür (A5b, BG-48): çerez oturumu ve API token'lar **ayrı** kovalardır
+(sızan bir token sahibinin çerezli isteklerini — token iptali dahil — 429'a düşüremez), kullanıcının **tüm** token'ları
+tek kova paylaşır (token basarak limit çoğaltılamaz; kullanıcı başına çarpan ≤ 2×); tenant toplamı ikisine ortak. `/health` limitsiz; CORS preflight limitsiz. **Redis erişilemezse:** `auth` grubu 429
 (`details.reason = LIMITER_UNAVAILABLE`, `Retry-After: 5`), diğer gruplar instance-yerel yedek limiter
 (politika ×0.5) ile çalışmaya devam eder. Kimlik bilgisi geçersiz istekler (401) rate limit'e ulaşmadan
 reddedilir (ADR-0006 §5). `TRUST_PROXY=false` iken `X-Forwarded-For` yok sayılır (IP = soket); proxy arkasında proxy

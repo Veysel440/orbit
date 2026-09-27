@@ -125,7 +125,7 @@ export async function inviteMember(
 export async function updateMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  userId: string,
+  rawUserId: string,
   rawInput: UpdateMemberInput,
 ): Promise<MemberDto> {
   assertTenantAdmin(ctx);
@@ -133,7 +133,8 @@ export async function updateMember(
   const now = deps.clock.now();
 
   await deps.repo.members.lockAdminGuard(ctx.tx);
-  const member = await requireMember(deps, ctx, userId);
+  const member = await requireMember(deps, ctx, rawUserId);
+  const { userId } = member; // kanonik (DB) — yoldaki harf varyantı event'e yazılmaz
 
   const nextStatus = input.status ?? member.status;
   const nextAdmin = input.isTenantAdmin ?? member.isTenantAdmin;
@@ -182,10 +183,11 @@ export async function updateMember(
 export async function activateMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  userId: string,
+  rawUserId: string,
 ): Promise<MemberDto> {
   assertTenantAdmin(ctx);
-  const member = await requireMember(deps, ctx, userId);
+  const member = await requireMember(deps, ctx, rawUserId);
+  const { userId } = member;
   if (member.status === 'active') return toMemberDto(member, true);
   if (member.status !== 'invited') {
     throw new ValidationError('Yalnızca davetli üye aktifleştirilir', [
@@ -216,11 +218,12 @@ export async function activateMember(
 export async function removeMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  userId: string,
+  rawUserId: string,
 ): Promise<void> {
   assertTenantAdmin(ctx);
   await deps.repo.members.lockAdminGuard(ctx.tx);
-  const member = await requireMember(deps, ctx, userId);
+  const member = await requireMember(deps, ctx, rawUserId);
+  const { userId } = member;
 
   if (countsAsActiveAdmin(member, member.user.kind)) {
     assertNotLastAdmin({

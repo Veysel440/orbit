@@ -17,10 +17,11 @@ import {
   assertTokenExpiry,
   assertTokenHolderActive,
 } from '../domain/api-token.js';
-import { assertCanWrite, assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
+import { assertCanWrite, isTenantAdmin, type CommandCtx } from './context.js';
 import { toApiTokenDto } from './dto.js';
 import { eventFrom } from './events.js';
-import type { ApiTokenRecord, IdentityDeps } from './ports.js';
+import type { ApiTokenRecord, IdentityDeps, MemberWithUser } from './ports.js';
+import { requireServiceAccount } from './service-accounts.js';
 
 export interface CreatedApiToken {
   /** Düz metin token — YALNIZCA bu yanıtta; DB'de hash. */
@@ -28,44 +29,103 @@ export interface CreatedApiToken {
   dto: ApiTokenDto;
 }
 
-/**
- * Kendi adına (oturumla) ya da tenant admin olarak servis hesabı adına token üretir.
- * Token ile token üretilemez (`admin` scope bile) — çağıran HTTP katmanı `session` şart koşar; burada
- * ayrıca `actor.tokenScopes` doluysa red.
- */
+// Token yüzeyi tek yollu (BL-192): `apiTokens.*` yalnızca aktörün kendisi, `serviceAccounts.tokens.*` yalnızca servis
+// hesabı. Başka bir kullanıcı adına üretme/listeleme dalı yok; sahip her iki yolda da DB'den gelen üye satırıdır
+// (kanonik `userId`, BL-191).
+
+/** Kendi adına token (oturumla). Token ile token üretilemez (`admin` scope bile). */
 export async function createApiToken(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  forUserId: string,
   rawInput: CreateApiTokenInput,
 ): Promise<CreatedApiToken> {
-  if (ctx.actor.tokenScopes !== undefined) {
-    throw new ForbiddenError('API token ile yeni token üretilemez', {
-      details: { reason: 'SESSION_REQUIRED' },
-    });
+  assertNotTokenActor(ctx);
+  const self = await deps.repo.members.find(ctx.tx, ctx.actor.userId);
+  if (!self) throw new NotFoundError('Member not found');
+  return issueToken(deps, ctx, self, rawInput);
+}
+
+export async function listApiTokens(deps: IdentityDeps, ctx: CommandCtx): Promise<ApiTokenDto[]> {
+  const rows = await deps.repo.apiTokens.listForUser(ctx.tx, ctx.actor.userId);
+  return rows.map(toApiTokenDto);
+}
+
+/** `/me/api-tokens/:id`: sahibi ya da tenant admin (plan §7.3). */
+export async function revokeApiToken(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  tokenId: string,
+): Promise<void> {
+  // iptal bir mutasyondur: sızan `read` token sahibinin diğer token'larını iptal edemez (security-auditor Adım 4)
+  assertCanWrite(ctx);
+  const token = await deps.repo.apiTokens.findById(ctx.tx, tokenId);
+  if (!token) throw new NotFoundError('API token not found');
+  if (token.userId !== ctx.actor.userId && !isTenantAdmin(ctx)) {
+    throw new NotFoundError('API token not found');
   }
+  await revokeTokenRecord(deps, ctx, token);
+}
+
+// ---------- servis hesabı token uçları (K-07, BL-70) ----------
+// `/service-accounts/:userId/api-tokens*`: hedef `requireServiceAccount`'tan; iptalde token yoldaki hesaba ait olmalı.
+
+export async function listServiceAccountTokens(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  userId: string,
+): Promise<ApiTokenDto[]> {
+  const account = await requireServiceAccount(deps, ctx, userId);
+  const rows = await deps.repo.apiTokens.listForUser(ctx.tx, account.userId);
+  return rows.map(toApiTokenDto);
+}
+
+export async function createServiceAccountToken(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  userId: string,
+  rawInput: CreateApiTokenInput,
+): Promise<CreatedApiToken> {
+  assertNotTokenActor(ctx);
+  const account = await requireServiceAccount(deps, ctx, userId);
+  return issueToken(deps, ctx, account, rawInput);
+}
+
+export async function revokeServiceAccountToken(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  userId: string,
+  tokenId: string,
+): Promise<void> {
+  assertCanWrite(ctx);
+  const account = await requireServiceAccount(deps, ctx, userId);
+  const token = await deps.repo.apiTokens.findById(ctx.tx, tokenId);
+  if (!token || token.userId !== account.userId) throw new NotFoundError('API token not found');
+  await revokeTokenRecord(deps, ctx, token);
+}
+
+// ---------- çekirdek (yetkisiz; çağıran sahibi doğrulamış olmalı) ----------
+
+async function issueToken(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  holder: MemberWithUser,
+  rawInput: CreateApiTokenInput,
+): Promise<CreatedApiToken> {
   const input = parseOrThrow(CreateApiTokenInput, rawInput);
   const now = deps.clock.now();
-
-  const target = await deps.repo.members.find(ctx.tx, forUserId);
-  if (!target) throw new NotFoundError('Member not found');
-  if (forUserId !== ctx.actor.userId) {
-    if (target.user.kind !== 'service') {
-      throw new ForbiddenError('Başka bir kullanıcı adına token üretilemez');
-    }
-    assertTenantAdmin(ctx);
-  }
-  assertTokenHolderActive(target.status);
+  assertTokenHolderActive(holder.status);
   const expiresAt = input.expiresAt !== undefined ? new Date(input.expiresAt) : null;
   assertTokenExpiry(expiresAt, now);
-  assertTokenCapacity(await deps.repo.apiTokens.countActiveForUser(ctx.tx, forUserId, now));
+  // sayım → ekleme arası yarışsız (BG-21): eşzamanlı üretimler sahibin kilidinde sıraya girer
+  await deps.repo.apiTokens.lockCapacity(ctx.tx, holder.userId);
+  assertTokenCapacity(await deps.repo.apiTokens.countActiveForUser(ctx.tx, holder.userId, now));
 
   const secret = generateSecret();
   const token = encodeApiToken({ tenantId: ctx.tenantId, secret });
   const record: ApiTokenRecord = {
     id: uuidv7(),
     tenantId: ctx.tenantId,
-    userId: forUserId,
+    userId: holder.userId,
     name: input.name,
     secretHash: hashSecret(secret),
     tokenPrefix: tokenDisplayPrefix(token),
@@ -85,7 +145,7 @@ export async function createApiToken(
       eventType: IDENTITY_EVENTS.apiTokenCreated,
       payload: {
         tokenId: record.id,
-        userId: forUserId,
+        userId: holder.userId,
         name: record.name,
         scopes: record.scopes,
         expiresAt: expiresAt?.toISOString() ?? null,
@@ -95,37 +155,29 @@ export async function createApiToken(
   return { token, dto: toApiTokenDto(record) };
 }
 
-export async function revokeApiToken(
+async function revokeTokenRecord(
   deps: IdentityDeps,
   ctx: CommandCtx,
-  tokenId: string,
+  token: ApiTokenRecord,
 ): Promise<void> {
-  // iptal bir mutasyondur: sızan `read` token sahibinin diğer token'larını iptal edemez (security-auditor Adım 4)
-  assertCanWrite(ctx);
-  const token = await deps.repo.apiTokens.findById(ctx.tx, tokenId);
-  if (!token) throw new NotFoundError('API token not found');
-  if (token.userId !== ctx.actor.userId && !isTenantAdmin(ctx)) {
-    throw new NotFoundError('API token not found');
-  }
   if (token.revokedAt !== null) return;
-  await deps.repo.apiTokens.revoke(ctx.tx, tokenId, deps.clock.now());
+  await deps.repo.apiTokens.revoke(ctx.tx, token.id, deps.clock.now());
   await deps.outbox.publish(
     ctx.tx,
     eventFrom(ctx, {
       aggregateType: 'api_token',
-      aggregateId: tokenId,
+      aggregateId: token.id,
       eventType: IDENTITY_EVENTS.apiTokenRevoked,
-      payload: { tokenId, userId: token.userId, reason: 'revoked' },
+      payload: { tokenId: token.id, userId: token.userId, reason: 'revoked' },
     }),
   );
 }
 
-export async function listApiTokens(
-  deps: IdentityDeps,
-  ctx: CommandCtx,
-  forUserId: string,
-): Promise<ApiTokenDto[]> {
-  if (forUserId !== ctx.actor.userId) assertTenantAdmin(ctx);
-  const rows = await deps.repo.apiTokens.listForUser(ctx.tx, forUserId);
-  return rows.map(toApiTokenDto);
+/** Token ile token üretilemez (`admin` scope bile) — yetki yükseltme yolu yok. */
+function assertNotTokenActor(ctx: CommandCtx): void {
+  if (ctx.actor.tokenScopes !== undefined) {
+    throw new ForbiddenError('API token ile yeni token üretilemez', {
+      details: { reason: 'SESSION_REQUIRED' },
+    });
+  }
 }

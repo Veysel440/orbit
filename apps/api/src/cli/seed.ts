@@ -62,7 +62,7 @@ try {
       await ctx.identity.groups.setMembers(cctx, dev.id, { userIds: [bob.user.id, dave.user.id] });
       const bot = await ctx.identity.serviceAccounts.create(cctx, { name: 'ci-bot' });
       if (values['with-token']) {
-        const token = await ctx.identity.apiTokens.create(cctx, bot.user.id, {
+        const token = await ctx.identity.serviceAccounts.tokens.create(cctx, bot.user.id, {
           name: 'seed',
           scopes: ['read', 'write'],
         });

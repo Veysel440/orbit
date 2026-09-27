@@ -234,6 +234,11 @@ export interface IdentityRepository {
     revoke(tx: TenantTx, id: string, at: Date): Promise<ApiTokenRecord | null>;
     listForUser(tx: TenantTx, userId: string): Promise<ApiTokenRecord[]>;
     countActiveForUser(tx: TenantTx, userId: string, now: Date): Promise<number>;
+    /**
+     * Kullanıcı başına token kapasitesi için tx-scoped advisory lock (BG-21); `countActiveForUser`'dan önce çağrılır.
+     * Tenant anahtarı tutamaktan (BL-72 kalıbı), GUC'tan değil.
+     */
+    lockCapacity(tx: TenantTx, userId: string): Promise<void>;
   };
 }
 

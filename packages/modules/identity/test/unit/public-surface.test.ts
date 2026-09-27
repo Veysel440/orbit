@@ -1,8 +1,9 @@
+import type { CreateApiTokenInput } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { describe, expectTypeOf, it } from 'vitest';
 
 import type { IdentityRepository } from '../../src/application/ports.js';
-import type { CreateIdentityOptions, IdentityModule } from '../../src/index.js';
+import type { CommandCtx, CreateIdentityOptions, IdentityModule } from '../../src/index.js';
 
 /**
  * BL-45 — tip düzeyi kilit: `createIdentity` dönüş nesnesi `deps` torbasını, repository'yi ya da outbox'ı dışa
@@ -27,6 +28,23 @@ describe('identity public surface (BL-45, type level)', () => {
   it('CreateIdentityOptions offers no repo/outbox injection door', () => {
     expectTypeOf<CreateIdentityOptions>().not.toHaveProperty('repo');
     expectTypeOf<CreateIdentityOptions>().not.toHaveProperty('outbox');
+  });
+
+  // BL-192: `apiTokens.*` yalnızca aktörün kendisi için (forUserId yok); başkası adına tek yol
+  // `serviceAccounts.tokens.*` (hedef servis hesabı değilse 404) — iki yol tek kurala iner
+  it('apiTokens.create takes only (ctx, input) and apiTokens.list only (ctx): no forUserId door', () => {
+    expectTypeOf<Parameters<IdentityModule['apiTokens']['create']>>().toEqualTypeOf<
+      [ctx: CommandCtx, input: CreateApiTokenInput]
+    >();
+    expectTypeOf<Parameters<IdentityModule['apiTokens']['list']>>().toEqualTypeOf<
+      [ctx: CommandCtx]
+    >();
+  });
+
+  it('serviceAccounts.tokens.create keeps the explicit service account id: (ctx, userId, input)', () => {
+    expectTypeOf<Parameters<IdentityModule['serviceAccounts']['tokens']['create']>>().toEqualTypeOf<
+      [ctx: CommandCtx, userId: string, input: CreateApiTokenInput]
+    >();
   });
 
   // mimari MINOR: yalnızca oturumla çağrılan uçlar → "mevcut oturum" hep var; `null` dalları ölü

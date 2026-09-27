@@ -1,4 +1,4 @@
-import { uuidv7 } from '@orbit/core';
+import { NotFoundError, uuidv7 } from '@orbit/core';
 import {
   CreateServiceAccountInput,
   IDENTITY_EVENTS,
@@ -15,7 +15,7 @@ import { toMemberDto } from './dto.js';
 import { eventFrom } from './events.js';
 import { removeMember } from './members.js';
 import { LIST_SORTS, listPage } from './pagination.js';
-import type { IdentityDeps } from './ports.js';
+import type { IdentityDeps, MemberWithUser } from './ports.js';
 
 /**
  * Servis hesabı = `users.kind='service'` (e-posta/OIDC yok) + aktif üyelik; yalnızca API token ile
@@ -105,6 +105,23 @@ export async function removeServiceAccount(
   ctx: CommandCtx,
   userId: string,
 ): Promise<void> {
+  const account = await requireServiceAccount(deps, ctx, userId);
+  await removeMember(deps, ctx, account.userId);
+}
+
+/**
+ * `/service-accounts/:userId*` yolları yalnızca servis hesabına bakar (K-07, BL-70): tenant admin değil → 403; insan
+ * üye (admin'in kendisi dahil) ya da üye olmayan id → 404. Dönen satırın `userId`'si kanoniktir (BL-191).
+ */
+export async function requireServiceAccount(
+  deps: IdentityDeps,
+  ctx: CommandCtx,
+  userId: string,
+): Promise<MemberWithUser> {
   assertTenantAdmin(ctx);
-  await removeMember(deps, ctx, userId);
+  const target = await deps.repo.members.find(ctx.tx, userId);
+  if (!target || target.user.kind !== 'service') {
+    throw new NotFoundError('Service account not found');
+  }
+  return target;
 }

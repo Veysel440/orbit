@@ -110,6 +110,30 @@ describe('members', () => {
     ).rejects.toMatchObject({ details: { reason: 'LAST_TENANT_ADMIN' } });
   });
 
+  // A4 review (K-07 ailesi): `/service-accounts/:userId` yolu yalnızca servis hesabına bakar — insan üye silinmez
+  it('serviceAccounts.remove on a human member is NOT_FOUND and the member stays; a service account is removed', async () => {
+    // Arrange
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const bob = world.addUser({ email: 'bob@acme.test' });
+    const svc = await world.identity.serviceAccounts.create(world.ctxFor(alice), {
+      name: 'ci-bot',
+    });
+    world.outbox.clear();
+
+    // Act
+    const human = world.identity.serviceAccounts.remove(world.ctxFor(alice), bob);
+
+    // Assert
+    await expect(human).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(world.outbox.events).toEqual([]);
+    expect((await world.identity.members.get(world.ctxFor(alice), bob)).status).toBe('active');
+    await world.identity.serviceAccounts.remove(world.ctxFor(alice), svc.user.id);
+    await expect(
+      world.identity.members.get(world.ctxFor(alice), svc.user.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('remove publishes group_members.changed per group first, then tenant_member.removed; cascades', async () => {
     const world = createWorld();
     const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
@@ -851,7 +875,7 @@ describe('api tokens', () => {
   it('returns the plaintext once, stores only the hash, and enforces scope/expiry/limit rules', async () => {
     const world = createWorld();
     const bob = world.addUser({ email: 'bob@acme.test' });
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'ci',
       scopes: ['read'],
     });
@@ -873,21 +897,21 @@ describe('api tokens', () => {
     expect(auth.state).toMatchObject({ kind: 'api_token', scopes: ['read'] });
 
     await expect(
-      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      world.identity.apiTokens.create(world.ctxFor(bob), {
         name: 'x',
         scopes: ['read'],
         expiresAt: '2020-01-01T00:00:00Z',
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(
-      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      world.identity.apiTokens.create(world.ctxFor(bob), {
         name: 'x',
         scopes: ['read'],
         expiresAt: '2030-01-01T00:00:00Z',
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(
-      world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+      world.identity.apiTokens.create(world.ctxFor(bob), {
         name: 'x',
         scopes: ['read', 'read'],
       }),
@@ -896,7 +920,7 @@ describe('api tokens', () => {
       actor: { userId: bob, kind: 'api_token', tokenScopes: ['admin'] },
     });
     await expect(
-      world.identity.apiTokens.create(tokenCtx, bob, { name: 'x', scopes: ['read'] }),
+      world.identity.apiTokens.create(tokenCtx, { name: 'x', scopes: ['read'] }),
     ).rejects.toMatchObject({ details: { reason: 'SESSION_REQUIRED' } });
   });
 
@@ -905,7 +929,7 @@ describe('api tokens', () => {
     const bob = world.addUser({ email: 'bob@acme.test' });
     const carol = world.addUser({ email: 'carol@acme.test' });
     const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'ci',
       scopes: ['write'],
     });
@@ -929,9 +953,14 @@ describe('api tokens', () => {
         )
       ).state,
     ).toBeNull();
+    // BL-192: başka kullanıcı adına üretim `apiTokens.create`'te tip olarak imkânsız (forUserId yok); tek "başkası
+    // adına" yol servis hesabı yolu — hedef insan üyeyse admin'e bile 404 (K-07)
     await expect(
-      world.identity.apiTokens.create(world.ctxFor(bob), alice, { name: 'x', scopes: ['read'] }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      world.identity.serviceAccounts.tokens.create(world.ctxFor(alice), bob, {
+        name: 'x',
+        scopes: ['read'],
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const secretless = encodeApiToken({ tenantId: world.tenantId, secret: generateSecret() });
     expect(
       (await world.identity.auth.authenticate(world.db, { bearer: secretless }, world.clock.now()))
@@ -945,10 +974,14 @@ describe('api tokens', () => {
     const svc = await world.identity.serviceAccounts.create(world.ctxFor(alice), {
       name: 'ci-bot',
     });
-    const created = await world.identity.apiTokens.create(world.ctxFor(alice), svc.user.id, {
-      name: 'ci',
-      scopes: ['write'],
-    });
+    const created = await world.identity.serviceAccounts.tokens.create(
+      world.ctxFor(alice),
+      svc.user.id,
+      {
+        name: 'ci',
+        scopes: ['write'],
+      },
+    );
     const auth = await world.identity.auth.authenticate(
       world.db,
       { bearer: created.token },
@@ -965,18 +998,18 @@ describe('api tokens', () => {
     // Arrange
     const world = createWorld();
     const bob = world.addUser({ email: 'bob@acme.test' });
-    const kept = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const kept = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'kept',
       scopes: ['read'],
     });
-    const revoked = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const revoked = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'revoked',
       scopes: ['read'],
     });
 
     // Act
     await world.identity.apiTokens.revoke(world.ctxFor(bob), revoked.dto.id);
-    const listed = await world.identity.apiTokens.list(world.ctxFor(bob), bob);
+    const listed = await world.identity.apiTokens.list(world.ctxFor(bob));
 
     // Assert
     expect(listed.map((token) => token.id)).toEqual([kept.dto.id]);
@@ -1032,7 +1065,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     const bob = world.addUser({ email: 'bob@acme.test' });
     const expiresAt = iso(world, API_TOKEN_MAX_TTL_MS);
     // Act
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'ci',
       scopes: ['read'],
       expiresAt,
@@ -1057,7 +1090,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
       const bob = world.addUser({ email: 'bob@acme.test' });
       // Act
       const error = await rejection(
-        world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+        world.identity.apiTokens.create(world.ctxFor(bob), {
           name: 'ci',
           scopes: ['read'],
           expiresAt: iso(world, offsetMs),
@@ -1076,7 +1109,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     const bob = world.addUser({ email: 'bob@acme.test' });
     seedTokens(world, bob, API_TOKEN_LIMIT_PER_USER - 1);
     // Act
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'fiftieth',
       scopes: ['read'],
     });
@@ -1092,7 +1125,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     seedTokens(world, bob, API_TOKEN_LIMIT_PER_USER);
     // Act
     const error = await rejection(
-      world.identity.apiTokens.create(world.ctxFor(bob), bob, { name: 'x', scopes: ['read'] }),
+      world.identity.apiTokens.create(world.ctxFor(bob), { name: 'x', scopes: ['read'] }),
     );
     // Assert
     expect(error.issues.map((i) => i.path)).toEqual(['name']);
@@ -1110,7 +1143,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     seedTokens(world, bob, 4, { expiresAt: new Date(now.getTime() - 1) });
     seedTokens(world, bob, 1, { expiresAt: now });
     // Act
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'fiftieth',
       scopes: ['read'],
     });
@@ -1125,7 +1158,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     const carol = world.addUser({ email: 'carol@acme.test' });
     seedTokens(world, carol, API_TOKEN_LIMIT_PER_USER);
     // Act
-    const created = await world.identity.apiTokens.create(world.ctxFor(bob), bob, {
+    const created = await world.identity.apiTokens.create(world.ctxFor(bob), {
       name: 'mine',
       scopes: ['read'],
     });
@@ -1141,7 +1174,7 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
       const bob = world.addUser({ email: 'bob@acme.test', status });
       // Act
       const error = await rejection(
-        world.identity.apiTokens.create(world.ctxFor(bob), bob, { name: 'x', scopes: ['read'] }),
+        world.identity.apiTokens.create(world.ctxFor(bob), { name: 'x', scopes: ['read'] }),
       );
       // Assert
       expect(error.issues.map((i) => i.path)).toEqual(['userId']);
@@ -1159,14 +1192,68 @@ describe('api token creation rules (BL-46 behaviour lock)', () => {
     const badExpiry = { name: 'x', scopes: ['read' as const], expiresAt: iso(world, 0) };
     // Act
     const suspendedError = await rejection(
-      world.identity.apiTokens.create(world.ctxFor(suspended), suspended, badExpiry),
+      world.identity.apiTokens.create(world.ctxFor(suspended), badExpiry),
     );
     const fullError = await rejection(
-      world.identity.apiTokens.create(world.ctxFor(full), full, badExpiry),
+      world.identity.apiTokens.create(world.ctxFor(full), badExpiry),
     );
     // Assert
     expect(suspendedError.issues.map((i) => i.path)).toEqual(['userId']);
     expect(fullError.issues.map((i) => i.path)).toEqual(['expiresAt']);
+  });
+});
+
+/**
+ * BG-21 — token üst sınırı TOCTOU: `countActiveForUser → insert` arasında kilit yok. Düzeltme: sayımdan ÖNCE
+ * kullanıcı başına tx-scoped advisory lock (`apiTokens.lockCapacity(tx, userId)`); fake kilit çağrılarını
+ * `store.apiTokenCapacityLocks`'a yazar (`adminGuardLocks` kalıbı). Gerçek yarış: test/integration/api-tokens.concurrency.test.ts.
+ */
+describe('api token capacity lock (BG-21)', () => {
+  it('create takes the per-user capacity lock for the token holder before counting active tokens', async () => {
+    // Arrange — sayım anında kaç kilit alınmış olduğunu kaydeden sarmalayıcı
+    const locksSeenAtCount: number[] = [];
+    const world = createWorld({
+      wrapRepo: (repo) => ({
+        ...repo,
+        apiTokens: {
+          ...repo.apiTokens,
+          countActiveForUser: async (tx, userId, now) => {
+            locksSeenAtCount.push(world.store.apiTokenCapacityLocks.length);
+            return repo.apiTokens.countActiveForUser(tx, userId, now);
+          },
+        },
+      }),
+    });
+    const bob = world.addUser({ email: 'bob@acme.test' });
+
+    // Act
+    await world.identity.apiTokens.create(world.ctxFor(bob), { name: 'ci', scopes: ['read'] });
+
+    // Assert
+    expect({ locks: world.store.apiTokenCapacityLocks, locksSeenAtCount }).toEqual({
+      locks: [{ tenantId: world.tenantId, userId: bob }],
+      locksSeenAtCount: [1],
+    });
+  });
+
+  it("an admin minting for a service account locks the service account's capacity, not the admin's", async () => {
+    // Arrange
+    const world = createWorld();
+    const alice = world.addUser({ email: 'alice@acme.test', isTenantAdmin: true });
+    const svc = await world.identity.serviceAccounts.create(world.ctxFor(alice), {
+      name: 'ci-bot',
+    });
+
+    // Act
+    await world.identity.serviceAccounts.tokens.create(world.ctxFor(alice), svc.user.id, {
+      name: 'ci',
+      scopes: ['read'],
+    });
+
+    // Assert
+    expect(world.store.apiTokenCapacityLocks).toEqual([
+      { tenantId: world.tenantId, userId: svc.user.id },
+    ]);
   });
 });
 

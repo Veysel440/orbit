@@ -227,11 +227,10 @@ describe('identity — real Postgres + mock IdP', () => {
 
     // API token
     const token = await h.db.tenant(t.tenantId, (tx) =>
-      h.identity.apiTokens.create(
-        commandCtx(ctxFor(t.tenantId, t.adminUserId, true), tx),
-        t.adminUserId,
-        { name: 'ci', scopes: ['read', 'write'] },
-      ),
+      h.identity.apiTokens.create(commandCtx(ctxFor(t.tenantId, t.adminUserId, true), tx), {
+        name: 'ci',
+        scopes: ['read', 'write'],
+      }),
     );
     const bearerAuth = await h.identity.auth.authenticate(
       h.db,

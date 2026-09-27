@@ -41,6 +41,8 @@ import { translatePgErrors } from './pg-errors.js';
 
 /** Son-admin invariant'ı için advisory lock modül sabiti (iki-int biçim: modül, tenant hash). */
 export const ADMIN_GUARD_LOCK_KEY = 726_510_007;
+/** Kullanıcı başına API token kapasitesi (BG-21) için advisory lock modül sabiti (iki-int biçim: modül, (tenant, user) hash). */
+export const API_TOKEN_CAPACITY_LOCK_KEY = 726_510_008;
 
 const { tenants, users, userIdentities, tenantMembers, groups, groupMembers, sessions, apiTokens } =
   schema;
@@ -734,6 +736,14 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
             ),
           );
         return row?.count ?? 0;
+      },
+      async lockCapacity(tx, userId) {
+        // `lockAdminGuard` ile aynı biçim: tenant tutamaktan (BL-72); ikinci int (tenant, kullanıcı) çiftinin hash'i —
+        // çakışan hash yalnızca iki kullanıcının üretimini sıraya sokar, doğruluğu bozmaz. `::uuid::text` kanonik
+        // küçük harf (BL-191): aynı kullanıcının harf varyantları aynı kilidi almalı (çağıran da DB'deki id'yi verir)
+        await drizzleTx(tx).execute(
+          sql`SELECT pg_advisory_xact_lock(${API_TOKEN_CAPACITY_LOCK_KEY}, hashtext(${tx.tenantId}::uuid::text || ':' || ${userId}::uuid::text))`,
+        );
       },
     },
   };

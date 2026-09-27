@@ -4,7 +4,14 @@
 import type { Clock, CursorCodec, Logger, OutboxPort } from '@orbit/core';
 import type { DbConnection, TenantTx } from '@orbit/db';
 
-import { createApiToken, listApiTokens, revokeApiToken } from './application/api-tokens.js';
+import {
+  createApiToken,
+  createServiceAccountToken,
+  listApiTokens,
+  listServiceAccountTokens,
+  revokeApiToken,
+  revokeServiceAccountToken,
+} from './application/api-tokens.js';
 import { authenticate, resolveContext } from './application/auth/authenticate.js';
 import { completeLogin } from './application/auth/complete-login.js';
 import { devLogin } from './application/auth/dev-login.js';
@@ -166,6 +173,12 @@ export function buildIdentityModule(deps: IdentityDeps) {
       create: bind(deps, createServiceAccount),
       list: bind(deps, listServiceAccounts),
       remove: bind(deps, removeServiceAccount),
+      /** `/service-accounts/:userId/api-tokens*`: hedef servis hesabı değilse 404 (K-07). */
+      tokens: {
+        list: bind(deps, listServiceAccountTokens),
+        create: bind(deps, createServiceAccountToken),
+        revoke: bind(deps, revokeServiceAccountToken),
+      },
     },
     users: {
       updateProfile: bind(deps, updateProfile),

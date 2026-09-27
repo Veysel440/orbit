@@ -246,7 +246,7 @@ export async function registerIdentityRoutes(
     });
 
     scope.get('/me/api-tokens', async (request) =>
-      withCtx(request, (ctx) => identity.apiTokens.list(ctx, ctx.actor.userId)),
+      withCtx(request, (ctx) => identity.apiTokens.list(ctx)),
     );
 
     // token üretimi yalnızca oturumla, gövdeden önce (K-06 genişletmesi, A4 BG-45): çalınan token kendini
@@ -254,9 +254,7 @@ export async function registerIdentityRoutes(
     scope.post('/me/api-tokens', LIMIT_AUTH, async (request, reply) => {
       requireSession(requireAuth(request));
       const body = parseOrThrow(CreateApiTokenInput, request.body);
-      const created = await withCtx(request, (ctx) =>
-        identity.apiTokens.create(ctx, ctx.actor.userId, body),
-      );
+      const created = await withCtx(request, (ctx) => identity.apiTokens.create(ctx, body));
       return reply.status(201).send({ token: created.token, ...created.dto });
     });
 
@@ -381,14 +379,16 @@ export async function registerIdentityRoutes(
 
     scope.get('/service-accounts/:userId/api-tokens', async (request) => {
       const { userId } = parseOrThrow(UserIdParams, request.params);
-      return withCtx(request, (ctx) => identity.apiTokens.list(ctx, userId));
+      return withCtx(request, (ctx) => identity.serviceAccounts.tokens.list(ctx, userId));
     });
 
     scope.post('/service-accounts/:userId/api-tokens', LIMIT_AUTH, async (request, reply) => {
       requireSession(requireAuth(request));
       const { userId } = parseOrThrow(UserIdParams, request.params);
       const body = parseOrThrow(CreateApiTokenInput, request.body);
-      const created = await withCtx(request, (ctx) => identity.apiTokens.create(ctx, userId, body));
+      const created = await withCtx(request, (ctx) =>
+        identity.serviceAccounts.tokens.create(ctx, userId, body),
+      );
       return reply.status(201).send({ token: created.token, ...created.dto });
     });
 
@@ -396,8 +396,8 @@ export async function registerIdentityRoutes(
       '/service-accounts/:userId/api-tokens/:id',
       LIMIT_ADMIN,
       async (request, reply) => {
-        const { id } = parseOrThrow(AccountTokenParams, request.params);
-        await withCtx(request, (ctx) => identity.apiTokens.revoke(ctx, id));
+        const { userId, id } = parseOrThrow(AccountTokenParams, request.params);
+        await withCtx(request, (ctx) => identity.serviceAccounts.tokens.revoke(ctx, userId, id));
         return reply.status(204).send();
       },
     );

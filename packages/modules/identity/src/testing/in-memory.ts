@@ -44,6 +44,8 @@ export interface InMemoryIdentityStore {
   apiTokens: Map<string, ApiTokenRecord>;
   /** Advisory lock çağrıları (test: sıralama doğrulaması). */
   adminGuardLocks: string[];
+  /** Token kapasite kilidi çağrıları (BG-21; test: sayımdan önce, sahibin kilidi). */
+  apiTokenCapacityLocks: Array<{ tenantId: string; userId: string }>;
 }
 
 export function createInMemoryStore(): InMemoryIdentityStore {
@@ -57,6 +59,7 @@ export function createInMemoryStore(): InMemoryIdentityStore {
     sessions: new Map(),
     apiTokens: new Map(),
     adminGuardLocks: [],
+    apiTokenCapacityLocks: [],
   };
 }
 
@@ -523,6 +526,9 @@ export function createInMemoryIdentityRepository(store: InMemoryIdentityStore): 
             t.revokedAt === null &&
             (t.expiresAt === null || t.expiresAt > now),
         ).length;
+      },
+      async lockCapacity(tx, userId) {
+        store.apiTokenCapacityLocks.push({ tenantId: tenantOf(tx), userId });
       },
     },
   };

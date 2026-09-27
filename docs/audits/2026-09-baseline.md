@@ -36,9 +36,9 @@ Tur dosyalarındaki `durum` sütunları 2026-09-23'te dondu (tarihsel). Yeni tur
 
 ## Özet — 2026-09-27
 
-**196 bulgu** (taban BL-01…157 + düzeltme turları BL-158…196): **kapatıldı 74** · **açık 112** · **ertelendi 9**
-(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 8 ·
-Düşük 104**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 74 (A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
+**196 bulgu** (taban BL-01…157 + düzeltme turları BL-158…196): **kapatıldı 76** · **açık 110** · **ertelendi 9**
+(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 6 ·
+Düşük 104**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 76 (A6b 2: BL-91/92; A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
 (BL-03/05/26/48/49/50/167/168/169/170) · A1 11 (BL-08/10/11/23/54/72/94 + review'dan açılıp kapanan BL-180…183) · A2 9 (BL-02/45/46/47/115 + yan kazanım BL-118 +
 review'dan açılıp kapanan BL-184…186).
 
@@ -62,8 +62,8 @@ kalemleri BL-165/175/176 = **16**.
 değişiklikte kapatır. Ertelenen ve M1 kabul kriterine dönen kalemler M1 öncesi sayılmaz. Bir karar değişirse ilgili satırın M1/kademe
 değeri bu kurallarla yeniden hesaplanır.
 
-**M1 öncesi kalan: 29 bulgu** (A6a sonrası; başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 4 · Orta 8 ·
-migration/şema 10 · flaky 10 · önkoşul/aynı değişiklik 0 · kullanıcı kararı 1. **Kademe A 11 · Kademe B 18.** M1 sonrasına
+**M1 öncesi kalan: 27 bulgu** (A6b sonrası; başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 3 · Orta 6 ·
+migration/şema 10 · flaky 10 · önkoşul/aynı değişiklik 0 · kullanıcı kararı 1. **Kademe A 9 · Kademe B 18.** M1 sonrasına
 (izci) kalan açık: 83.
 
 **Kademe** ([`/fix`](../../.claude/skills/fix/SKILL.md)): **A** = tek eksende Orta+, tüm güvenlik bulguları, düzeltmesi
@@ -81,11 +81,11 @@ yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 aj
 | A4 | A | identity kimlik/oturum yüzeyi — **tamamlandı** ([a4](2026-09/a4.md)) | BL-55, BL-64, BL-68, BL-69, BL-70, BL-158 | K-05/06/07/42 ✓ |
 | A5 | A | api/CLI sertleştirme — **tamamlandı** ([a5](2026-09/a5.md); A5a CLI/boot + A5b HTTP, review'dan BL-193/194) | BL-132, BL-140, BL-141, BL-159, BL-162, BL-22, BL-139, BL-190 (+ izci BG-14, BG-15, BG-40, BG-42, BG-48) | K-10/11/43/46 ✓ · K-34 kısmi |
 | A5c | — | commit-guard sertleştirme (mini, A6 öncesi) — **tamamlandı** ([a5 § A5c](2026-09/a5.md)); BL sayıları değişmez | — (izci BG-43 + aynı turda açılıp kapanan BG-58) | — |
-| A6 | A | contracts girdi + event payload'ları — **A6a tamamlandı** ([a6](2026-09/a6.md); plan K2'den BL-195, review'dan BL-196); A6b açık | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32; kullanıcı ekledi: BG-37 → A6a, BG-41 → A6b) | K-44 ✓ |
-| A7 | A | DB: hak/migration + identity sayım/toplu port | BL-18, BL-177, BL-51, BL-52, BL-53 | K-17 ✓ |
+| A6 | A | contracts girdi + event payload'ları — **tamamlandı** ([a6](2026-09/a6.md); A6a: plan K2'den BL-195, review'dan BL-196; A6b: review LOW'ları aynı turda, BG-66…72 backlog) | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32; kullanıcı ekledi: BG-37 → A6a, BG-41 → A6b) | K-44 ✓ |
+| A7 | A | DB: hak/migration + identity sayım/toplu port + üyelik/rol silme yarışları ve kalıntılar | BL-18, BL-177, BL-51, BL-52, BL-53 (+ izci, M1 öncesi, kullanıcı kararı A6b: BG-66, BG-67, BG-68 — modüller arası kilit/port tasarımı; ucuz güvence: yeniden davet/aktivasyonda eski aktör/grant kalıntıları temizlenir) | K-17 ✓ |
 | A8 | A | Test kilitleri + log maliyeti | BL-31, BL-79, BL-109, BL-165 | K-40/47 ✓ |
 | KT | — | **Kapanış taraması (M1 kapısı)** — tüm A turları bittikten sonra sistemin bütününe tek geçişlik bakış; turların arasına düşen boşluklar. **Kod yazılmaz**, yalnızca rapor + backlog kaydı; tarama temiz çıkmadan **M1 başlamaz** — küçük bulgular B1'e, büyükler ayrı tura. Kontrol alanları: kapanış/yeniden başlatma (graceful shutdown), readiness, izlenebilirlik ve uyarılar (DLQ dahil), yedekleme ve geri yükleme, bağımlılık güvenliği (`pnpm audit`, sürüm sabitleme), CI hattı, denetim kaydı (audit log), belge–kod tutarlılığı (ADR, README, `docs/api`, `docs/events`) | — (rapor) | kullanıcı kararı (2026-09-27, A6a) |
-| B1 | B | Flaky/zaman + migration aracı/şema senkronu | BL-36, BL-42, BL-80, BL-90, BL-116, BL-138, BL-153, BL-155, BL-156 · BL-13, BL-24, BL-25, BL-34, BL-40, BL-171, BL-172, BL-178 · authz barrel BL-103 (+ izci: BL-14/15/16/38 aynı `runner`/`outbox`/`parse` dosyaları, BL-100 + BG-01 aynı authz dosya grubu) | K-32/35/37/39 ✓ |
+| B1 | B | Flaky/zaman + migration aracı/şema senkronu | BL-36, BL-42, BL-80, BL-90, BL-116, BL-138, BL-153, BL-155, BL-156 · BL-13, BL-24, BL-25, BL-34, BL-40, BL-171, BL-172, BL-178 · authz barrel BL-103 (+ izci: BL-14/15/16/38 aynı `runner`/`outbox`/`parse` dosyaları, BL-100 + BG-01 aynı authz dosya grubu; BG-72 flaky adayı; BG-65 + BG-74 K-34 hata kataloğu) | K-32/35/37/39 ✓ |
 
 **Tahmin: 9 tur** (A 8 × 4–7 bulgu + B 1 × 18–24 bulgu, izci dahil; A1–A4 + A5a bitti → kalan A5b + 4) — eski triyajın ≈ 12 turu, ertelenen ve M1 sonrasına
 kalan kalemler çıkınca. A1 ve A2 M1'in kopyalayacağı kalıpları (repository `tenant_id` hattı, `OutboxPort`,
@@ -191,8 +191,8 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-88 | identity+api | Düşük (test boşluğu, risk O) | test | açık | — | tur-2 | hayır | B |
 | BL-89 | identity | Düşük [karar gerekli] | test | açık · karar: düzelt (K-41) | — | tur-2 | hayır | B |
 | BL-90 | identity | Düşük (flaky adayı) | test | açık | — | tur-2 | **evet** (flaky) | B |
-| BL-91 | authz | MAJOR (Orta) | arch | açık | — | tur-3 | **evet** (Orta) | A |
-| BL-92 | authz+contracts | MAJOR / LOW (teyit ×2) | arch+sec | açık | — | tur-3 | **evet** (Orta+sec) | A |
+| BL-91 | authz | MAJOR (Orta) | arch | kapatıldı 2026-09-27 (A6b) | ad2d81d | tur-3 | **evet** (Orta) | A |
+| BL-92 | authz+contracts | MAJOR / LOW (teyit ×2) | arch+sec | kapatıldı 2026-09-27 (A6b) | 1042e0f | tur-3 | **evet** (Orta+sec) | A |
 | BL-93 | authz+api | MEDIUM (Düşük) | sec | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-3 | — | — |
 | BL-94 | authz | MEDIUM [karar gerekli] | sec | kapatıldı 2026-09-23 (A1) | e944315 | tur-3 | — | — |
 | BL-95 | authz | MINOR [karar gerekli] | arch | ertelendi 2026-09-23 (K-28) | — | tur-3 | hayır | — |

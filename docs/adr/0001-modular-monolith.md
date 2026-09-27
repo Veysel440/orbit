@@ -69,7 +69,10 @@ bağlı. Tek geliştirici + Claude Code ile 18 haftada MVP hedefleniyor. Aynı a
 
 - Composition root: `apps/api/src/{server,app}.ts` + `apps/api/src/<modül>.ts` (`wireIdentity`, `wireAuthz`) ve
   `apps/worker/src/main.ts`; modüllerin public fabrikalarını (`createX(options)`, `registerXRoutes`,
-  `createXConsumers`) çağırır — modül iç torbasına uzanmaz (bkz. "Modül fabrikası kalıbı").
+  `createXConsumers`) çağırır — modül iç torbasına uzanmaz (bkz. "Modül fabrikası kalıbı"). Araç girişleri de
+  kendi composition root'larıdır: `apps/api/src/cli/*` (tenant/seed; uygulama rolü) ve `packages/db/src/cli/*`
+  (migrate/reset/check-rls; migrator rolü) — A5a'dan beri `db:reset` Redis istemcisini de burada kurar (`ioredis`
+  `@orbit/db` için yalnızca devDependency; paketin kütüphane barrel'ı `cli/`'yi dışa açmaz).
 - Bağımlılık enjeksiyonu: DI container yok; her modülün `create<Module>(options)` fabrikası
   var. İçeride `deps` tipli bir obje (clock, repo, outbox, port'lar…) kurulur ve use-case'lere
   bağlanır. **2026-09-24 (A2 turu, BL-45 / K-26) itibarıyla bu notun bağlayıcı hâli aşağıdaki

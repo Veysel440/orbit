@@ -594,6 +594,24 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .limit(1);
         return row ? toGrant(row) : null;
       },
+      async residueGranteeIds(ctx, schemeId, bounds) {
+        if (bounds.length === 0) return [];
+        // (kullanıcı, sınır) çiftleri tek `unnest` ile; karşılaştırma µs, SQL'de (JS `Date` ms'e kırpar — BL-200 delta)
+        const rows = (await drizzleTx(ctx.tx).execute(sql`
+          SELECT DISTINCT ${permissionGrants.granteeId} AS "granteeId"
+            FROM ${permissionGrants}
+            JOIN unnest(${sql.param(bounds.map((b) => b.userId))}::uuid[],
+                        ${sql.param(bounds.map((b) => b.before))}::text[]) AS bound(user_id, before)
+              ON ${permissionGrants.granteeId} = bound.user_id
+           WHERE ${forTenant(permissionGrants, ctx.tx)}
+             AND ${permissionGrants.schemeId} = ${schemeId}
+             AND ${permissionGrants.granteeType} = 'user'
+             AND ${permissionGrants.createdAt} < bound.before::timestamptz
+           ORDER BY 1`)) as unknown as Array<{
+          granteeId: string;
+        }>;
+        return rows.map((row) => row.granteeId);
+      },
       async deleteMany(ctx, grantIds) {
         if (grantIds.length === 0) return [];
         const locked = await lockGrantIdsInOrder(ctx, anyUuid(permissionGrants.id, grantIds));

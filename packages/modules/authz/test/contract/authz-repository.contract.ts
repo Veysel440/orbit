@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError, asDbInstant, uuidv7 } from '@orbit/core';
 import type { RoleActor } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { defineRepositoryContract, type ContractEnvBase } from '@orbit/db/testing/contract';
@@ -804,6 +804,52 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
             (g) => g.id,
           ),
         }).toEqual({ none: [], all: [grant.id], left: [other.id] });
+      },
+
+    // A7b BL-200 (arch delta-2 MINOR): sahte ile Drizzle aynı sözleşmede — µs sınırı yalnızca Postgres'te
+    // (`test/integration/created-at.test.ts`), burada uçlar uzak (iki saat kaynağından bağımsız)
+    'grants.residueGranteeIds: users whose user grant in THIS scheme was written before their bound, ordered by id; other scheme, other grantee types, later bounds, other tenant and unbounded users are absent':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme({ name: 'Source' });
+        const other = makeScheme({ name: 'Other' });
+        const grants = [
+          makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U2 }),
+          makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U1 }),
+          makeGrant(scheme.id, {
+            permission: 'worklog.add',
+            granteeType: 'user',
+            granteeId: ACTOR.U1,
+          }),
+          makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U3 }),
+          makeGrant(scheme.id, { granteeType: 'group', granteeId: ACTOR.G1 }),
+          makeGrant(other.id, { granteeType: 'user', granteeId: ACTOR.G2 }),
+        ];
+        await seed(env, { schemes: [scheme, other], grants });
+        const bounds = [
+          { userId: ACTOR.U2, before: asDbInstant(FAR_FUTURE) },
+          { userId: ACTOR.U1, before: asDbInstant(FAR_FUTURE) },
+          { userId: ACTOR.U3, before: asDbInstant(FAR_PAST) }, // grant'i sınırdan sonra → kalıntı değil
+          { userId: ACTOR.G1, before: asDbInstant(FAR_FUTURE) }, // grup grant'i — user değil
+          { userId: ACTOR.G2, before: asDbInstant(FAR_FUTURE) }, // başka scheme
+        ];
+
+        // Act
+        const residue = await run(env, (ctx) =>
+          env.repo.grants.residueGranteeIds(ctx, scheme.id, bounds),
+        );
+        const otherTenant = await env.inTenant(
+          (tx) => env.repo.grants.residueGranteeIds(env.ctx(tx), scheme.id, bounds),
+          uuidv7(),
+        );
+        const none = await run(env, (ctx) => env.repo.grants.residueGranteeIds(ctx, scheme.id, []));
+
+        // Assert — tekil, id sıralı (422 mesajı ortamdan bağımsız)
+        expect({ residue, otherTenant, none }).toEqual({
+          residue: [ACTOR.U1, ACTOR.U2],
+          otherTenant: [],
+          none: [],
+        });
       },
 
     'grants.insertIfAbsent with an unknown scheme → ValidationError and nothing is written (A2 review)':

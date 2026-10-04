@@ -1,4 +1,4 @@
-import { uuidv7 } from '@orbit/core';
+import { asDbInstant, uuidv7 } from '@orbit/core';
 import { renderRlsTemplate } from '@orbit/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -210,6 +210,42 @@ function crossTenantScenarios(): void {
       deleted: [],
       grants: 1,
     });
+  });
+
+  it("grants.residueGranteeIds with A's context, B's scheme id and B's grantee bound → [] (A7b BL-200; hand-written SQL, forTenant line alone)", async () => {
+    // Arrange — B'de bir user grant'i; sınır çok ileride (filtre olmasa kalıntı sayılırdı)
+    const { victim, repo, asA } = await attackerAndVictim();
+    const victimUser = uuidv7();
+    await h.db.tenant(victim.tenantId, (tx) =>
+      repo.grants.insert(
+        { tx, tenantId: victim.tenantId },
+        {
+          id: uuidv7(),
+          schemeId: victim.schemeId,
+          permission: 'worklog.add',
+          granteeType: 'user',
+          granteeId: victimUser,
+          condition: [],
+          createdBy: null,
+        },
+      ),
+    );
+    const farFuture = asDbInstant('2200-01-01T00:00:00.000000Z');
+
+    // Act
+    const asVictim = await h.db.tenant(victim.tenantId, (tx) =>
+      repo.grants.residueGranteeIds({ tx, tenantId: victim.tenantId }, victim.schemeId, [
+        { userId: victimUser, before: farFuture },
+      ]),
+    );
+    const asAttacker = await asA((ctx) =>
+      repo.grants.residueGranteeIds(ctx, victim.schemeId, [
+        { userId: victimUser, before: farFuture },
+      ]),
+    );
+
+    // Assert — pozitif kontrol: B'nin kendi bağlamında görünür
+    expect({ asVictim, asAttacker }).toEqual({ asVictim: [victimUser], asAttacker: [] });
   });
 
   it("roles.existingIds with A's context and B's role id → [] (A7b; forTenant line alone)", async () => {

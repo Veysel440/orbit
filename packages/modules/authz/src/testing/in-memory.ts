@@ -580,6 +580,19 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
         const row = store.grants.get(grantId);
         return row && row.tenantId === t(ctx) && row.schemeId === schemeId ? strip(row) : null;
       },
+      // Drizzle sözleşmesi: tekil, id sıralı; sınır ms hassasiyetinde (sahte veri ms — µs yalnızca Postgres'te)
+      async residueGranteeIds(ctx, schemeId, bounds) {
+        const tenantId = t(ctx);
+        const before = new Map(bounds.map((b) => [b.userId, b.before]));
+        const ids = grantsOf(tenantId)
+          .filter((g) => g.schemeId === schemeId && g.granteeType === 'user' && g.granteeId)
+          .filter((g) => {
+            const bound = before.get(g.granteeId!);
+            return bound !== undefined && isBefore(g.createdAt, bound, store.now);
+          })
+          .map((g) => g.granteeId!);
+        return [...new Set(ids)].sort((a, b) => byKeys([a], [b]));
+      },
       async deleteMany(ctx, grantIds) {
         const tenantId = t(ctx);
         const removed: string[] = [];

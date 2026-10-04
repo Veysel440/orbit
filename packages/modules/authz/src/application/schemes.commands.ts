@@ -62,18 +62,32 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
   /**
    * Kopya kaynağının grantee'leri sabitlenir (A7b S4, BG-66): artık var olmayan rol / grup / üye — temizliği bekleyen
    * kalıntı — kopyalanırsa onu hedefleyen temizlik bir daha gelmez (yetim çoğalır) → 422, hiçbir şey yazılmaz.
+   * BL-200: grantee'si yeniden davet edilmiş kullanıcının ÖNCEKİ üyelikten kalan grant'i de kalıntıdır — kopya DB'de
+   * yeni damga alır (`clock_timestamp()` > since) ve uzlaştırmadan kaçardı (kalıcı yetki) → aynı 422. Kalıntı sınırı
+   * uzlaştırmayla aynı: `created_at < sinceExact`, SQL'de µs (`grants.residueGranteeIds`; JS `Date` ms'e kırpardı).
    */
-  async function assertSourceGranteesExist(ctx: AuthzCtx, grants: readonly Grant[]): Promise<void> {
-    const { missing } = await pinReferences(deps, ctx, grantReferences(grants));
-    const problems = describeMissing(missing);
+  async function assertSourceGranteesExist(
+    ctx: AuthzCtx,
+    sourceId: string,
+    grants: readonly Grant[],
+  ): Promise<void> {
+    const { missing, memberships } = await pinReferences(deps, ctx, grantReferences(grants));
+    const bounds = [...memberships].map(([userId, m]) => ({ userId, before: m.sinceExact }));
+    const stale = (await repo.grants.residueGranteeIds(ctx, sourceId, bounds)).map(
+      (userId) => `user:${userId.toLowerCase()} (önceki üyelik)`,
+    );
+    const problems = [...describeMissing(missing), ...stale];
     if (problems.length > 0) {
-      throw new ValidationError('Kaynak scheme artık var olmayan grantee içeriyor', [
-        {
-          path: 'copyFromSchemeId',
-          message: `Bu tenant'ta bulunamadı: ${problems.join(', ')}`,
-          code: 'not_found',
-        },
-      ]);
+      throw new ValidationError(
+        'Kaynak scheme artık var olmayan ya da önceki üyelikten kalan grantee içeriyor',
+        [
+          {
+            path: 'copyFromSchemeId',
+            message: `Bu tenant'ta bulunamadı / kalıntı: ${problems.join(', ')}`,
+            code: 'not_found',
+          },
+        ],
+      );
     }
   }
 
@@ -103,7 +117,7 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
       const sourceGrants = source ? await repo.grants.listForScheme(ctx, source.id) : [];
       // K-49: kopya bütçeyi aşan eski veriyi çoğaltamaz; kontrol her yazımdan ÖNCE
       assertSchemeConditionBudget(sourceGrants);
-      await assertSourceGranteesExist(ctx, sourceGrants);
+      if (source) await assertSourceGranteesExist(ctx, source.id, sourceGrants);
       const now = deps.clock.now();
       const scheme: PermissionScheme = {
         id: uuidv7(),

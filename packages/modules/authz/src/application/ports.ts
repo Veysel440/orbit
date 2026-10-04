@@ -197,6 +197,15 @@ export interface AuthzRepository {
     /** Idempotent (`permission_grants_unique` ON CONFLICT); eklenen sayı. */
     insertIfAbsent(ctx: AuthzCtx, grants: readonly NewGrant[]): Promise<number>;
     findById(ctx: AuthzCtx, schemeId: string, grantId: string): Promise<Grant | null>;
+    /**
+     * BL-200: verilen kullanıcılardan, bu scheme'de üyeliğinin başlangıcından ÖNCE yazılmış user grant'i olanlar (önceki
+     * üyelikten kalıntı). Sınır karşılaştırması SQL'de, µs (`created_at < before::timestamptz`); tek sorgu.
+     */
+    residueGranteeIds(
+      ctx: AuthzCtx,
+      schemeId: string,
+      bounds: ReadonlyArray<{ userId: string; before: DbInstant }>,
+    ): Promise<string[]>;
     /** Gerçekten silinen id'ler; satırlar `ORDER BY id` ile kilitlenir (İ1: global sıra, iki satırlı döngü yok). */
     deleteMany(ctx: AuthzCtx, grantIds: readonly string[]): Promise<string[]>;
     /** Silinen grant'ler (event `removed` listesi için); id sıralı kilit; `createdBefore` → uzlaştırma (BG-68). */

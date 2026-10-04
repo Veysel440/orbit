@@ -42,7 +42,15 @@ export {
 
 export { isUuid, isUuidV7, uuidv7, uuidv7Timestamp } from './ids.js';
 
-export { FixedClock, systemClock, toIsoUtc, type Clock } from './clock.js';
+export {
+  FixedClock,
+  asDbInstant,
+  systemClock,
+  toIsoUtc,
+  type Clock,
+  type DbBound,
+  type DbInstant,
+} from './clock.js';
 
 export {
   REDIS_INSECURE_MESSAGE,

@@ -36,6 +36,9 @@ export const groups = pgTable(
 export type GroupRow = typeof groups.$inferSelect;
 export type GroupInsert = typeof groups.$inferInsert;
 
+/** Grup FK'sının adı — identity repository 23503'ü bu adla 404'e eşler (silinmiş grup; A7b). */
+export const GROUP_MEMBERS_GROUP_FK = 'group_members_tenant_id_group_id_fkey';
+
 export const groupMembers = pgTable(
   'group_members',
   {
@@ -50,7 +53,7 @@ export const groupMembers = pgTable(
     foreignKey({
       columns: [t.tenantId, t.groupId],
       foreignColumns: [groups.tenantId, groups.id],
-      name: 'group_members_tenant_id_group_id_fkey',
+      name: GROUP_MEMBERS_GROUP_FK,
     }).onDelete('cascade'),
     foreignKey({
       columns: [t.tenantId, t.userId],

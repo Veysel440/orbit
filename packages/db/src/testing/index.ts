@@ -6,10 +6,12 @@
  * Migrator DSN'inin test tarafındaki tek kullanım noktası burasıdır (ADR-0002 uygulama notları).
  */
 import {
+  asDbInstant,
   isUuid,
   loadDotEnv,
   uuidv7,
   type Clock,
+  type DbInstant,
   type DomainEventInput,
   type EventEnvelope,
   type OutboxPort,
@@ -29,6 +31,11 @@ import { createTenantTxStub, type TenantTx } from '../tenant.js';
  * In-memory fake'ler için `TenantTx` tutamağı (içinde Drizzle tx yok): fake repository `tx.tenantId`'yi okur;
  * gerçek repository'ye verilirse `drizzleTx()` `TypeError` fırlatır.
  */
+/** Sahteler için `dbInstant` biçimi (µs kanonik UTC; JS saati ms → kesir `000` ile tamamlanır). */
+export function dbInstantOf(date: Date): DbInstant {
+  return asDbInstant(date.toISOString().replace(/Z$/, '000Z'));
+}
+
 export function tenantTxStub(tenantId: string): TenantTx {
   return createTenantTxStub(tenantId);
 }

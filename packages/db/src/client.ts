@@ -56,6 +56,9 @@ export function createDb(options: CreateDbOptions): DbConnection {
     max: options.max ?? 10,
     connection: {
       application_name: options.applicationName ?? 'orbit',
+      // postgres.js timestamptz'yi yalnızca ISO metinden doğru okur (SQL/German/Postgres DateStyle → yanlış gün /
+      // Invalid Date; A7b db delta ölçümü) — DB/rol düzeyi ayardan bağımsız sabitlenir
+      DateStyle: 'ISO, MDY',
       ...(options.statementTimeoutMs !== undefined
         ? { statement_timeout: options.statementTimeoutMs }
         : {}),

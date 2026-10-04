@@ -21,6 +21,7 @@ export {
 } from './users.js';
 export { tenantMembers, type TenantMemberInsert, type TenantMemberRow } from './tenant-members.js';
 export {
+  GROUP_MEMBERS_GROUP_FK,
   groupMembers,
   groups,
   type GroupInsert,

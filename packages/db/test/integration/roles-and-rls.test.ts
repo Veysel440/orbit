@@ -227,9 +227,11 @@ describe('database roles and RLS contract', () => {
     // SHARE dahil) tabloda UPDATE hakkı ister. processed_events'teki yetki daraltması (BL-18) bu tablolara yayılırsa
     // kilitli okumalar 42501 ile düşer → daraltma bu tabloları kapsamamalı.
     const tenantId = uuidv7();
+    // A7b İ1: grants.deleteMany / deleteByGrantee satırları `ORDER BY id FOR UPDATE` ile kilitler → permission_grants
     const lockable = [
       'project_roles',
       'permission_schemes',
+      'permission_grants',
       'tenant_members',
       'groups',
       'group_members',
@@ -245,6 +247,7 @@ describe('database roles and RLS contract', () => {
     const lockedRows = await asTenant(tenantId, async (tx) => [
       ...(await tx`SELECT 1 FROM project_roles WHERE tenant_id = ${tenantId} FOR KEY SHARE`),
       ...(await tx`SELECT 1 FROM project_roles WHERE tenant_id = ${tenantId} FOR UPDATE`),
+      ...(await tx`SELECT 1 FROM permission_grants WHERE tenant_id = ${tenantId} ORDER BY id FOR UPDATE`),
     ]);
 
     // Assert
@@ -252,6 +255,7 @@ describe('database roles and RLS contract', () => {
       canUpdate: {
         project_roles: true,
         permission_schemes: true,
+        permission_grants: true,
         tenant_members: true,
         groups: true,
         group_members: true,

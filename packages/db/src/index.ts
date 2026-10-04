@@ -20,6 +20,8 @@ export {
   isAppDatabaseUrl,
 } from './app-url.js';
 
+export { anyUuid, createdBefore, dbInstant } from './sql-helpers.js';
+
 export {
   RlsBypassRoleError,
   assertAppRole,

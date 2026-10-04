@@ -9,7 +9,9 @@ Başvuru (önce oku): `.claude/skills/new-migration/references/pg-ddl-guide.md` 
 SQLSTATE (§10), izleme sorguları (§11), PG18 izleme listesi (§12). Ayrıca `packages/db/migrations/README.md`.
 
 **Temel kural:** commit'lenmiş (push'lanmış) migration **düzenlenmez**; düzeltme yeni migration'dır. Push'lanmamış,
-yalnızca yerelde uygulanmış migration değişecekse: `down` → düzenle → `up` (schema_migrations checksum tutuyorsa dikkate al).
+yalnızca yerelde uygulanmış migration değişecekse: `down` → düzenle → `migrations/checksums.json` satırını güncelle → `up`
+(runner `schema_migrations.checksum`'ı yeniden yazar). Push'lanmış dosyanın checksum'ı tutmazsa runner hiçbir şey yazmadan
+reddeder (BL-177); tek istisna `packages/db/migrations/README.md` "Uygulanmış migration'ın zorunlu düzeltilmesi".
 
 ## 0. Ön kontrol (kod yok)
 1. `docker compose -f infra/docker-compose.yml ps` → postgres/redis healthy; `git status --short` temiz;
@@ -36,6 +38,9 @@ yalnızca yerelde uygulanmış migration değişecekse: `down` → düzenle → 
 4. **Tx dışı gereken ifade** (`CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX … CONCURRENTLY`):
    **ayrı dosya**, ilk satır `-- transaction: false`, **tek ifade**, `IF NOT EXISTS`/`IF EXISTS` ile yeniden
    çalıştırılabilir. Tx içindeki `SET LOCAL` burada geçersiz; dosyaya not düş.
+5. **Checksum kilidi:** her yeni dosya için `packages/db/migrations/checksums.json`'a `"NNNN_<slug>.sql": "<sha256>"`
+   satırı (değer: `pnpm --filter @orbit/db test migration-checksum-lock` kırmızı çıktısındaki dosya tarafı). Kilitli
+   (uygulanmış) bir satırı DEĞİŞTİRME — test bunu ayrı mesajla reddeder.
 
 ## 2. Yeni tablo
 - `id uuid PRIMARY KEY` (UUIDv7 uygulamada), `tenant_id uuid NOT NULL REFERENCES tenants(id)`,
@@ -73,6 +78,9 @@ Küçük tablo (dev ve < 100k, churn düşük) için basit form kabul, ama başl
 1. `ALTER TABLE … ENABLE ROW LEVEL SECURITY` + tenant politikası (şablon `packages/db/rls.sql`); politika ifadesi
    standart ve STABLE (alt-SELECT yok). `packages/db/src/rls.ts` allowlist'ine tabloyu gerekçesiyle ekle.
 2. GRANT en az yetki: `orbit_app`'e SELECT/INSERT/UPDATE; DELETE yalnızca gerekiyorsa; **TRUNCATE ve REFERENCES asla**.
+   Yalnızca-ekleme defteri (uygulama yalnızca okur + ekler; ör. M9 `audit_log`): şablondan sonra `REVOKE UPDATE, DELETE`
+   + `rls.ts` `APPEND_ONLY_TABLES`'e gerekçe (cascade FK ve TRIGGER da ihlal). Satır kilidi (`FOR KEY SHARE`/`FOR UPDATE`)
+   UPDATE hakkı ister — kilitlenecek tablodan UPDATE alınmaz.
 3. `packages/db/src/schema/` Drizzle şeması; tablo yalnızca sahibi modülün `infrastructure/` dosyalarından kullanılır.
 4. Yeni tablo kanonik kilit sırasında yerini alır (db-specialist C16); ebeveyn kilidi `FOR NO KEY UPDATE`.
 5. PG16 uyumu: `transaction_timeout`, `NOT NULL … NOT VALID`, `RETURNING OLD/NEW`, `uuidv7()`, `VIRTUAL`,
@@ -80,7 +88,8 @@ Küçük tablo (dev ve < 100k, churn düşük) için basit form kabul, ama başl
 
 ## 5. Doğrulama
 1. `pnpm db:migrate` → `up`; `down` → `up` (round-trip) — iki yön de hatasız.
-2. `pnpm db:check-rls` ihlalsiz; `pnpm --filter @orbit/db test` (migrations-parse, module-table-ownership, rls) yeşil;
+2. `pnpm db:check-rls` ihlalsiz; `pnpm --filter @orbit/db test` (migrations-parse, migration-checksum-lock,
+   module-table-ownership, rls-table-report) yeşil;
    ilgili modülün `test:int`'i yeşil.
 3. psql (salt okunur, `guide §11`):
    ```bash

@@ -1,4 +1,9 @@
-import { AuthzInvalidateSchema, type AuthzInvalidate, type CleanupCause } from '@orbit/contracts';
+import {
+  AuthzInvalidateSchema,
+  CLEANUP_CAUSES,
+  type AuthzInvalidate,
+  type CleanupCause,
+} from '@orbit/contracts';
 import fc from 'fast-check';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
@@ -11,14 +16,13 @@ import {
 /**
  * A6b · BL-91: the referential-cleanup invalidation rule is pure (domain) — it used to live inside the consumer
  * (`referential-cleanup.consumer.ts:62, :75-76, :87-88`) and could not be tested without a repository.
- * Rule: nothing removed → `null` (no event); otherwise the invalidate block per cause (BG-41 adds `role_deleted` → `{}`:
- * the role's actors went with the role (CASCADE), `role.deleted` already bumped the tenant gen, and a grant to a role
- * nobody holds grants no effective permission).
+ * Rule: nothing removed → `null` (no event); otherwise the invalidate block per cause. A7b: `role_deleted` leaves the
+ * domain (BG-66 row locks prevent the orphan the BG-41 consumer used to clean up); `member_invited` (BG-68 reconciliation
+ * on re-invite) invalidates exactly like `member_removed`.
  */
 const GROUP = '0199aaaa-0000-7000-8000-000000000001';
 const USER = '0199aaaa-0000-7000-8000-000000000002';
 const PROJECT = '0199aaaa-0000-7000-8000-000000000003';
-const ROLE = '0199aaaa-0000-7000-8000-000000000004';
 
 const removed = (actors: number, grants: number, assignments: number): CleanupRemoved => ({
   actors,
@@ -66,14 +70,20 @@ describe('invalidateForCleanup (BL-91: pure cleanup invalidation rule)', () => {
       null,
     ],
     [
-      'role_deleted with an orphan grant removed → empty invalidate (no gen bump)',
-      { cause: 'role_deleted', roleId: ROLE },
-      removed(0, 1, 0),
-      {},
+      'member_invited with actors only → the user gen (same rule as member_removed)',
+      { cause: 'member_invited', userId: USER },
+      removed(2, 0, 0),
+      { userIds: [USER] },
     ],
     [
-      'role_deleted with nothing removed → null',
-      { cause: 'role_deleted', roleId: ROLE },
+      'member_invited with a removed user grant → user gen + tenant gen',
+      { cause: 'member_invited', userId: USER },
+      removed(1, 1, 0),
+      { userIds: [USER], tenant: true },
+    ],
+    [
+      'member_invited with nothing removed → null',
+      { cause: 'member_invited', userId: USER },
       NOTHING,
       null,
     ],
@@ -108,18 +118,6 @@ describe('invalidateForCleanup (BL-91: pure cleanup invalidation rule)', () => {
     // Assert
     expect(invalidate).toEqual({ projectIds: [PROJECT], browse: true });
   });
-
-  it('role_deleted returns an empty object, not null, when grants were removed (the cleanup event is still published)', () => {
-    // Arrange
-    const target: CleanupTarget = { cause: 'role_deleted', roleId: ROLE };
-
-    // Act
-    const invalidate = invalidateForCleanup(target, removed(0, 3, 0));
-
-    // Assert
-    expect(invalidate).not.toBeNull();
-    expect(invalidate).toEqual({});
-  });
 });
 
 describe('invalidateForCleanup — property (every cause, every count)', () => {
@@ -129,7 +127,7 @@ describe('invalidateForCleanup — property (every cause, every count)', () => {
     fc
       .uuid({ version: 7 })
       .map((projectId): CleanupTarget => ({ cause: 'project_deleted', projectId })),
-    fc.uuid({ version: 7 }).map((roleId): CleanupTarget => ({ cause: 'role_deleted', roleId })),
+    fc.uuid({ version: 7 }).map((userId): CleanupTarget => ({ cause: 'member_invited', userId })),
   );
   const countsArb = fc.record({
     actors: fc.nat({ max: 10_000 }),
@@ -165,8 +163,25 @@ describe('invalidateForCleanup — property (every cause, every count)', () => {
     );
   });
 
-  // A6b review (arch NIT-4): domain hedefleri ile contracts `CLEANUP_CAUSES` iki yönlü bağlı (derleme zamanı)
-  it('CleanupTarget causes equal the contract CleanupCause union (compile-time; no-op at run time)', () => {
-    expectTypeOf<CleanupTarget['cause']>().toEqualTypeOf<CleanupCause>();
+  // A6b review (arch NIT-4): domain hedefleri ile contracts `CLEANUP_CAUSES` iki yönlü bağlı (derleme zamanı). A7b:
+  // `role_deleted` domain'den kalkar (BG-66 satır kilitleri yetimi önler) ama contracts'ta eski event'ler için KALIR.
+  it('CleanupTarget causes equal the contract CleanupCause union minus the legacy role_deleted (compile-time; no-op at run time)', () => {
+    expectTypeOf<CleanupTarget['cause']>().toEqualTypeOf<Exclude<CleanupCause, 'role_deleted'>>();
+  });
+
+  it('the contract keeps the legacy role_deleted cause (old cleanup events still parse) and adds member_invited', () => {
+    // Act
+    const causes = [...CLEANUP_CAUSES].sort();
+
+    // Assert
+    expect(causes).toEqual(
+      [
+        'group_deleted',
+        'member_invited',
+        'member_removed',
+        'project_deleted',
+        'role_deleted',
+      ].sort(),
+    );
   });
 });

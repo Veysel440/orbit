@@ -88,7 +88,6 @@ async function seedVictim(): Promise<Victim> {
       granteeType: 'project_role',
       granteeId: v.roleId,
       condition: [],
-      createdAt: now,
       createdBy: null,
     });
     await repo.roleActors.insertMany(

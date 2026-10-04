@@ -2,6 +2,7 @@ import {
   CACHE_INVALIDATOR_NAME,
   REFERENTIAL_CLEANUP_NAME,
   createRedisCacheStore,
+  type IdentityReadPort,
 } from '@orbit/authz';
 import {
   buildTestAuthzConsumers,
@@ -76,8 +77,15 @@ describe('authz.referential-cleanup: malformed payload → retry → DLQ (K4, re
     await h.close();
   });
 
-  /** Both authz consumers exactly as the worker wires them (Drizzle repo + outbox publisher), 5 attempts, no backoff. */
-  const runner = (log: Logger) =>
+  /**
+   * Both authz consumers exactly as the worker wires them (Drizzle repo + outbox publisher + identity read port — A7b:
+   * `group_deleted` asks identity whether the group is really gone), 5 attempts, no backoff. Default identity: empty fake
+   * (malformed payloads fail parsing before any port call).
+   */
+  const runner = (
+    log: Logger,
+    identity: IdentityReadPort = createFakeIdentityPort(createFakeIdentityState()),
+  ) =>
     createConsumerRunner({
       db: h.db,
       stream: h.stream,
@@ -88,6 +96,7 @@ describe('authz.referential-cleanup: malformed payload → retry → DLQ (K4, re
         clock: h.clock,
         log,
         keyPrefix,
+        identity,
       }),
       retry: createRetryPolicy(5, () => 0),
       consumerId: 'authz-cleanup-dlq-test',
@@ -112,8 +121,8 @@ describe('authz.referential-cleanup: malformed payload → retry → DLQ (K4, re
   const malformed = (tenantId: string) =>
     groupDeleted(tenantId, { groupId: SENTINEL, name: SENTINEL, memberIds: [], bulk: false });
 
-  const outcomesByConsumer = async (log: Logger) =>
-    Object.fromEntries((await runner(log).drain()).map((r) => [r.consumer, r.outcomes]));
+  const outcomesByConsumer = async (log: Logger, identity?: IdentityReadPort) =>
+    Object.fromEntries((await runner(log, identity).drain()).map((r) => [r.consumer, r.outcomes]));
 
   it('malformed group.deleted: cleanup is dead-lettered after 5 attempts (handler_error, VALIDATION, no payload value) while the invalidator processes it', async () => {
     // Arrange
@@ -227,6 +236,8 @@ describe('authz.referential-cleanup: malformed payload → retry → DLQ (K4, re
         granteeId: groupId,
       });
     });
+    // the group is really gone on the identity side (BG-67: cleanup asks the identity port before deleting)
+    identity.groups.delete(`${tenantId}:${groupId}`);
     await h.stream.add([
       groupDeleted(tenantId, {
         groupId: groupId.toUpperCase(),
@@ -237,7 +248,7 @@ describe('authz.referential-cleanup: malformed payload → retry → DLQ (K4, re
     ]);
 
     // Act
-    const outcomes = await outcomesByConsumer(silentLogger);
+    const outcomes = await outcomesByConsumer(silentLogger, createFakeIdentityPort(identity));
 
     // Assert
     expect(outcomes).toEqual({

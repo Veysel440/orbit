@@ -39,7 +39,7 @@ const TENANT_GRANTS = 2_000;
 /** Id başına izin verilen heap erişimi (kilit + silme + RETURNING; düzeltilmiş iki ifadede ölçülen ≈ 5). */
 const HEAP_ACCESS_PER_ID = 10;
 
-type GrantInput = Grant;
+type GrantInput = Omit<Grant, 'createdAt'>;
 
 function userGrant(schemeId: string, permission: Permission, granteeId: string): GrantInput {
   return {
@@ -49,7 +49,6 @@ function userGrant(schemeId: string, permission: Permission, granteeId: string):
     granteeType: 'user',
     granteeId,
     condition: [],
-    createdAt: h.clock.now(),
     createdBy: null,
   };
 }

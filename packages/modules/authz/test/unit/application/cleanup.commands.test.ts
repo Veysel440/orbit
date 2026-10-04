@@ -1,5 +1,5 @@
 import { InternalError, uuidv7 } from '@orbit/core';
-import { AUTHZ_EVENTS, type AuthzInvalidate } from '@orbit/contracts';
+import { AUTHZ_EVENTS, type AuthzInvalidate, type MembershipStatus } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -7,18 +7,27 @@ import {
   type CleanupCommands,
 } from '../../../src/application/cleanup.commands.js';
 import type { CleanupTarget } from '../../../src/domain/cleanup.js';
-import { fakeTx } from '../../../src/testing/index.js';
+import { createFakeIdentityPort, fakeTx } from '../../../src/testing/index.js';
 import { createHarness, type Harness } from '../helpers.js';
 
 /**
- * A6b · BL-91: referential cleanup is an application command (`cleanup.commands.ts`), not consumer code. The command
- * deletes the FK-less references of a deleted owner (group / member / project / role — BG-41) in the caller's tx and
- * publishes exactly one `authz.changed{cleanup}` when something was removed; nothing removed → no event (idempotent
- * redelivery). In-memory repository + outbox (`test/unit/helpers.ts` world: qa → P1 VWR actor + Locked sprint.manage
- * grant; erin → Locked worklog.add grant; ivan → P2 DEV actor; P2 → 2 actors + Locked assignment).
+ * A6b · BL-91 + A7b · BG-67 / BG-68: referential cleanup is an application command (`cleanup.commands.ts`). It deletes
+ * the FK-less references of a deleted owner in the caller's tx and publishes exactly one `authz.changed{cleanup}` when
+ * something was removed; nothing removed → no event (idempotent redelivery). A7b: the command trusts the CURRENT state
+ * read through the identity port, not the event:
+ *  - `group_deleted`: the group still exists (`groupsExist`) → nothing removed (forged / stale event; BG-67);
+ *  - `member_removed` / `member_invited` (reconciliation, BG-68): no membership → every user actor/grant row of the
+ *    user; membership present → only rows created before `since` (the membership's created_at) — leftovers of an
+ *    earlier membership never survive a re-invite.
+ * `role_deleted` is no longer a domain target (BG-66 row locks; the cause stays in contracts for old events).
+ * World (`test/unit/helpers.ts`): qa → P1 VWR actor + Locked sprint.manage grant; erin → Locked worklog.add grant;
+ * ivan → P2 DEV actor; P2 → 2 actors + Locked assignment.
  */
 const NOW = '2026-09-15T12:00:00.000Z';
-const ORPHAN_ROLE = '0199bbbb-0000-7000-8000-00000000000a';
+const SINCE = new Date('2026-09-20T10:00:00.000Z');
+const at = (deltaMs: number): Date => new Date(SINCE.getTime() + deltaMs);
+/** Re-invited user (no world rows; every row of theirs is planted by the test). */
+const RETURNING = '0199d000-0000-7000-8000-000000000001';
 
 interface CleanupPayload {
   change: {
@@ -31,9 +40,16 @@ interface CleanupPayload {
   invalidate: AuthzInvalidate;
 }
 
+type CleanupDeps = Parameters<typeof createCleanupCommands>[0];
+
 function setup(): { h: Harness; cleanup: CleanupCommands } {
   const h = createHarness();
-  return { h, cleanup: createCleanupCommands({ repo: h.repo, outbox: h.outbox.port }) };
+  const deps = {
+    repo: h.repo,
+    outbox: h.outbox.port,
+    identity: createFakeIdentityPort(h.identityState),
+  } as CleanupDeps;
+  return { h, cleanup: createCleanupCommands(deps) };
 }
 
 /** Full expected envelope: tenant aggregate, no actor/request (system cleanup), clock time. */
@@ -58,31 +74,67 @@ const grantsOf = (h: Harness, granteeType: string, granteeId: string) =>
   );
 const actorsOf = (h: Harness, id: string) => h.store.actors.filter((a) => a.id === id);
 
-/** `project_role` grant to a role id that no role row has — the BG-41 race leftover. */
-async function insertRoleGrant(
+const forgetGroup = (h: Harness, groupId: string) =>
+  h.identityState.groups.delete(`${h.world.tenantId}:${groupId}`);
+const forgetMember = (h: Harness, userId: string) =>
+  h.identityState.members.delete(`${h.world.tenantId}:${userId}`);
+
+/** Membership with `since` (spec "Sahteler": value `{ status, isTenantAdmin, since?: Date }`). */
+function setMember(h: Harness, userId: string, status: MembershipStatus, since: Date): void {
+  h.identityState.members.set(`${h.world.tenantId}:${userId}`, {
+    status,
+    isTenantAdmin: false,
+    since,
+  } as { status: MembershipStatus; isTenantAdmin: boolean });
+}
+
+/** Actor row with its creation time (A7b: in-memory `ActorRow.createdAt`, the fake's `createdBefore` filter reads it). */
+function plantActor(
+  h: Harness,
+  projectId: string,
+  roleId: string,
+  userId: string,
+  createdAt: Date,
+) {
+  h.store.actors.push({
+    tenantId: h.world.tenantId,
+    projectId,
+    roleId,
+    type: 'user',
+    id: userId,
+    createdAt,
+  } as (typeof h.store.actors)[number]);
+}
+
+function plantUserGrant(
   h: Harness,
   schemeId: string,
-  roleId: string,
-  permission: 'issue.delete' | 'worklog.add',
-): Promise<void> {
-  await h.repo.grants.insert(h.ctx(), {
-    id: uuidv7(),
+  userId: string,
+  permission: 'worklog.add' | 'issue.delete',
+  createdAt: Date,
+): string {
+  const id = uuidv7();
+  h.store.grants.set(id, {
+    tenantId: h.world.tenantId,
+    id,
     schemeId,
     permission,
-    granteeType: 'project_role',
-    granteeId: roleId,
+    granteeType: 'user',
+    granteeId: userId,
     condition: [],
-    createdAt: h.clock.now(),
+    createdAt,
     createdBy: null,
   });
+  return id;
 }
 
 describe('cleanup command: removed rows and the single authz.changed{cleanup} (BL-91)', () => {
-  it('group_deleted removes the group role-actor rows and group grants and publishes 1 event with a tenant gen bump', async () => {
+  it('group_deleted of a group that is gone removes its role-actor rows and group grants and publishes 1 event with a tenant gen bump', async () => {
     // Arrange
     const { h, cleanup } = setup();
     const qa = h.world.groups.qa.id;
     const p2Admins = h.world.groups['p2-admins'].id;
+    forgetGroup(h, qa);
 
     // Act
     const result = await cleanup.run(h.ctx(), { cause: 'group_deleted', groupId: qa });
@@ -108,10 +160,11 @@ describe('cleanup command: removed rows and the single authz.changed{cleanup} (B
     }).toEqual({ qaActors: [], qaGrants: [], otherGroupActors: 1 });
   });
 
-  it('member_removed of a user with a user grant (no actor rows) removes the grant and bumps user + tenant gens', async () => {
+  it('member_removed of a former member with a user grant (no actor rows) removes the grant and bumps user + tenant gens', async () => {
     // Arrange
     const { h, cleanup } = setup();
     const erin = h.world.users.erin;
+    forgetMember(h, erin);
 
     // Act
     const result = await cleanup.run(h.ctx(), { cause: 'member_removed', userId: erin });
@@ -133,10 +186,11 @@ describe('cleanup command: removed rows and the single authz.changed{cleanup} (B
     expect(grantsOf(h, 'user', erin)).toEqual([]);
   });
 
-  it('member_removed of a user with only an actor row removes it and bumps only the user gen (no tenant gen)', async () => {
+  it('member_removed of a former member with only an actor row removes it and bumps only the user gen (no tenant gen)', async () => {
     // Arrange
     const { h, cleanup } = setup();
     const ivan = h.world.users.ivan;
+    forgetMember(h, ivan);
 
     // Act
     const result = await cleanup.run(h.ctx(), { cause: 'member_removed', userId: ivan });
@@ -188,59 +242,206 @@ describe('cleanup command: removed rows and the single authz.changed{cleanup} (B
       p1Actors: h.store.actors.filter((a) => a.projectId === p1).length,
     }).toEqual({ p2Actors: [], p2Assignment: false, p1Actors: p1ActorsBefore });
   });
+});
 
-  it('role_deleted removes only that role’s project_role grants (other roles, user and group grants and all actor rows stay) and publishes invalidate {} (BG-41)', async () => {
-    // Arrange
+describe('BG-67: group_deleted trusts the identity port, not the event', () => {
+  it('group_deleted for a group that still exists removes nothing and publishes nothing (forged / stale group.deleted is a no-op)', async () => {
+    // Arrange — qa yaşıyor (identity port'ta var)
     const { h, cleanup } = setup();
-    await insertRoleGrant(h, h.world.schemes.Locked.id, ORPHAN_ROLE, 'issue.delete');
-    await insertRoleGrant(h, h.world.schemes.Default.id, ORPHAN_ROLE, 'worklog.add');
-    const snapshot = () => ({
-      otherRoleGrants: [...h.store.grants.values()]
-        .filter((g) => g.granteeType === 'project_role' && g.granteeId !== ORPHAN_ROLE)
-        .map((g) => g.id)
-        .sort(),
-      userAndGroupGrants: [...h.store.grants.values()]
-        .filter((g) => g.granteeType === 'user' || g.granteeType === 'group')
-        .map((g) => g.id)
-        .sort(),
-      actors: h.store.actors.length,
-    });
-    const before = snapshot();
+    const qa = h.world.groups.qa.id;
+    const before = { actors: actorsOf(h, qa).length, grants: grantsOf(h, 'group', qa).length };
 
     // Act
-    const result = await cleanup.run(h.ctx(), { cause: 'role_deleted', roleId: ORPHAN_ROLE });
+    const result = await cleanup.run(h.ctx(), { cause: 'group_deleted', groupId: qa });
 
     // Assert
-    expect(result).toEqual({ removed: { actors: 0, grants: 2, assignments: 0 }, published: true });
+    expect({
+      result,
+      events: h.outbox.events.length,
+      actors: actorsOf(h, qa).length,
+      grants: grantsOf(h, 'group', qa).length,
+    }).toEqual({
+      result: { removed: { actors: 0, grants: 0, assignments: 0 }, published: false },
+      events: 0,
+      actors: before.actors,
+      grants: before.grants,
+    });
+  });
+});
+
+describe('BG-68: membership reconciliation — member_removed and member_invited remove only rows older than the membership', () => {
+  it('member_invited of a re-invited user removes the actor and grant rows created before the invite, keeps the newer ones and bumps user + tenant gens', async () => {
+    // Arrange
+    const { h, cleanup } = setup();
+    const { P1, P2 } = h.world.projects;
+    const dev = h.world.roles.DEV.id;
+    setMember(h, RETURNING, 'invited', SINCE);
+    plantActor(h, P1.id, dev, RETURNING, at(-1));
+    plantActor(h, P2.id, dev, RETURNING, at(+1));
+    plantUserGrant(h, h.world.schemes.Empty.id, RETURNING, 'worklog.add', at(-1));
+    const kept = plantUserGrant(h, h.world.schemes.Locked.id, RETURNING, 'issue.delete', at(+1));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_invited', userId: RETURNING });
+
+    // Assert
+    expect(result).toEqual({ removed: { actors: 1, grants: 1, assignments: 0 }, published: true });
     expect(h.outbox.events).toEqual([
       cleanupEvent(h, {
         change: {
           kind: 'cleanup',
-          cause: 'role_deleted',
-          removedActors: 0,
-          removedGrants: 2,
+          cause: 'member_invited',
+          removedActors: 1,
+          removedGrants: 1,
           removedAssignments: 0,
         },
-        invalidate: {},
+        invalidate: { userIds: [RETURNING], tenant: true },
       }),
     ]);
-    expect(grantsOf(h, 'project_role', ORPHAN_ROLE)).toEqual([]);
-    expect(snapshot()).toEqual(before);
+    expect({
+      actorProjects: actorsOf(h, RETURNING).map((a) => a.projectId),
+      grantIds: grantsOf(h, 'user', RETURNING).map((g) => g.id),
+    }).toEqual({ actorProjects: [P2.id], grantIds: [kept] });
+  });
+
+  it('boundary: an actor row created 1 ms before since is removed; rows created exactly at since and 1 ms after are kept', async () => {
+    // Arrange
+    const { h, cleanup } = setup();
+    const { P1, P2, P3 } = h.world.projects;
+    const dev = h.world.roles.DEV.id;
+    setMember(h, RETURNING, 'active', SINCE);
+    plantActor(h, P1.id, dev, RETURNING, at(-1));
+    plantActor(h, P2.id, dev, RETURNING, at(0));
+    plantActor(h, P3.id, dev, RETURNING, at(+1));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_invited', userId: RETURNING });
+
+    // Assert
+    expect({
+      removed: result.removed.actors,
+      left: actorsOf(h, RETURNING)
+        .map((a) => a.projectId)
+        .sort(),
+    }).toEqual({ removed: 1, left: [P2.id, P3.id].sort() });
+  });
+
+  it('member_removed processed after the user was already re-invited removes only the rows of the earlier membership', async () => {
+    // Arrange — removed event DLQ'da beklerken kullanıcı yeniden davet edildi; yeni üyelikle verilen rol kalmalı
+    const { h, cleanup } = setup();
+    const { P1, P2 } = h.world.projects;
+    const dev = h.world.roles.DEV.id;
+    setMember(h, RETURNING, 'active', SINCE);
+    plantActor(h, P1.id, dev, RETURNING, at(-60_000));
+    plantActor(h, P2.id, dev, RETURNING, at(+60_000));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_removed', userId: RETURNING });
+
+    // Assert
+    expect({
+      removed: result.removed,
+      left: actorsOf(h, RETURNING).map((a) => a.projectId),
+    }).toEqual({ removed: { actors: 1, grants: 0, assignments: 0 }, left: [P2.id] });
+  });
+
+  it('member_invited when no membership exists (the invite was undone) removes every actor and grant row of the user written before the cleanup transaction', async () => {
+    // Arrange — sınır 'tx_start' (BL-201): temizlik anı satırlardan SONRA, açıkça (duvar saatine bağlı değil)
+    const { h, cleanup } = setup();
+    h.store.now = () => at(+2);
+    const { P1, P2 } = h.world.projects;
+    const dev = h.world.roles.DEV.id;
+    plantActor(h, P1.id, dev, RETURNING, at(-1));
+    plantActor(h, P2.id, dev, RETURNING, at(+1));
+    plantUserGrant(h, h.world.schemes.Empty.id, RETURNING, 'worklog.add', at(+1));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_invited', userId: RETURNING });
+
+    // Assert
+    expect({
+      removed: result.removed,
+      actors: actorsOf(h, RETURNING),
+      grants: grantsOf(h, 'user', RETURNING),
+    }).toEqual({ removed: { actors: 2, grants: 1, assignments: 0 }, actors: [], grants: [] });
+  });
+
+  it('BL-201: member_removed with no membership removes only rows created before the cleanup transaction began; an actor and a grant stamped at or after it (re-invite committed in the window) are kept', async () => {
+    // Arrange — sınır 'tx_start': fake'te store.now() (Drizzle: `created_at < now()`); üyelik yok (okuma anında)
+    const { h, cleanup } = setup();
+    const { P1, P2, P3 } = h.world.projects;
+    const dev = h.world.roles.DEV.id;
+    h.store.now = () => SINCE;
+    plantActor(h, P1.id, dev, RETURNING, at(-1));
+    plantActor(h, P2.id, dev, RETURNING, at(0));
+    plantActor(h, P3.id, dev, RETURNING, at(+1));
+    plantUserGrant(h, h.world.schemes.Empty.id, RETURNING, 'worklog.add', at(-1));
+    const kept = plantUserGrant(h, h.world.schemes.Locked.id, RETURNING, 'issue.delete', at(+1));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_removed', userId: RETURNING });
+
+    // Assert
+    expect({
+      removed: result.removed,
+      actorProjects: actorsOf(h, RETURNING)
+        .map((a) => a.projectId)
+        .sort(),
+      grantIds: grantsOf(h, 'user', RETURNING).map((g) => g.id),
+    }).toEqual({
+      removed: { actors: 1, grants: 1, assignments: 0 },
+      actorProjects: [P2.id, P3.id].sort(),
+      grantIds: [kept],
+    });
+  });
+
+  it('member_invited of a first-time member with no older rows removes nothing and publishes nothing', async () => {
+    // Arrange
+    const { h, cleanup } = setup();
+    setMember(h, RETURNING, 'invited', SINCE);
+    plantActor(h, h.world.projects.P1.id, h.world.roles.DEV.id, RETURNING, at(+1));
+
+    // Act
+    const result = await cleanup.run(h.ctx(), { cause: 'member_invited', userId: RETURNING });
+
+    // Assert
+    expect({ result, events: h.outbox.events.length }).toEqual({
+      result: { removed: { actors: 0, grants: 0, assignments: 0 }, published: false },
+      events: 0,
+    });
   });
 });
 
 describe('cleanup command: idempotency (redelivery removes nothing and publishes nothing)', () => {
   it.each<[string, (h: Harness) => CleanupTarget]>([
-    ['group_deleted', (h) => ({ cause: 'group_deleted', groupId: h.world.groups.qa.id })],
-    ['member_removed', (h) => ({ cause: 'member_removed', userId: h.world.users.erin })],
+    [
+      'group_deleted',
+      (h) => {
+        forgetGroup(h, h.world.groups.qa.id);
+        return { cause: 'group_deleted', groupId: h.world.groups.qa.id };
+      },
+    ],
+    [
+      'member_removed',
+      (h) => {
+        forgetMember(h, h.world.users.erin);
+        return { cause: 'member_removed', userId: h.world.users.erin };
+      },
+    ],
     ['project_deleted', (h) => ({ cause: 'project_deleted', projectId: h.world.projects.P2.id })],
-    ['role_deleted', () => ({ cause: 'role_deleted', roleId: ORPHAN_ROLE })],
+    [
+      'member_invited',
+      (h) => {
+        setMember(h, RETURNING, 'invited', SINCE);
+        plantActor(h, h.world.projects.P1.id, h.world.roles.DEV.id, RETURNING, at(-1));
+        return { cause: 'member_invited', userId: RETURNING };
+      },
+    ],
   ])(
     '%s run a second time returns zero counts, published:false, and the outbox still holds exactly 1 event',
     async (_, targetOf) => {
       // Arrange
       const { h, cleanup } = setup();
-      await insertRoleGrant(h, h.world.schemes.Locked.id, ORPHAN_ROLE, 'issue.delete');
       const target = targetOf(h);
       await cleanup.run(h.ctx(), target);
 
@@ -257,50 +458,32 @@ describe('cleanup command: idempotency (redelivery removes nothing and publishes
   );
 });
 
-// A6b review (security LOW-3 / LOW-4): komut güncel duruma güvenir ve tenant'ı tutamaktan alır.
-describe('cleanup command: current state and tenant handle (A6b review)', () => {
-  it('role_deleted for a role that still exists removes nothing and publishes nothing (forged/stale role.deleted is a no-op)', async () => {
-    // Arrange
-    const { h, cleanup } = setup();
-    const dev = h.world.roles.DEV.id;
-    const before = grantsOf(h, 'project_role', dev).length;
-    expect(before, 'world: DEV has project_role grants').toBeGreaterThan(0);
-
-    // Act
-    const result = await cleanup.run(h.ctx(), { cause: 'role_deleted', roleId: dev });
-
-    // Assert
-    expect({
-      result,
-      events: h.outbox.events.length,
-      grants: grantsOf(h, 'project_role', dev).length,
-    }).toEqual({
-      result: { removed: { actors: 0, grants: 0, assignments: 0 }, published: false },
-      events: 0,
-      grants: before,
-    });
-  });
-
-  it('run with a context whose claimed tenant differs from the tx handle → InternalError before any repository call (no event)', async () => {
+// A6b review (security LOW-4): komut tenant'ı tutamaktan alır.
+describe('cleanup command: tenant handle (A6b review)', () => {
+  it('run with a context whose claimed tenant differs from the tx handle → InternalError before any repository or identity call (no event)', async () => {
     // Arrange — PG repository'si tenant'ı yalnızca tutamaktan okur (`forTenant(…, ctx.tx)`); in-memory fake bağlamı
-    // ayrıca doğrular ve bu durumu gizler. Doğrulamayan kaydedici stub: komutun kendisi reddetmeli.
+    // ayrıca doğrular ve bu durumu gizler. Doğrulamayan kaydedici stub'lar: komutun kendisi reddetmeli.
     const { h } = setup();
     const calls: string[] = [];
+    const record =
+      <T>(name: string, value: T) =>
+      async () => {
+        calls.push(name);
+        return value;
+      };
     const repo = {
-      roleActors: {
-        deleteByActor: async () => {
-          calls.push('roleActors.deleteByActor');
-          return 1;
-        },
-      },
-      grants: {
-        deleteByGrantee: async () => {
-          calls.push('grants.deleteByGrantee');
-          return [];
-        },
-      },
+      roleActors: { deleteByActor: record('roleActors.deleteByActor', 1) },
+      grants: { deleteByGrantee: record('grants.deleteByGrantee', []) },
     } as unknown as Harness['repo'];
-    const cleanup = createCleanupCommands({ repo, outbox: h.outbox.port });
+    const identity = {
+      groupsExist: record('identity.groupsExist', new Set<string>()),
+      getMemberships: record('identity.getMemberships', new Map()),
+    };
+    const cleanup = createCleanupCommands({
+      repo,
+      outbox: h.outbox.port,
+      identity,
+    } as unknown as CleanupDeps);
     const forged = { tx: fakeTx(h.world.tenantId), tenantId: uuidv7() };
 
     // Act

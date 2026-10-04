@@ -16,6 +16,7 @@ import {
   type PermissionScheme,
 } from '../domain/scheme.js';
 import type { AuthzCtx, AuthzDeps, CommandCtx } from './context.js';
+import type { NewGrant } from './ports.js';
 import type { DecisionApi } from './decision.js';
 import { toSchemeDto } from './dto.js';
 import { publishAuthzChanged } from './events.js';
@@ -114,14 +115,13 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
       };
       await repo.schemes.insert(ctx, scheme);
       if (source) {
-        const copied: Grant[] = sourceGrants.map((grant) => ({
+        const copied: NewGrant[] = sourceGrants.map(({ createdAt: _source, ...grant }) => ({
           ...grant,
           id: uuidv7(),
           schemeId: scheme.id,
-          createdAt: now,
           createdBy: ctx.actor.userId,
         }));
-        await repo.grants.insertMany(ctx, copied); // tek statement (≤ 1000 satır)
+        await repo.grants.insertMany(ctx, copied); // tek statement (≤ 1000 satır); createdAt DB'den
       }
       await publishAuthzChanged(
         deps,

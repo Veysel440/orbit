@@ -160,7 +160,7 @@ export async function createFixture(options: FixtureOptions = {}): Promise<Fixtu
     deletedAt: null,
   });
   // authz: in-memory repo + memory cache (identity'nin fake tx'i `{ __tenantId }` ile uyumlu)
-  const authzStore = createInMemoryAuthzStore();
+  const authzStore = createInMemoryAuthzStore({ now: () => clock.now() }); // identity sahtesiyle tek saat (A7b)
   const authzRepo = createInMemoryAuthzRepository(authzStore);
   const { authz } = createTestAuthz({
     clock,

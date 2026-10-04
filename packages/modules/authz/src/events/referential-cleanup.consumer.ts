@@ -6,15 +6,13 @@ import {
   type EventEnvelope,
 } from '@orbit/core';
 import {
-  AUTHZ_EVENTS,
   GroupDeletedPayloadSchema,
   IDENTITY_EVENTS,
+  TenantMemberInvitedPayloadSchema,
   TenantMemberRemovedPayloadSchema,
-  UuidSchema,
-  type AuthzChange,
 } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 import type { CleanupCommands } from '../application/cleanup.commands.js';
 import { authzCtx } from '../application/context.js';
@@ -27,21 +25,12 @@ export interface ReferentialCleanupDeps {
 
 export const REFERENTIAL_CLEANUP_NAME = 'authz.referential-cleanup';
 
-/**
- * `authz.changed` için yalnızca ayırıcı (BG-41): kendi event'imizden yalnızca `role.deleted` temizlik tetikler.
- * Tam `.strict()` şema yerine izdüşüm — yeni bir `change` türü (rolling deploy) cleanup'ı DLQ'ya düşürmesin.
- */
-type RoleChange = Extract<AuthzChange, { kind: 'role.created' | 'role.updated' | 'role.deleted' }>;
-const AuthzChangeKind = z.looseObject({ change: z.looseObject({ kind: z.string() }) });
-// izdüşüm contracts tipine bağlı: `roleId` yeniden adlandırılırsa derleme kırılır
-const RoleDeleted = z.looseObject({
-  change: z.looseObject({ kind: z.literal('role.deleted'), roleId: UuidSchema }),
-}) satisfies z.ZodType<{ change: { kind: RoleChange['kind']; roleId: RoleChange['roleId'] } }>;
-
 const INVALID_PAYLOAD = 'authz cleanup: event payload sözleşmeye uymuyor';
 
 /**
- * `authz.referential-cleanup` (plan §8.2; BL-91): FK'sız çapraz-modül referanslarını sahibi silinince temizler. Consumer
+ * `authz.referential-cleanup` (plan §8.2; BL-91): FK'sız çapraz-modül referanslarını sahibi silinince temizler;
+ * `tenant_member.invited` (A7b BG-68) yeniden davette kalıntıyı uzlaştırır. `authz.changed` dinlenmez (A7b S3: rol silme
+ * ↔ grant yazımı kilitle sıralı — `role.deleted` sonrası temizlik gerekmez; no-op tx + defter satırı kalktı). Consumer
  * yalnızca payload'ı parse edip hedefi kurar; silme ve tek `authz.changed{cleanup}` yayını `CleanupCommands`'ta, event'in
  * tenant tx'inde (`ctx.tx`). Bozuk payload (K4) ack'lenip atlanmaz: ERROR log + fırlatır → runner retry → DLQ
  * (docs/events.md "DLQ").
@@ -54,8 +43,8 @@ export function createReferentialCleanupConsumer(
     eventTypes: [
       IDENTITY_EVENTS.groupDeleted,
       IDENTITY_EVENTS.memberRemoved,
+      IDENTITY_EVENTS.memberInvited,
       PROJECT_EVENTS.deleted,
-      AUTHZ_EVENTS.changed,
     ],
     async handle(event, ctx) {
       const target = cleanupTargetOf(event, ctx);
@@ -74,12 +63,10 @@ function cleanupTargetOf(
       return { cause: 'group_deleted', groupId: parse(GroupDeletedPayloadSchema).groupId };
     case IDENTITY_EVENTS.memberRemoved:
       return { cause: 'member_removed', userId: parse(TenantMemberRemovedPayloadSchema).userId };
+    case IDENTITY_EVENTS.memberInvited:
+      return { cause: 'member_invited', userId: parse(TenantMemberInvitedPayloadSchema).userId };
     case PROJECT_EVENTS.deleted:
       return { cause: 'project_deleted', projectId: parse(ProjectDeletedPayloadSchema).projectId };
-    case AUTHZ_EVENTS.changed:
-      // diğer türler (kendi `cleanup` event'imiz dahil) no-op → döngü yok
-      if (parse(AuthzChangeKind).change.kind !== 'role.deleted') return null;
-      return { cause: 'role_deleted', roleId: parse(RoleDeleted).change.roleId };
     default:
       return null;
   }

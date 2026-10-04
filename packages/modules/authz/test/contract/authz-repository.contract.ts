@@ -96,6 +96,17 @@ const sortRows = (rows: RoleActorRow[]) =>
   [...rows].sort(byKey((r) => `${r.roleId}|${r.type}|${r.id}`));
 const sortById = <T extends { id: string }>(rows: T[]) => [...rows].sort(byKey((r) => r.id));
 
+/**
+ * A7b (S2 ek şartı): `permission_grants.created_at` repository'nin (Drizzle: DB `clock_timestamp()`; fake: kendi saati)
+ * değeridir, domain nesnesindeki `createdAt` yok sayılır → grant karşılaştırmalarında createdAt "bir Date".
+ * Gerçek kaynak (DB saati) Postgres-only testte: `test/integration/created-at.test.ts`.
+ */
+const persisted = (grant: Grant) => ({ ...grant, createdAt: expect.any(Date) as unknown as Date });
+
+/** A7b: `createdBefore` sınırı her iki uygulamanın saat kaynağından bağımsız olsun diye çok uzak uçlar. */
+const FAR_PAST = '2000-01-01 00:00:00+00'; // µs DB metni biçimi (S2 (a): sınır SQL'de)
+const FAR_FUTURE = '2200-01-01 00:00:00+00';
+
 /** Bugün olmayan A7b metotları/seçenekleri için gevşek çağrı (yoksa açık TypeError → kırmızı). */
 function callRepo<T>(target: object, name: string, ...args: unknown[]): Promise<T> {
   const fn = (target as Record<string, unknown>)[name];
@@ -624,7 +635,10 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
         expect({
           removed: sortById(removed),
           left: await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id)),
-        }).toEqual({ removed: sortById([g1, g2]), left: [sameIdGroup, otherUser] });
+        }).toEqual({
+          removed: sortById([g1, g2]).map(persisted),
+          left: [sameIdGroup, otherUser].map(persisted),
+        });
       },
 
     // ---------- A7b: kilitli okumalar, gerçek silinenler, createdBefore, DB saati ----------
@@ -677,6 +691,39 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
         expect(found).toEqual({ keyShare: role, update: role });
       },
 
+    'grants.insert returns the persisted grant (createdAt set by the repository) and findById reads it back identically':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme();
+        await seed(env, { schemes: [scheme] });
+        const grant = makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U1 });
+
+        // Act
+        const returned = await run(env, (ctx) => env.repo.grants.insert(ctx, grant));
+
+        // Assert
+        expect(returned).toEqual(persisted(grant));
+        expect(await run(env, (ctx) => env.repo.grants.findById(ctx, scheme.id, grant.id))).toEqual(
+          returned,
+        );
+      },
+
+    'grants.insertMany returns the persisted grants in input order': async (env) => {
+      // Arrange
+      const scheme = makeScheme();
+      await seed(env, { schemes: [scheme] });
+      const grants = [
+        makeGrant(scheme.id, { permission: 'issue.edit' }),
+        makeGrant(scheme.id, { permission: 'project.browse' }),
+      ];
+
+      // Act
+      const returned = await run(env, (ctx) => env.repo.grants.insertMany(ctx, grants));
+
+      // Assert
+      expect(returned).toEqual(grants.map(persisted));
+    },
+
     'grants.deleteMany returns exactly the ids it deleted; unknown and already-deleted ids are not listed':
       async (env) => {
         // Arrange
@@ -698,6 +745,65 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
           first: Array.isArray(first) ? [...first].sort() : first,
           second,
         }).toEqual({ first: [g1.id, g2.id].sort(), second: [] });
+      },
+
+    'roleActors.deleteByActor honours createdBefore: far in the past removes nothing, far in the future removes every row':
+      async (env) => {
+        // Arrange
+        const role = makeRole();
+        const [p1, p2] = [uuidv7(), uuidv7()];
+        await seed(env, {
+          roles: [role],
+          actors: [
+            { projectId: p1, roleId: role.id, actors: [user(ACTOR.U1)] },
+            { projectId: p2, roleId: role.id, actors: [user(ACTOR.U1)] },
+          ],
+        });
+
+        // Act
+        const none = await run(env, (ctx) =>
+          callRepo<number>(env.repo.roleActors, 'deleteByActor', ctx, user(ACTOR.U1), {
+            createdBefore: FAR_PAST,
+          }),
+        );
+        const all = await run(env, (ctx) =>
+          callRepo<number>(env.repo.roleActors, 'deleteByActor', ctx, user(ACTOR.U1), {
+            createdBefore: FAR_FUTURE,
+          }),
+        );
+
+        // Assert
+        expect({ none, all }).toEqual({ none: 0, all: 2 });
+      },
+
+    'grants.deleteByGrantee honours createdBefore: far in the past removes nothing, far in the future removes the grantee’s grants':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme();
+        const grant = makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U1 });
+        const other = makeGrant(scheme.id, { granteeType: 'user', granteeId: ACTOR.U2 });
+        await seed(env, { schemes: [scheme], grants: [grant, other] });
+
+        // Act
+        const none = await run(env, (ctx) =>
+          callRepo<Grant[]>(env.repo.grants, 'deleteByGrantee', ctx, 'user', ACTOR.U1, {
+            createdBefore: FAR_PAST,
+          }),
+        );
+        const all = await run(env, (ctx) =>
+          callRepo<Grant[]>(env.repo.grants, 'deleteByGrantee', ctx, 'user', ACTOR.U1, {
+            createdBefore: FAR_FUTURE,
+          }),
+        );
+
+        // Assert
+        expect({
+          none,
+          all: all.map((g) => g.id),
+          left: (await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id))).map(
+            (g) => g.id,
+          ),
+        }).toEqual({ none: [], all: [grant.id], left: [other.id] });
       },
 
     'grants.insertIfAbsent with an unknown scheme → ValidationError and nothing is written (A2 review)':
@@ -886,7 +992,7 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
       }));
 
       // Assert
-      expect(found).toEqual({ lower: grant, upper: grant });
+      expect(found).toEqual({ lower: persisted(grant), upper: persisted(grant) });
     },
 
     // BL-196: harf duyarsızlığı yalnızca `uuid` sütunları için — `jsonb` koşul değerleri ve `text` adlar PG'de harfini korur

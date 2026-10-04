@@ -182,7 +182,7 @@ export interface IdentityRepository {
      * kullanıcısı dönmez (BG-44 — görüntü verisi global `users`'tan değil üyelikten okunur). Sıra vaat edilmez.
      */
     findManyByUserIds(tx: TenantTx, userIds: readonly string[]): Promise<MemberWithUser[]>;
-    insert(tx: TenantTx, membership: Membership): Promise<void>;
+    insert(tx: TenantTx, membership: NewMembership): Promise<void>;
     update(
       tx: TenantTx,
       userId: string,

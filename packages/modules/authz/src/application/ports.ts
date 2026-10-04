@@ -1,4 +1,4 @@
-import type { DbInstant } from '@orbit/core';
+import type { DbBound, DbInstant } from '@orbit/core';
 import type { BuiltinRoleKey, MembershipStatus, RoleActor } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
@@ -52,6 +52,17 @@ export interface IdentityReadPort {
   listGroupMemberIds(tx: TenantTx, groupId: string): Promise<string[]>;
   listActiveMemberIds(tx: TenantTx): Promise<string[]>;
 }
+
+/** Yeni grant: `createdAt` DB'de damgalanır (`clock_timestamp()`, A7b S2); dönen `Grant` taşır. */
+export type NewGrant = Omit<Grant, 'createdAt'>;
+
+/**
+ * Uzlaştırma sınırı (BG-68): üyeliğin başladığı an (`DbInstant`) ya da `'tx_start'` — üyelik yokken bu temizlik tx'inin
+ * başlangıcı (BL-201): okuma ile silme arasında yeniden davet + yeni yazım commit ederse onlar tx başlangıcından SONRA
+ * damgalıdır ve kalır; eski kalıntılar silmenin commit'inden, yani tx başlangıcından önce. ÖNKOŞUL: temizlik tx'i
+ * tetikleyicinin (çıkarmanın) commit'inden sonra açılır (consumer) — senkron yolda bkz. `DbBound`.
+ */
+export type CreatedBefore = DbBound;
 
 export interface ProjectRef {
   id: string;
@@ -148,7 +159,12 @@ export interface AuthzRepository {
       roleId: string,
       actors: readonly RoleActor[],
     ): Promise<void>;
-    deleteByActor(ctx: AuthzCtx, actor: RoleActor): Promise<number>;
+    /** `createdBefore`: yalnızca bu andan önce yazılmış satırlar (uzlaştırma, BG-68; bkz. `CreatedBefore`). */
+    deleteByActor(
+      ctx: AuthzCtx,
+      actor: RoleActor,
+      opts?: { createdBefore?: CreatedBefore },
+    ): Promise<number>;
     deleteByProject(ctx: AuthzCtx, projectId: string): Promise<number>;
   };
   schemes: {
@@ -174,19 +190,21 @@ export interface AuthzRepository {
   grants: {
     listForScheme(ctx: AuthzCtx, schemeId: string): Promise<Grant[]>;
     count(ctx: AuthzCtx, schemeId: string): Promise<number>;
-    insert(ctx: AuthzCtx, grant: Grant): Promise<void>;
-    /** Tek çok satırlı INSERT (replace / kopya); tekrar → 23505 → ConflictError. */
-    insertMany(ctx: AuthzCtx, grants: readonly Grant[]): Promise<void>;
+    /** `created_at` = DB `clock_timestamp()` (A7b S2); dönen grant'in `createdAt`'ı DB'den. */
+    insert(ctx: AuthzCtx, grant: NewGrant): Promise<Grant>;
+    /** Tek çok satırlı INSERT (replace / kopya); tekrar → 23505 → ConflictError. Girdi sırasıyla döner. */
+    insertMany(ctx: AuthzCtx, grants: readonly NewGrant[]): Promise<Grant[]>;
     /** Idempotent (`permission_grants_unique` ON CONFLICT); eklenen sayı. */
-    insertIfAbsent(ctx: AuthzCtx, grants: readonly Grant[]): Promise<number>;
+    insertIfAbsent(ctx: AuthzCtx, grants: readonly NewGrant[]): Promise<number>;
     findById(ctx: AuthzCtx, schemeId: string, grantId: string): Promise<Grant | null>;
     /** Gerçekten silinen id'ler; satırlar `ORDER BY id` ile kilitlenir (İ1: global sıra, iki satırlı döngü yok). */
     deleteMany(ctx: AuthzCtx, grantIds: readonly string[]): Promise<string[]>;
-    /** Silinen grant'ler (event `removed` listesi için); id sıralı kilit. */
+    /** Silinen grant'ler (event `removed` listesi için); id sıralı kilit; `createdBefore` → uzlaştırma (BG-68). */
     deleteByGrantee(
       ctx: AuthzCtx,
       granteeType: 'user' | 'group' | 'project_role',
       granteeId: string,
+      opts?: { createdBefore?: CreatedBefore },
     ): Promise<Grant[]>;
   };
   assignments: {

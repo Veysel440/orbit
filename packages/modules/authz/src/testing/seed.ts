@@ -52,9 +52,11 @@ export function seedWorldPorts(
 /** authz tablolarını in-memory store'a doğrudan yazar (unit; komut yolu kullanılmaz). */
 export function seedWorldStore(
   world: World,
-  store: InMemoryAuthzStore = createInMemoryAuthzStore(),
+  given?: InMemoryAuthzStore,
   at = new Date('2026-09-15T00:00:00.000Z'),
 ): InMemoryAuthzStore {
+  // varsayılan store'un saati tohum anı (duvar saati değil — A7b arch delta-2 NIT-4)
+  const store = given ?? createInMemoryAuthzStore({ now: () => at });
   const t = world.tenantId;
   for (const r of WORLD_ROLES) {
     const role = world.roles[r];

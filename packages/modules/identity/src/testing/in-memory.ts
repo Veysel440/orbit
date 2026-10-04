@@ -237,7 +237,8 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
         if (!store.tenants.has(membership.tenantId) || !store.users.has(membership.userId)) {
           throw new ValidationError('Kullanıcı ya da tenant bulunamadı');
         }
-        store.members.set(key, clone(membership));
+        // Drizzle `created_at` = DB saati; sahte: komutun damgası (`updatedAt` — yeni üyelikte aynı an)
+        store.members.set(key, clone({ ...membership, createdAt: membership.updatedAt }));
       },
       async update(tx, userId, patch) {
         const key = `${tenantOf(tx)}:${userId}`;

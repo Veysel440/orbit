@@ -20,6 +20,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
   let app: FastifyInstance;
   let authz: AuthzModule;
   let cache: ReturnType<typeof createMemoryCacheStore>;
+  let identityPort: ReturnType<typeof wireIdentity>['identity']['readPort'];
   const slug = `api${uuidv7().slice(-8)}`;
   let tenantId: string;
   let adminId: string;
@@ -39,6 +40,7 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
       log: silentLogger,
       oidc: createFakeOidcPort(),
     });
+    identityPort = identity.readPort;
     // authz: gerçek DB, cache in-memory (bu test Redis'e bağımlı değil)
     cache = createMemoryCacheStore(systemClock);
     authz = wireAuthz({ config, log: silentLogger, identity, cache });
@@ -281,7 +283,13 @@ describe('apps/api full stack (real Postgres, dev login, identity routes)', () =
 
   /** Worker'ı simüle eder: outbox'taki yeni authz/identity event'lerini invalidator consumer'ından geçirir. */
   const runInvalidator = async (afterEventId: string | null) => {
-    const [invalidator] = createAuthzConsumers({ cache, clock: systemClock, log: silentLogger });
+    // A7b: worker kompozisyonu cleanup consumer'ına identity read port'unu geçirir (main.ts: createIdentityReadPort())
+    const [invalidator] = createAuthzConsumers({
+      cache,
+      clock: systemClock,
+      log: silentLogger,
+      identity: identityPort,
+    });
     const rows = await truth<
       Array<{
         id: string;

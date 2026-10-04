@@ -61,6 +61,8 @@ export interface AuthzConsumersOptions {
   cache: AuthzCacheStore;
   clock: Clock;
   log: Logger;
+  /** Referans temizliği güncel durumu identity'den okur (A7b BG-67/68; worker: `createIdentityReadPort()`). */
+  identity: IdentityReadPort;
   /** Varsayılan `orbit:authz` (api ile AYNI olmalı; testler kendi ön ekini verir). */
   keyPrefix?: string;
   genTtlSec?: number;
@@ -83,7 +85,9 @@ export function buildAuthzConsumers(
       keyPrefix: options.keyPrefix ?? DEFAULT_KEY_PREFIX,
       genTtlSec: options.genTtlSec ?? DEFAULT_GEN_TTL_SEC,
     }),
-    createReferentialCleanupConsumer({ cleanup: createCleanupCommands(adapters) }),
+    createReferentialCleanupConsumer({
+      cleanup: createCleanupCommands({ ...adapters, identity: options.identity }),
+    }),
   ];
 }
 

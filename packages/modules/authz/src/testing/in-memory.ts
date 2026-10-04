@@ -6,8 +6,10 @@ import { dbInstantOf, tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/test
 import type { AuthzCtx } from '../application/context.js';
 import type {
   AuthzRepository,
+  CreatedBefore,
   IdentityReadPort,
   MembershipView,
+  NewGrant,
   ProjectRef,
   ProjectsReadPort,
 } from '../application/ports.js';
@@ -191,6 +193,8 @@ interface ActorRow extends RoleActor {
   tenantId: string;
   projectId: string;
   roleId: string;
+  /** Drizzle: DB `clock_timestamp()`; fake: yazım anı (store.now). Yoksa en eski kabul edilir. */
+  createdAt?: Date;
 }
 interface AssignmentRow {
   tenantId: string;
@@ -207,9 +211,15 @@ export interface InMemoryAuthzStore {
   actors: ActorRow[];
   assignments: Map<string, AssignmentRow>;
   calls: { loadRules: number };
+  /** Aktör satırı yazım anı (Drizzle'da DB saati); testler değiştirebilir. */
+  now: () => Date;
 }
 
-export function createInMemoryAuthzStore(): InMemoryAuthzStore {
+/**
+ * `now`: grant / aktör damgası ve `'tx_start'` (Drizzle'da tek DB saati). Harness'lar identity sahtesiyle AYNI saati
+ * geçirir (üyelik `createdAt` = komut saati) — tablolar arası sınır karşılaştırması (BL-200/201) tek saatten.
+ */
+export function createInMemoryAuthzStore(opts: { now: () => Date }): InMemoryAuthzStore {
   return {
     roles: new Map(),
     schemes: new Map(),
@@ -217,7 +227,19 @@ export function createInMemoryAuthzStore(): InMemoryAuthzStore {
     actors: [],
     assignments: new Map(),
     calls: { loadRules: 0 },
+    now: opts.now,
   };
+}
+
+/** Drizzle `createdBefore` karşılığı (fake ms hassasiyetinde; `'tx_start'` → sahte saatin şimdisi). */
+function isBefore(
+  createdAt: Date | undefined,
+  before: CreatedBefore | undefined,
+  now: () => Date,
+): boolean {
+  if (before === undefined) return true;
+  const bound = before === 'tx_start' ? now() : new Date(before);
+  return (createdAt?.getTime() ?? 0) < bound.getTime();
 }
 
 function clone<T>(value: T): T {
@@ -244,6 +266,8 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
     // gerçek repository filtreyi tutamaktan okur; fake ayrıca bağlamın tutarlılığını (tenantOfHandle) doğrular
     return tenantOfHandle(ctx.tx, ctx.tenantId, 'in-memory authz');
   };
+  /** Drizzle: `created_at` = DB `clock_timestamp()`; sahte: `store.now()` (A7b S2). */
+  const stamp = (grant: NewGrant): Grant => ({ ...clone(grant), createdAt: store.now() });
   const rolesOf = (tenantId: string) =>
     [...store.roles.values()].filter((r) => r.tenantId === tenantId);
   const schemesOf = (tenantId: string) =>
@@ -276,7 +300,7 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
         throw new ConflictError('varsayılan scheme zaten var');
     }
   };
-  const grantConflicts = (tenantId: string, grant: Grant): boolean =>
+  const grantConflicts = (tenantId: string, grant: NewGrant): boolean =>
     grantsOf(tenantId).some(
       (g) => g.schemeId === grant.schemeId && grantKey(g) === grantKey(grant),
     );
@@ -381,8 +405,16 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
               a.type === actor.type &&
               a.id === actor.id,
           );
-          if (!exists)
-            store.actors.push({ tenantId, projectId, roleId, type: actor.type, id: actor.id });
+          if (!exists) {
+            store.actors.push({
+              tenantId,
+              projectId,
+              roleId,
+              type: actor.type,
+              id: actor.id,
+              createdAt: store.now(),
+            });
+          }
         }
       },
       async deleteMany(ctx, projectId, roleId, actors) {
@@ -397,11 +429,17 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
             ),
         );
       },
-      async deleteByActor(ctx, actor) {
+      async deleteByActor(ctx, actor, opts) {
         const tenantId = t(ctx);
         const before = store.actors.length;
         store.actors = store.actors.filter(
-          (a) => !(a.tenantId === tenantId && a.type === actor.type && a.id === actor.id),
+          (a) =>
+            !(
+              a.tenantId === tenantId &&
+              a.type === actor.type &&
+              a.id === actor.id &&
+              isBefore(a.createdAt, opts?.createdBefore, store.now)
+            ),
         );
         return before - store.actors.length;
       },
@@ -506,7 +544,9 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
         const scheme = store.schemes.get(grant.schemeId);
         if (!scheme || scheme.tenantId !== tenantId) throw new ValidationError('Scheme bulunamadı');
         if (grantConflicts(tenantId, grant)) throw new ConflictError('Aynı grant zaten var');
-        store.grants.set(grant.id, { ...clone(grant), tenantId });
+        const stored = stamp(grant);
+        store.grants.set(grant.id, { ...stored, tenantId });
+        return clone(stored);
       },
       async insertMany(ctx, grants) {
         const tenantId = t(ctx);
@@ -515,8 +555,10 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
           if (!scheme || scheme.tenantId !== tenantId)
             throw new ValidationError('Scheme bulunamadı');
           if (grantConflicts(tenantId, grant)) throw new ConflictError('Aynı grant zaten var');
-          store.grants.set(grant.id, { ...clone(grant), tenantId });
         }
+        const stored = grants.map(stamp);
+        for (const grant of stored) store.grants.set(grant.id, { ...grant, tenantId });
+        return stored.map((grant) => clone(grant));
       },
       async insertIfAbsent(ctx, grants) {
         const tenantId = t(ctx);
@@ -529,7 +571,7 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
         let inserted = 0;
         for (const grant of grants) {
           if (grantConflicts(tenantId, grant)) continue;
-          store.grants.set(grant.id, { ...clone(grant), tenantId });
+          store.grants.set(grant.id, { ...stamp(grant), tenantId });
           inserted += 1;
         }
         return inserted;
@@ -550,14 +592,15 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
         }
         return removed;
       },
-      async deleteByGrantee(ctx, granteeType, granteeId) {
+      async deleteByGrantee(ctx, granteeType, granteeId, opts) {
         const tenantId = t(ctx);
         const removed: Grant[] = [];
         for (const [id, row] of store.grants) {
           if (
             row.tenantId === tenantId &&
             row.granteeType === granteeType &&
-            row.granteeId === granteeId
+            row.granteeId === granteeId &&
+            isBefore(row.createdAt, opts?.createdBefore, store.now)
           ) {
             store.grants.delete(id);
             removed.push(strip(row));

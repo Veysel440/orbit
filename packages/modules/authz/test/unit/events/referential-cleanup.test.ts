@@ -1,20 +1,30 @@
 import { ValidationError, describeError, uuidv7, type EventEnvelope } from '@orbit/core';
-import { AUTHZ_EVENTS, IDENTITY_EVENTS } from '@orbit/contracts';
+import { AUTHZ_EVENTS, IDENTITY_EVENTS, type MembershipStatus } from '@orbit/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { PROJECT_EVENTS, REFERENTIAL_CLEANUP_NAME } from '../../../src/index.js';
-import { buildTestAuthzConsumers, fakeTx } from '../../../src/testing/index.js';
+import {
+  buildTestAuthzConsumers,
+  createFakeIdentityPort,
+  fakeTx,
+} from '../../../src/testing/index.js';
 import { capturingLogger, createHarness, type Harness } from '../helpers.js';
 
 /**
  * A6b · `authz.referential-cleanup` consumer: parse + delegate only (BL-91).
- *  - K4 (decision b): a malformed payload of a listened type is NOT acked silently any more — the consumer writes one
- *    ERROR log per attempt (`{ eventId, eventType, tenantId, attempt, code: 'VALIDATION', issues: [{ path, code }] }`,
- *    no payload values) and throws `ValidationError` → worker retry → DLQ.
- *  - BG-41: the consumer also listens to `authz.changed`; `change.kind === 'role.deleted'` removes orphan
- *    `project_role` grants committed after the role was deleted; every other kind (incl. its own `cleanup`) is a no-op.
+ *  - K4 (decision b): a malformed payload of a listened type is NOT acked silently — the consumer writes one ERROR log
+ *    per attempt (`{ eventId, eventType, tenantId, attempt, code: 'VALIDATION', issues: [{ path, code }] }`, no payload
+ *    values) and throws `ValidationError` → worker retry → DLQ.
+ *  - A7b (S3): subscriptions are `group.deleted`, `tenant_member.removed`, `tenant_member.invited` (new → `member_invited`
+ *    reconciliation, BG-68) and `project.deleted`. The BG-41 `authz.changed{role.deleted}` subscription is REMOVED: the
+ *    orphan it cleaned is now prevented by row locks (BG-66). The cleanup deps carry the identity read port (BG-67/68).
  */
 const SENTINEL = 'SENTINEL-PAYLOAD-VALUE';
+const SINCE = new Date('2026-09-20T10:00:00.000Z');
+const at = (deltaMs: number): Date => new Date(SINCE.getTime() + deltaMs);
+const RETURNING = '0199d000-0000-7000-8000-000000000002';
+
+type ConsumersOptions = Parameters<typeof buildTestAuthzConsumers>[0];
 
 function setup() {
   const h = createHarness();
@@ -26,11 +36,16 @@ function setup() {
     keyPrefix: 'test:authz',
     repo: h.repo,
     outbox: h.outbox.port,
-  });
+    identity: createFakeIdentityPort(h.identityState),
+  } as ConsumersOptions);
   const cleanup = consumers.find((c) => c.name === REFERENTIAL_CLEANUP_NAME);
   if (!cleanup) throw new Error(`${REFERENTIAL_CLEANUP_NAME} is not built`);
   const ctx = (attempt = 1) => ({ tx: fakeTx(h.world.tenantId), log, clock: h.clock, attempt });
-  const envelope = (eventType: string, payload: unknown): EventEnvelope => ({
+  const envelope = (
+    eventType: string,
+    payload: unknown,
+    occurredAt = h.clock.now().toISOString(),
+  ): EventEnvelope => ({
     eventId: uuidv7(),
     tenantId: h.world.tenantId,
     aggregateType: 'test',
@@ -40,7 +55,7 @@ function setup() {
     payload,
     actorId: null,
     requestId: null,
-    occurredAt: h.clock.now().toISOString(),
+    occurredAt,
   });
   /** Every authz row the consumer could write (ids + actor rows) — compared before/after. */
   const storeSnapshot = () =>
@@ -62,6 +77,38 @@ const grantsOf = (h: Harness, granteeType: string, granteeId: string) =>
     (g) => g.granteeType === granteeType && g.granteeId === granteeId,
   );
 
+const invitedPayload = (userId: string) => ({
+  userId,
+  email: 'returning@example.test',
+  isTenantAdmin: false,
+  invitedBy: null,
+});
+
+function setMember(h: Harness, userId: string, status: MembershipStatus, since: Date): void {
+  h.identityState.members.set(`${h.world.tenantId}:${userId}`, {
+    status,
+    isTenantAdmin: false,
+    since,
+  } as { status: MembershipStatus; isTenantAdmin: boolean });
+}
+
+function plantActor(
+  h: Harness,
+  projectId: string,
+  roleId: string,
+  userId: string,
+  createdAt: Date,
+) {
+  h.store.actors.push({
+    tenantId: h.world.tenantId,
+    projectId,
+    roleId,
+    type: 'user',
+    id: userId,
+    createdAt,
+  } as (typeof h.store.actors)[number]);
+}
+
 describe('referential-cleanup: malformed payload of a listened type throws (K4) and leaks no payload value', () => {
   const MALFORMED: Array<[string, string, unknown, { path: unknown; code: string }]> = [
     [
@@ -77,25 +124,22 @@ describe('referential-cleanup: malformed payload of a listened type throws (K4) 
       { path: 'userId', code: 'invalid_type' },
     ],
     [
+      'tenant_member.invited without userId',
+      IDENTITY_EVENTS.memberInvited,
+      { email: SENTINEL, isTenantAdmin: false, invitedBy: null },
+      { path: 'userId', code: 'invalid_type' },
+    ],
+    [
+      'tenant_member.invited with a non-uuid userId',
+      IDENTITY_EVENTS.memberInvited,
+      { userId: SENTINEL, email: SENTINEL, isTenantAdmin: false, invitedBy: null },
+      { path: 'userId', code: 'invalid_format' },
+    ],
+    [
       'project.deleted with a numeric projectId',
       PROJECT_EVENTS.deleted,
       { projectId: 1, note: SENTINEL },
       { path: 'projectId', code: 'invalid_type' },
-    ],
-    [
-      'authz.changed role.deleted with a non-uuid roleId',
-      AUTHZ_EVENTS.changed,
-      {
-        change: { kind: 'role.deleted', roleId: SENTINEL, name: SENTINEL, builtinKey: null },
-        invalidate: { tenant: true },
-      },
-      { path: expect.stringMatching(/roleId$/), code: 'invalid_format' },
-    ],
-    [
-      'authz.changed without change.kind',
-      AUTHZ_EVENTS.changed,
-      { note: SENTINEL },
-      { path: expect.stringMatching(/^change/), code: 'invalid_type' },
     ],
   ];
 
@@ -204,8 +248,58 @@ describe('referential-cleanup: malformed payload of a listened type throws (K4) 
   });
 });
 
-describe('referential-cleanup: authz.changed kinds other than role.deleted are a no-op (no loop on own cleanup event)', () => {
-  it.each<[string, (h: Harness) => unknown]>([
+describe('referential-cleanup: subscription (A7b S3)', () => {
+  it('listens to group.deleted, tenant_member.removed, tenant_member.invited and project.deleted — and not to authz.changed', () => {
+    // Arrange
+    const { cleanup } = setup();
+
+    // Act
+    const eventTypes = cleanup.eventTypes === '*' ? ['*'] : [...cleanup.eventTypes].sort();
+
+    // Assert
+    expect(eventTypes).toEqual(
+      [
+        IDENTITY_EVENTS.groupDeleted,
+        IDENTITY_EVENTS.memberRemoved,
+        IDENTITY_EVENTS.memberInvited,
+        PROJECT_EVENTS.deleted,
+      ].sort(),
+    );
+  });
+});
+
+describe('referential-cleanup: an authz.changed envelope handed over anyway is a no-op (the BG-41 path is gone)', () => {
+  /** Orphan `project_role` grant to a role id with no role row — what BG-41's consumer path used to delete. */
+  function plantOrphanRoleGrant(h: Harness, roleId: string): void {
+    const id = uuidv7();
+    h.store.grants.set(id, {
+      tenantId: h.world.tenantId,
+      id,
+      schemeId: h.world.schemes.Locked.id,
+      permission: 'issue.delete',
+      granteeType: 'project_role',
+      granteeId: roleId,
+      condition: [],
+      createdAt: h.clock.now(),
+      createdBy: null,
+    });
+  }
+
+  it.each<[string, (h: Harness, orphanRole: string) => unknown]>([
+    [
+      'role.deleted (for a role that has an orphan grant)',
+      (_h, orphanRole) => ({
+        change: { kind: 'role.deleted', roleId: orphanRole, name: 'QA Leads', builtinKey: null },
+        invalidate: { tenant: true },
+      }),
+    ],
+    [
+      'role.deleted with a non-uuid roleId (no longer parsed → no K4 error)',
+      () => ({
+        change: { kind: 'role.deleted', roleId: SENTINEL, name: SENTINEL, builtinKey: null },
+        invalidate: { tenant: true },
+      }),
+    ],
     [
       'role.created',
       (h) => ({
@@ -219,57 +313,28 @@ describe('referential-cleanup: authz.changed kinds other than role.deleted are a
       }),
     ],
     [
-      'role.updated',
-      (h) => ({
-        change: {
-          kind: 'role.updated',
-          roleId: h.world.roles.VWR.id,
-          name: 'Viewers',
-          builtinKey: 'viewer',
-        },
-        invalidate: {},
-      }),
-    ],
-    [
-      'grant.added',
-      (h) => ({
-        change: {
-          kind: 'grant.added',
-          schemeId: h.world.schemes.Locked.id,
-          grant: {
-            id: uuidv7(),
-            schemeId: h.world.schemes.Locked.id,
-            permission: 'issue.edit',
-            granteeType: 'project_role',
-            granteeId: h.world.roles.VWR.id,
-            condition: [],
-            createdAt: h.clock.now().toISOString(),
-          },
-        },
-        invalidate: { tenant: true },
-      }),
-    ],
-    [
       'cleanup (its own event)',
       () => ({
         change: {
           kind: 'cleanup',
-          cause: 'role_deleted',
-          removedActors: 0,
-          removedGrants: 1,
+          cause: 'member_removed',
+          removedActors: 1,
+          removedGrants: 0,
           removedAssignments: 0,
         },
         invalidate: {},
       }),
     ],
-    ['a future kind', () => ({ change: { kind: 'future.kind' }, invalidate: {} })],
+    ['a payload without change.kind', () => ({ note: SENTINEL })],
   ])('%s → resolves, removes nothing, publishes nothing, logs no error', async (_, payloadOf) => {
     // Arrange
     const { h, log, cleanup, ctx, envelope, storeSnapshot } = setup();
+    const orphanRole = uuidv7();
+    plantOrphanRoleGrant(h, orphanRole);
     const before = storeSnapshot();
 
     // Act
-    const handled = cleanup.handle(envelope(AUTHZ_EVENTS.changed, payloadOf(h)), ctx());
+    const handled = cleanup.handle(envelope(AUTHZ_EVENTS.changed, payloadOf(h, orphanRole)), ctx());
 
     // Assert
     await expect(handled).resolves.toBeUndefined();
@@ -279,41 +344,24 @@ describe('referential-cleanup: authz.changed kinds other than role.deleted are a
   });
 });
 
-describe('referential-cleanup: subscription', () => {
-  it('listens to group.deleted, tenant_member.removed, project.deleted and authz.changed (BG-41)', () => {
-    // Arrange
-    const { cleanup } = setup();
-
-    // Act
-    const eventTypes = cleanup.eventTypes === '*' ? ['*'] : [...cleanup.eventTypes].sort();
-
-    // Assert
-    expect(eventTypes).toEqual(
-      [
-        IDENTITY_EVENTS.groupDeleted,
-        IDENTITY_EVENTS.memberRemoved,
-        PROJECT_EVENTS.deleted,
-        AUTHZ_EVENTS.changed,
-      ].sort(),
-    );
-  });
-});
-
 describe('referential-cleanup: legacy UPPER-case ids (stream messages from before A6a)', () => {
   it.each<
     [string, (h: Harness) => { eventType: string; payload: unknown }, (h: Harness) => object]
   >([
     [
-      'group.deleted with an UPPER-case groupId removes the lower-case actor/grant rows; event payload canonical',
-      (h) => ({
-        eventType: IDENTITY_EVENTS.groupDeleted,
-        payload: {
-          groupId: h.world.groups.qa.id.toUpperCase(),
-          name: 'qa',
-          memberIds: [h.world.users.carol.toUpperCase()],
-          bulk: false,
-        },
-      }),
+      'group.deleted with an UPPER-case groupId (group gone) removes the lower-case actor/grant rows; event payload canonical',
+      (h) => {
+        h.identityState.groups.delete(`${h.world.tenantId}:${h.world.groups.qa.id}`);
+        return {
+          eventType: IDENTITY_EVENTS.groupDeleted,
+          payload: {
+            groupId: h.world.groups.qa.id.toUpperCase(),
+            name: 'qa',
+            memberIds: [h.world.users.carol.toUpperCase()],
+            bulk: false,
+          },
+        };
+      },
       () => ({
         change: {
           kind: 'cleanup',
@@ -326,11 +374,14 @@ describe('referential-cleanup: legacy UPPER-case ids (stream messages from befor
       }),
     ],
     [
-      'tenant_member.removed with an UPPER-case userId removes the lower-case user grant; event userIds lower-case',
-      (h) => ({
-        eventType: IDENTITY_EVENTS.memberRemoved,
-        payload: { userId: h.world.users.erin.toUpperCase(), removedBy: null },
-      }),
+      'tenant_member.removed with an UPPER-case userId (membership gone) removes the lower-case user grant; event userIds lower-case',
+      (h) => {
+        h.identityState.members.delete(`${h.world.tenantId}:${h.world.users.erin}`);
+        return {
+          eventType: IDENTITY_EVENTS.memberRemoved,
+          payload: { userId: h.world.users.erin.toUpperCase(), removedBy: null },
+        };
+      },
       (h) => ({
         change: {
           kind: 'cleanup',
@@ -371,10 +422,11 @@ describe('referential-cleanup: legacy UPPER-case ids (stream messages from befor
     expect(h.outbox.events.map((e) => e.payload)).toEqual([expectedPayloadOf(h)]);
   });
 
-  it('group.deleted with an UPPER-case groupId leaves no actor or grant row of that group', async () => {
+  it('group.deleted with an UPPER-case groupId of a group that is gone leaves no actor or grant row of that group', async () => {
     // Arrange
     const { h, cleanup, ctx, envelope } = setup();
     const qa = h.world.groups.qa.id;
+    h.identityState.groups.delete(`${h.world.tenantId}:${qa}`);
 
     // Act
     await cleanup.handle(
@@ -395,91 +447,113 @@ describe('referential-cleanup: legacy UPPER-case ids (stream messages from befor
   });
 });
 
-describe('referential-cleanup: role.deleted removes the orphan project_role grant of a racing commit (BG-41)', () => {
-  /** roles.delete → (race) grant to the deleted role commits afterwards → role.deleted envelope from the outbox. */
-  async function orphanAfterRoleDelete(
-    h: Harness,
-  ): Promise<{ roleId: string; roleDeleted: EventEnvelope }> {
-    const admin = h.cmd(h.actor('alice'));
-    const role = await h.authz.roles.create(admin, { name: 'QA Leads' });
-    await h.authz.roles.delete(admin, role.id);
-    await h.repo.grants.insert(h.ctx(), {
-      id: uuidv7(),
-      schemeId: h.world.schemes.Locked.id,
-      permission: 'issue.delete',
-      granteeType: 'project_role',
-      granteeId: role.id,
-      condition: [],
-      createdAt: h.clock.now(),
-      createdBy: null,
-    });
-    const roleDeleted = h.outbox
-      .ofType(AUTHZ_EVENTS.changed)
-      .find((e) => (e.payload as { change: { kind: string } }).change.kind === 'role.deleted');
-    if (!roleDeleted) throw new Error('roles.delete published no role.deleted event');
-    return { roleId: role.id, roleDeleted };
-  }
-
-  it('the orphan grant is removed and exactly 1 authz.changed{cleanup, role_deleted, removedGrants 1, invalidate {}} is published', async () => {
-    // Arrange
-    const { h, cleanup, ctx } = setup();
-    const { roleId, roleDeleted } = await orphanAfterRoleDelete(h);
-    expect(grantsOf(h, 'project_role', roleId)).toHaveLength(1); // the race leftover exists
-    const eventsBefore = h.outbox.events.length;
+describe('referential-cleanup: group.deleted for a group that still exists (BG-67)', () => {
+  it('a group.deleted envelope naming a live group removes nothing and publishes nothing', async () => {
+    // Arrange — sızmış Redis kimliği / elle düzenlenmiş DLQ kaydı senaryosu
+    const { h, cleanup, ctx, envelope, storeSnapshot } = setup();
+    const before = storeSnapshot();
 
     // Act
-    await cleanup.handle(roleDeleted, ctx());
+    await cleanup.handle(
+      envelope(IDENTITY_EVENTS.groupDeleted, {
+        groupId: h.world.groups.qa.id,
+        name: 'qa',
+        memberIds: [h.world.users.carol],
+        bulk: false,
+      }),
+      ctx(),
+    );
 
     // Assert
-    expect(grantsOf(h, 'project_role', roleId)).toEqual([]);
-    expect(h.outbox.events.slice(eventsBefore)).toEqual([
+    expect({ store: storeSnapshot(), events: h.outbox.events }).toEqual({
+      store: before,
+      events: [],
+    });
+  });
+});
+
+describe('referential-cleanup: tenant_member.invited reconciles leftovers of an earlier membership (BG-68)', () => {
+  it('re-invited user: leftover role actors from before the invite do not grant project.admin', async () => {
+    // Arrange — P2 (Locked): project.admin ← project_role ADM. Önceki üyelikten kalan ADM aktörü (removed event'i
+    // işlenmeden yeniden davet); yeni üyelik `since` anında başladı.
+    const { h, cleanup, ctx, envelope } = setup();
+    const p2 = h.world.projects.P2.id;
+    const actor = { userId: RETURNING, kind: 'user' as const };
+    setMember(h, RETURNING, 'active', SINCE);
+    plantActor(h, p2, h.world.roles.ADM.id, RETURNING, at(-1));
+    const canAdmin = async () => {
+      h.authz.loader.clearL1();
+      return h.authz.can(h.ctx(), actor, 'project.admin', { projectId: p2 });
+    };
+    expect(await canAdmin()).toBe(true); // ön koşul: kalıntı bugün yetki veriyor
+
+    // Act
+    await cleanup.handle(envelope(IDENTITY_EVENTS.memberInvited, invitedPayload(RETURNING)), ctx());
+
+    // Assert
+    expect(await canAdmin()).toBe(false);
+  });
+
+  it('tenant_member.invited publishes one cleanup event with cause member_invited and the user (+ tenant) gens', async () => {
+    // Arrange
+    const { h, cleanup, ctx, envelope } = setup();
+    setMember(h, RETURNING, 'invited', SINCE);
+    plantActor(h, h.world.projects.P1.id, h.world.roles.DEV.id, RETURNING, at(-1));
+
+    // Act
+    await cleanup.handle(envelope(IDENTITY_EVENTS.memberInvited, invitedPayload(RETURNING)), ctx());
+
+    // Assert
+    expect(h.outbox.events.map((e) => e.payload)).toEqual([
       {
-        eventId: expect.any(String),
-        tenantId: h.world.tenantId,
-        aggregateType: 'tenant_authz',
-        aggregateId: h.world.tenantId,
-        eventType: AUTHZ_EVENTS.changed,
-        schemaVersion: 1,
-        payload: {
-          change: {
-            kind: 'cleanup',
-            cause: 'role_deleted',
-            removedActors: 0,
-            removedGrants: 1,
-            removedAssignments: 0,
-          },
-          invalidate: {},
+        change: {
+          kind: 'cleanup',
+          cause: 'member_invited',
+          removedActors: 1,
+          removedGrants: 0,
+          removedAssignments: 0,
         },
-        actorId: null,
-        requestId: null,
-        occurredAt: h.clock.now().toISOString(),
+        invalidate: { userIds: [RETURNING] },
       },
     ]);
   });
 
-  it('delivering the same role.deleted twice publishes exactly 1 cleanup event in total (redelivery removes nothing)', async () => {
+  it.each([
+    ['far in the past', '2000-01-01T00:00:00.000Z'],
+    ['far in the future', '2100-01-01T00:00:00.000Z'],
+  ])(
+    'the envelope carries no boundary: occurredAt %s does not change what is removed (the boundary is the membership since)',
+    async (_, occurredAt) => {
+      // Arrange
+      const { h, cleanup, ctx, envelope } = setup();
+      const { P1, P2 } = h.world.projects;
+      setMember(h, RETURNING, 'invited', SINCE);
+      plantActor(h, P1.id, h.world.roles.DEV.id, RETURNING, at(-1));
+      plantActor(h, P2.id, h.world.roles.DEV.id, RETURNING, at(+1));
+
+      // Act
+      await cleanup.handle(
+        envelope(IDENTITY_EVENTS.memberInvited, invitedPayload(RETURNING), occurredAt),
+        ctx(),
+      );
+
+      // Assert
+      expect(h.store.actors.filter((a) => a.id === RETURNING).map((a) => a.projectId)).toEqual([
+        P2.id,
+      ]);
+    },
+  );
+
+  it('a user grant from the earlier membership is removed too (user grants follow the same since rule)', async () => {
     // Arrange
-    const { h, cleanup, ctx } = setup();
-    const { roleDeleted } = await orphanAfterRoleDelete(h);
-    const eventsBefore = h.outbox.events.length;
+    const { h, cleanup, ctx, envelope } = setup();
+    const erin = h.world.users.erin; // dünya: Locked worklog.add (2026-09-15)
+    setMember(h, erin, 'invited', SINCE);
 
     // Act
-    await cleanup.handle(roleDeleted, ctx(1));
-    await cleanup.handle(roleDeleted, ctx(2));
+    await cleanup.handle(envelope(IDENTITY_EVENTS.memberInvited, invitedPayload(erin)), ctx());
 
     // Assert
-    expect(
-      h.outbox.events
-        .slice(eventsBefore)
-        .map((e) => (e.payload as { change: { kind: string; cause?: string } }).change),
-    ).toEqual([
-      {
-        kind: 'cleanup',
-        cause: 'role_deleted',
-        removedActors: 0,
-        removedGrants: 1,
-        removedAssignments: 0,
-      },
-    ]);
+    expect(grantsOf(h, 'user', erin)).toEqual([]);
   });
 });

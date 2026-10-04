@@ -4,6 +4,7 @@ import {
   IDENTITY_EVENTS,
   type GroupDeletedPayload,
   type GroupMembersChangedPayload,
+  type TenantMemberInvitedPayload,
   type TenantMemberRemovedPayload,
   type TenantMemberUpdatedPayload,
 } from '@orbit/contracts';
@@ -33,7 +34,7 @@ function capUserList(ids: readonly string[]): { ids: string[]; bulk: boolean } {
 }
 
 // ---- authz'nin tükettiği event'ler (BL-92): tek yayın noktası, payload contracts tipine bağlı ----
-// Kaynak kuralı (`test/unit/event-builders.test.ts`): bu dört event tipi identity `src`'inde yalnızca burada geçer;
+// Kaynak kuralı (`test/unit/event-builders.test.ts`): bu beş event tipi identity `src`'inde yalnızca burada geçer;
 // consumer'lar aynı interface'e bağlı contracts şemalarıyla parse eder.
 
 /** Üyelik geçişinin payload'ı (davet aktivasyonu, askıya alma, rol değişimi, login aktivasyonu). */
@@ -58,6 +59,19 @@ export function memberUpdatedEvent(
     aggregateType: 'tenant_member',
     aggregateId: payload.userId,
     eventType: IDENTITY_EVENTS.memberUpdated,
+    payload,
+  });
+}
+
+/** Davet: authz referans temizliği bunu uzlaştırma tetikleyicisi olarak dinler (A7b BG-68). */
+export function memberInvitedEvent(
+  ctx: EventMeta,
+  payload: TenantMemberInvitedPayload,
+): DomainEventInput<TenantMemberInvitedPayload> {
+  return eventFrom(ctx, {
+    aggregateType: 'tenant_member',
+    aggregateId: payload.userId,
+    eventType: IDENTITY_EVENTS.memberInvited,
     payload,
   });
 }

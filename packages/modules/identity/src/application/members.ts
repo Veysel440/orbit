@@ -23,6 +23,7 @@ import { toMemberDto } from './dto.js';
 import {
   eventFrom,
   groupMembersChangedEvent,
+  memberInvitedEvent,
   memberRemovedEvent,
   memberUpdatedEvent,
   memberUpdatedPayload,
@@ -108,16 +109,11 @@ export async function inviteMember(
   }
   await deps.outbox.publish(
     ctx.tx,
-    eventFrom(ctx, {
-      aggregateType: 'tenant_member',
-      aggregateId: user.id,
-      eventType: IDENTITY_EVENTS.memberInvited,
-      payload: {
-        userId: user.id,
-        email: user.email,
-        isTenantAdmin: input.isTenantAdmin,
-        invitedBy: ctx.actor.userId,
-      },
+    memberInvitedEvent(ctx, {
+      userId: user.id,
+      email: user.email,
+      isTenantAdmin: input.isTenantAdmin,
+      invitedBy: ctx.actor.userId,
     }),
   );
   return toMemberDto({ ...membership, user }, true);

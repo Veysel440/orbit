@@ -51,7 +51,7 @@ export function createTenantProvisioningPort(deps: {
   return buildTenantProvisioningPort({ ...deps, ...productionAdapters(deps.clock) });
 }
 
-/** apps/worker composition root: `consumers.push(...createAuthzConsumers({ cache, clock, log }))`. */
+/** apps/worker composition root: `consumers.push(...createAuthzConsumers({ cache, clock, log, identity }))`. */
 export function createAuthzConsumers(
   options: AuthzConsumersOptions,
 ): ConsumerDefinition<TenantTx>[] {

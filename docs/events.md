@@ -52,7 +52,9 @@ Taşıma: `outbox_events` → relay (`FOR UPDATE SKIP LOCKED`, tek leader) → R
 - **Abonelik maliyeti:** runner yalnızca `eventType`'a göre süzer; abone olunan her event için consumer'da bir tenant tx +
   `processed_events` satırı açılır (iş olmasa da). Ölçüm (A6b, `authz.referential-cleanup` × `authz.changed`, yalnızca
   `role.deleted` iş yapar): no-op tx p50 3,1 / p99 5,1 ms (arka plan), `authz.changed` başına defter satırı 1 → 2 (~209 B).
-  Yüksek hacimli bir event'e dar amaçla abone olmadan önce bu maliyet tartılır (retention: ADR-0003 v2).
+  Yüksek hacimli bir event'e dar amaçla abone olmadan önce bu maliyet tartılır (retention: ADR-0003 v2). A7b'de bu abonelik
+  **kaldırıldı**: rol silme ile grant yazımı satır kilidiyle sıralı (`roles.delete` `FOR UPDATE`, grant yazıcıları
+  `FOR KEY SHARE`), `role.deleted` sonrası yetim grant oluşamaz.
 
 ## DLQ — `orbit:events:dlq`
 
@@ -81,9 +83,13 @@ parolalı URL `-u` ile verilmez, `ps`/geçmişte görünür):
    işlemiş olanlar `processed_events` sayesinde `duplicate` (handler çalışmaz); DLQ'ya düşen consumer'ın satırı yok (tx geri
    alındı) → çalışır. (`processed_events` retention'ı eklendiğinde — ADR-0003 v2 — oynatma o pencere içinde yapılmalı.)
 
-   **Sıra ve kapsam (güvenlik):** DLQ'da bir `tenant_member.removed` temizliği varken aynı kullanıcı yeniden davet
-   edilmez — önce oynat, sonra davet et (aksi halde eski proje rolleri/grant'leri geri gelir); oynatma davetten SONRA
-   yapılırsa kullanıcının yeni atamaları da silinir. `XADD` tüm consumer group'larına gider: orijinal event'ten sonra
+   **Sıra ve kapsam (güvenlik):** üyelik temizliği bir **uzlaştırmadır** (A7b, BG-68): `tenant_member.removed` ve
+   `tenant_member.invited` yalnızca tetikler; consumer güncel üyeliği okur — üyelik varsa yalnızca üyelik başlamadan ÖNCE
+   (`created_at < sinceExact`, µs DB saati), yoksa temizlik tx'inin başlangıcından önce (BL-201) yazılmış user-aktör /
+   user-grant kalıntıları silinir. Bu yüzden DLQ'da bir `removed` temizliği varken yeniden davet edilen kullanıcının eski rolleri `invited`
+   uzlaştırmasıyla düşer ve geç oynatılan `removed` davetten SONRAKİ atamalara dokunmaz. Kalan pencere: iki event de
+   DLQ'dayken (ya da `authz.referential-cleanup` dururken) kullanıcı aktifleşirse kalıntı, uzlaştırma çalışana kadar
+   yetki verir — DLQ'yu boşaltmadan yeniden davet etmemek hâlâ iyi pratiktir. `XADD` tüm consumer group'larına gider: orijinal event'ten sonra
    eklenmiş bir consumer onu ilk kez işler — yan etkili consumer (bildirim/webhook) eklendiğinde yalnızca DLQ kaydındaki
    `consumer`'ı çalıştıran bir oynatma aracı gerekir.
 
@@ -95,6 +101,9 @@ parolalı URL `-u` ile verilmez, `ps`/geçmişte görünür):
    ```
 
 4. **Temizle:** oynatma başarılıysa (ya da kayıt bilinçli olarak bırakılıyorsa) `XDEL orbit:events:dlq "$DLQ_ID"`.
+   DLQ kaydı orijinal zarfın tüm alanlarını taşır — `tenant_member.invited` (A7b'den beri `authz.referential-cleanup`
+   dinler) e-posta (PII) içerir: kayıt oynatıldıktan ya da bilinçli olarak bırakıldıktan sonra `XDEL` **zorunludur**;
+   DLQ süresiz PII deposu değildir (retention: ADR-0003 v2).
 
 ## Katalog
 
@@ -110,10 +119,10 @@ parolalı URL `-u` ile verilmez, `ps`/geçmişte görünür):
 | `worklog.added` / `worklog.updated` / `worklog.deleted` | worklog | worklogId, issueId, seconds | issues(denormalize), reporting, notifications |
 | `sprint.started` / `sprint.completed` / `sprint.scope_changed` | reporting | sprintId, issueIds | reporting(snapshot), notifications |
 | `workflow.published` | workflow | workflowId, version, mapping | workflow(migration job) |
-| `authz.changed` **(uygulandı, M7-P3)** | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema` (`AUTHZ_EVENTS.changed`); aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz`; yayıncı `packages/modules/authz/src/application/*` (her komut tam 1 event; cleanup komutu — `application/cleanup.commands.ts`, referential-cleanup consumer'ı tetikler — kendi event'ini aynı tx'te yayınlar). `cleanup.cause`: `group_deleted` · `member_removed` · `project_deleted` · `role_deleted` (A6b, BG-41: `role.deleted`'dan sonra commit eden grant yazımının yetim `project_role` grant'i; `invalidate {}`) — enum'a değer eklemek geriye uyumlu genişleme, eski consumer `.strict()` uyuşmazlığında tenant gen'i yeniler | authz(`authz.cache-invalidator`; `authz.referential-cleanup` yalnızca `change.kind = role.deleted`), realtime(kick, M3), audit(M9) |
+| `authz.changed` **(uygulandı, M7-P3)** | authz | `change` (discriminated union: role.created/updated/deleted, role_actors.replaced, scheme.created/updated/deleted, scheme.default_changed, grant.added/removed, grants.replaced, project_scheme.assigned, project.initialized, tenant.provisioned, cleanup) + `invalidate { tenant?, userIds?, projectIds?, browse? }` — şema: `@orbit/contracts` `AuthzChangedPayloadSchema` (`AUTHZ_EVENTS.changed`); aggregate: `permission_scheme` / `project_role` / `project_authz` / `tenant_authz`; yayıncı `packages/modules/authz/src/application/*` (her komut tam 1 event; cleanup komutu — `application/cleanup.commands.ts`, referential-cleanup consumer'ı tetikler — kendi event'ini aynı tx'te yayınlar). `cleanup.cause`: `group_deleted` (grup hâlâ varsa no-op, A7b BG-67) · `member_removed` · `member_invited` (A7b BG-68 uzlaştırma) · `project_deleted` · `role_deleted` (A6b BG-41; **A7b'den beri üretilmez** — rol silme ↔ grant yazımı kilitle sıralı; eski event'ler için şemada) — enum'a değer eklemek geriye uyumlu genişleme, eski consumer `.strict()` uyuşmazlığında tenant gen'i yeniler | authz(`authz.cache-invalidator`), realtime(kick, M3), audit(M9) |
 | `tenant.created` / `tenant.updated` | identity | slug, name, plan / changes[] | audit |
 | `user.created` / `user.updated` | identity | userId, kind, email, name / userId, changes[] — **yalnızca komutun çalıştığı tenant'ın outbox'ına** yazılır (kullanıcı görüntü verisi canlı okunur ya da kısa TTL ile cache'lenir) | audit, notifications |
-| `tenant_member.invited` | identity | userId, email, isTenantAdmin, invitedBy | audit, notifications(v2 davet e-postası) |
+| `tenant_member.invited` | identity | userId, email, isTenantAdmin, invitedBy — şema `TenantMemberInvitedPayloadSchema` (A7b) | authz(referential-cleanup: kalıntı uzlaştırma, A7b BG-68), audit, notifications(v2 davet e-postası) |
 | `tenant_member.updated` | identity | userId, status, isTenantAdmin, previous{status,isTenantAdmin} | authz(cache-invalidator), audit |
 | `tenant_member.removed` | identity | userId, removedBy — sessions/api_tokens/group_members CASCADE ile silinir (bu event onların audit kaydıdır) | authz(cache-invalidator, referential-cleanup), audit, notifications(job iptali) |
 | `group.created` / `group.updated` / `group.deleted` | identity | groupId, name / changes[] / groupId, name, memberIds[], bulk (> 500 üye → memberIds boş, `bulk: true`) | authz(deleted: cleanup + invalidation; bulk → tenant gen), audit |
@@ -137,6 +146,6 @@ type FieldChange = {
 };
 ```
 
-_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` **uygulandı** (M7-P3; consumer'lar `authz.cache-invalidator` + `authz.referential-cleanup`, `apps/worker/src/main.ts`'te kayıtlı; plan §8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri **uygulandı** (M7-P2): adlar `@orbit/contracts` `IDENTITY_EVENTS`, payload tipleri `packages/contracts/src/identity.ts` (authz'nin tükettiği dördünün consumer şemaları da orada:
-`TenantMemberUpdatedPayloadSchema`, `TenantMemberRemovedPayloadSchema`, `GroupMembersChangedPayloadSchema`,
-`GroupDeletedPayloadSchema` — A6b, BL-92), yayıncı `packages/modules/identity/src/application/*` (plan §8, [M7-identity.plan.md](./modules/M7-identity.plan.md)); `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._
+_Durum: altyapı hazır (P0.3); katalogdaki event'ler modüller uygulandıkça `packages/contracts` altında zod şemalarıyla tanımlanır ve buraya link verilir. `authz.changed` **uygulandı** (M7-P3; consumer'lar `authz.cache-invalidator` + `authz.referential-cleanup`, `apps/worker/src/main.ts`'te kayıtlı; plan §8, [M7-authz.plan.md](./modules/M7-authz.plan.md)), identity event'leri **uygulandı** (M7-P2): adlar `@orbit/contracts` `IDENTITY_EVENTS`, payload tipleri `packages/contracts/src/identity.ts` (authz'nin tükettiği beşinin consumer şemaları da orada:
+`TenantMemberInvitedPayloadSchema` (A7b), `TenantMemberUpdatedPayloadSchema`, `TenantMemberRemovedPayloadSchema`,
+`GroupMembersChangedPayloadSchema`, `GroupDeletedPayloadSchema` — A6b, BL-92), yayıncı `packages/modules/identity/src/application/*` (plan §8, [M7-identity.plan.md](./modules/M7-identity.plan.md)); `project.*` satırları M1 planında onaylanınca kesinleşir (payload alan adları authz consumer'larının beklentisidir)._

@@ -39,7 +39,7 @@ function moduleConfig(genTtlSec: number, l2TtlSec: number) {
     cache: createMemoryCacheStore(clock),
     identity: createFakeIdentityPort(createFakeIdentityState()),
     projects: createFakeProjectsPort(createFakeProjectsState()),
-    repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+    repo: createInMemoryAuthzRepository(createInMemoryAuthzStore({ now: () => clock.now() })),
     outbox: createInMemoryOutbox({ clock }).port,
     options: { genTtlSec, l2TtlSec },
   };

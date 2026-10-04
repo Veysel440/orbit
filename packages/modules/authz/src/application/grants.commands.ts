@@ -17,6 +17,7 @@ import {
   type GrantSpec,
 } from '../domain/scheme.js';
 import type { AuthzCtx, AuthzDeps, CommandCtx } from './context.js';
+import type { NewGrant } from './ports.js';
 import type { DecisionApi } from './decision.js';
 import { toGrantDto } from './dto.js';
 import { publishAuthzChanged } from './events.js';
@@ -66,7 +67,8 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
     }
   }
 
-  function materialize(ctx: CommandCtx, schemeId: string, spec: GrantSpec, at: Date): Grant {
+  /** Yazılacak grant (`createdAt` DB'de damgalanır — A7b S2). */
+  function materialize(ctx: CommandCtx, schemeId: string, spec: GrantSpec): NewGrant {
     return {
       id: uuidv7(),
       schemeId,
@@ -74,7 +76,6 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
       granteeType: spec.granteeType,
       granteeId: spec.granteeId,
       condition: spec.condition,
-      createdAt: at,
       createdBy: ctx.actor.userId,
     };
   }
@@ -100,8 +101,8 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
           details: { reason: 'GRANT_EXISTS', grantId: duplicate.id },
         });
       }
-      const grant = materialize(ctx, scheme.id, spec, deps.clock.now());
-      await repo.grants.insert(ctx, grant); // yarış: permission_grants_unique → 23505 → 409 (repo eşler)
+      // yarış: permission_grants_unique → 23505 → 409 (repo eşler); `createdAt` DB'den (A7b S2)
+      const grant = await repo.grants.insert(ctx, materialize(ctx, scheme.id, spec));
       const dto = toGrantDto(grant);
       await publishAuthzChanged(
         deps,
@@ -154,9 +155,11 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
           : [],
       );
       const removedGrants = toRemove.filter((g) => deletedIds.has(g.id));
-      const now = deps.clock.now();
-      const added: Grant[] = toAdd.map((spec) => materialize(ctx, scheme.id, spec, now));
-      await repo.grants.insertMany(ctx, added); // tek statement; yarışta 23505 → 409
+      // tek statement; yarışta 23505 → 409
+      const added: Grant[] = await repo.grants.insertMany(
+        ctx,
+        toAdd.map((spec) => materialize(ctx, scheme.id, spec)),
+      );
       const result = { added: added.map(toGrantDto), removed: removedGrants.map(toGrantDto) };
       await publishAuthzChanged(
         deps,

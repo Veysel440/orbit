@@ -126,7 +126,6 @@ describe('#2 tenant isolation (RLS + composite FK)', () => {
             granteeType: 'anyone_logged_in',
             granteeId: null,
             condition: [],
-            createdAt: new Date(),
             createdBy: null,
           },
         ),
@@ -374,26 +373,30 @@ describe('#6 invalidation through the consumer (gen tokens)', () => {
 });
 
 describe('#7 referential cleanup consumer (real DB, same-tx outbox)', () => {
-  it('group.deleted → actors + grants removed, cleanup event in outbox; redelivery is a no-op', async () => {
+  it('group.deleted of a group that is gone → actors + grants removed, cleanup event in outbox; redelivery is a no-op', async () => {
+    // kendi dünyası (A7b): paylaşılan `world`un qa satırlarını silmez → #5 matrisi `--sequence.shuffle`'da da bağımsız
+    const own = await h.seedWorld();
     const [, cleanup] = h.consumers;
-    const groupId = world.groups.qa.id;
+    const groupId = own.groups.qa.id;
+    // A7b · BG-67: komut grubun gerçekten silindiğini identity port'undan doğrular — grup önce identity'den gider
+    h.identity.groups.delete(`${own.tenantId}:${groupId}`);
     const envelope = {
       eventId: uuidv7(),
-      tenantId: world.tenantId,
+      tenantId: own.tenantId,
       aggregateType: 'group',
       aggregateId: groupId,
       eventType: 'group.deleted',
       schemaVersion: 1,
-      payload: { groupId, name: 'qa', memberIds: [world.users.carol], bulk: false },
+      payload: { groupId, name: 'qa', memberIds: [own.users.carol], bulk: false },
       actorId: null,
       requestId: null,
       occurredAt: new Date().toISOString(),
     };
-    const before = (await h.outboxEvents(world.tenantId)).length;
-    await h.db.tenant(world.tenantId, (tx) =>
+    const before = (await h.outboxEvents(own.tenantId)).length;
+    await h.db.tenant(own.tenantId, (tx) =>
       cleanup!.handle(envelope, { tx, log: h.log, clock: h.clock, attempt: 1 }),
     );
-    const events = await h.outboxEvents(world.tenantId);
+    const events = await h.outboxEvents(own.tenantId);
     expect(events).toHaveLength(before + 1);
     expect(events[events.length - 1]?.payload).toEqual({
       change: {
@@ -407,15 +410,15 @@ describe('#7 referential cleanup consumer (real DB, same-tx outbox)', () => {
     });
     const [{ count }] = await h.truth<
       [{ count: number }]
-    >`SELECT count(*)::int AS count FROM project_role_actors WHERE tenant_id = ${world.tenantId} AND actor_id = ${groupId}`;
+    >`SELECT count(*)::int AS count FROM project_role_actors WHERE tenant_id = ${own.tenantId} AND actor_id = ${groupId}`;
     expect(count).toBe(0);
-    await h.db.tenant(world.tenantId, (tx) =>
+    await h.db.tenant(own.tenantId, (tx) =>
       cleanup!.handle(
         { ...envelope, eventId: uuidv7() },
         { tx, log: h.log, clock: h.clock, attempt: 2 },
       ),
     );
-    expect(await h.outboxEvents(world.tenantId)).toHaveLength(before + 1);
+    expect(await h.outboxEvents(own.tenantId)).toHaveLength(before + 1);
   });
 });
 

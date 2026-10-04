@@ -4,6 +4,7 @@ import {
   type CleanupTarget,
 } from '../domain/cleanup.js';
 import { authzCtx, type AuthzCtx, type AuthzDeps } from './context.js';
+import type { CreatedBefore } from './ports.js';
 import { publishAuthzChanged } from './events.js';
 
 export interface CleanupResult {
@@ -16,38 +17,54 @@ export interface CleanupResult {
  * M1 senkron yol) yalnızca hedefi verir. Silme çağıranın tx'inde (`ctx.tx` — consumer'da event'in tenant tx'i);
  * bir şey silindiyse AYNI tx'te tam 1 `authz.changed{cleanup}` (sistem işi: aktör yok). Idempotent: ikinci koşuda
  * 0 satır → event yok. Tenant tutamaktan doğrulanır (bağlamın iddiası değil); tetikleyici event'e değil güncel duruma
- * güvenilir (A6b review).
+ * güvenilir (A6b review; A7b): grup hâlâ varsa hiçbir şey silinmez (BG-67); üyelik hedefleri UZLAŞTIRMADIR (BG-68) —
+ * üyelik varsa yalnızca üyelikten ÖNCE (`created_at < sinceExact`), yoksa bu tx'in başlangıcından önce (`'tx_start'`,
+ * BL-201) yazılmış kalıntılar silinir. Sahte / geç / tekrar teslim edilen event mevcut üyeliğin satırlarına dokunamaz.
+ * ÖNKOŞUL: `run` tetikleyicinin commit'inden sonra açılan tx'te çağrılır (consumer); senkron yol eklenirse sınır
+ * okumanın `statement_timestamp()`'inden alınmalı (`DbBound`).
  */
 export interface CleanupCommands {
   run(ctx: AuthzCtx, target: CleanupTarget): Promise<CleanupResult>;
 }
 
-export function createCleanupCommands(deps: Pick<AuthzDeps, 'repo' | 'outbox'>): CleanupCommands {
+const NOTHING: CleanupRemoved = { actors: 0, grants: 0, assignments: 0 };
+
+export function createCleanupCommands(
+  deps: Pick<AuthzDeps, 'repo' | 'outbox' | 'identity'>,
+): CleanupCommands {
+  async function removeActor(
+    ctx: AuthzCtx,
+    actor: { type: 'user' | 'group'; id: string },
+    createdBefore?: CreatedBefore,
+  ): Promise<CleanupRemoved> {
+    const opts = createdBefore === undefined ? undefined : { createdBefore };
+    const actors = await deps.repo.roleActors.deleteByActor(ctx, actor, opts);
+    const grants = await deps.repo.grants.deleteByGrantee(ctx, actor.type, actor.id, opts);
+    return { actors, grants: grants.length, assignments: 0 };
+  }
+
   async function remove(ctx: AuthzCtx, target: CleanupTarget): Promise<CleanupRemoved> {
     switch (target.cause) {
-      case 'group_deleted':
-      case 'member_removed': {
-        const actor =
-          target.cause === 'group_deleted'
-            ? { type: 'group' as const, id: target.groupId }
-            : { type: 'user' as const, id: target.userId };
-        const actors = await deps.repo.roleActors.deleteByActor(ctx, actor);
-        const grants = await deps.repo.grants.deleteByGrantee(ctx, actor.type, actor.id);
-        return { actors, grants: grants.length, assignments: 0 };
+      case 'group_deleted': {
+        // BG-67: grup hâlâ varsa event sahte/bayat (id yeniden kullanılmaz) → hiçbir şey silinmez
+        if ((await deps.identity.groupsExist(ctx.tx, [target.groupId])).size > 0) return NOTHING;
+        return removeActor(ctx, { type: 'group', id: target.groupId });
+      }
+      case 'member_removed':
+      case 'member_invited': {
+        // BG-68 uzlaştırma: sınır event'ten değil güncel üyelikten (µs DB metni; SQL'de karşılaştırılır). Üyelik yoksa
+        // sınır bu tx'in başlangıcı (BL-201): okumadan sonra commit eden yeniden davet + yeni yazım silinmez
+        const membership = await deps.identity.getMembership(ctx.tx, target.userId);
+        return removeActor(
+          ctx,
+          { type: 'user', id: target.userId },
+          membership?.sinceExact ?? 'tx_start',
+        );
       }
       case 'project_deleted': {
         const actors = await deps.repo.roleActors.deleteByProject(ctx, target.projectId);
         const assignment = await deps.repo.assignments.delete(ctx, target.projectId);
         return { actors, grants: 0, assignments: assignment ? 1 : 0 };
-      }
-      case 'role_deleted': {
-        // BG-41: rol silindikten sonra commit eden grant yazımının yetimi (aktörler rolle CASCADE gider). `role.deleted`
-        // rol silmeyle aynı tx'te yazılır ve id yeniden kullanılmaz: rol hâlâ varsa event sahte/bayat → hiçbir şey silinmez
-        if (await deps.repo.roles.findById(ctx, target.roleId)) {
-          return { actors: 0, grants: 0, assignments: 0 };
-        }
-        const grants = await deps.repo.grants.deleteByGrantee(ctx, 'project_role', target.roleId);
-        return { actors: 0, grants: grants.length, assignments: 0 };
       }
     }
   }

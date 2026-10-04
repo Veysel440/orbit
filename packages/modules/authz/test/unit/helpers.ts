@@ -183,7 +183,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const events: string[] = [];
   const cacheCalls: CacheCall[] = [];
   const hooks: Harness['hooks'] = {};
-  const store = options.seed === false ? createInMemoryAuthzStore() : seedWorldStore(world);
+  // grant / aktör damgası identity sahtesinin üyelik saatiyle aynı (üretimde tek DB saati — A7b)
+  const blank = createInMemoryAuthzStore({ now: () => clock.now() });
+  const store = options.seed === false ? blank : seedWorldStore(world, blank);
   const outbox = createInMemoryOutbox({ clock });
   const { identity, projects } = seedWorldPorts(world);
   const { authz, repo } = createTestAuthz({

@@ -475,9 +475,14 @@ const TenantProvisioned = z
     defaultSchemeId: UuidSchema,
   })
   .strict();
+/**
+ * `role_deleted` artık üretilmez (A7b S3: rol silme ↔ grant yazımı kilitle sıralı, temizlik gerekmez) — stream'de / DLQ'da
+ * kalmış eski event'ler parse edilsin diye şemada kalır. `member_invited` (A7b BG-68): yeniden davette kalıntı uzlaştırma.
+ */
 export const CLEANUP_CAUSES = [
   'group_deleted',
   'member_removed',
+  'member_invited',
   'project_deleted',
   'role_deleted',
 ] as const;

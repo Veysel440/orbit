@@ -522,8 +522,8 @@ describe('commands', () => {
     });
 
     it('standalone export works with injected repo/outbox and does not require an authz instance', async () => {
-      const store = createInMemoryAuthzStore();
       const h = createHarness({ seed: false });
+      const store = createInMemoryAuthzStore({ now: () => h.clock.now() });
       const tenantId = uuidv7();
       const result = await provisionTenantDefaultsWith(
         fakeTx(tenantId),

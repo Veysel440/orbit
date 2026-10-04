@@ -22,11 +22,16 @@ import {
 } from '../../../src/index.js';
 import {
   buildTestAuthzConsumers,
+  createFakeIdentityPort,
+  createFakeIdentityState,
   createInMemoryAuthzRepository,
   createInMemoryAuthzStore,
   createInMemoryOutbox,
   fakeTx,
 } from '../../../src/testing/index.js';
+
+/** Invalidator testleri identity okumaz; cleanup consumer kurulumu için boş sahte port (A7b BG-67/68). */
+const noIdentity = () => createFakeIdentityPort(createFakeIdentityState());
 import { capturingLogger, createHarness, recordingCache, type CacheCall } from '../helpers.js';
 
 const u1 = uuidv7();
@@ -374,7 +379,8 @@ function invalidatorWithCapture() {
     clock,
     log,
     keyPrefix: 'test:authz',
-    repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+    identity: noIdentity(),
+    repo: createInMemoryAuthzRepository(createInMemoryAuthzStore({ now: () => clock.now() })),
     outbox: createInMemoryOutbox({ clock }).port,
   });
   const tenantId = uuidv7();
@@ -402,6 +408,7 @@ describe('consumers', () => {
       clock,
       log: silentLogger,
       keyPrefix: 'test:authz',
+      identity: noIdentity(),
       repo: createInMemoryAuthzRepository({
         roles: new Map(),
         schemes: new Map(),
@@ -409,6 +416,7 @@ describe('consumers', () => {
         actors: [],
         assignments: new Map(),
         calls: { loadRules: 0 },
+        now: () => new Date(0),
       }),
       outbox: createInMemoryOutbox({ clock }).port,
     });
@@ -458,7 +466,8 @@ describe('consumers', () => {
       clock,
       log: silentLogger,
       keyPrefix: 'test:authz',
-      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+      identity: noIdentity(),
+      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore({ now: () => clock.now() })),
       outbox: createInMemoryOutbox({ clock }).port,
     });
     const tenantId = uuidv7();
@@ -495,7 +504,8 @@ describe('consumers', () => {
       clock,
       log: silentLogger,
       keyPrefix: 'test:authz',
-      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore()),
+      identity: noIdentity(),
+      repo: createInMemoryAuthzRepository(createInMemoryAuthzStore({ now: () => clock.now() })),
       outbox: createInMemoryOutbox({ clock }).port,
     });
     const tenantId = uuidv7();
@@ -599,10 +609,12 @@ describe('consumers', () => {
       keyPrefix: 'test:authz',
       repo: h.repo,
       outbox: h.outbox.port,
+      identity: createFakeIdentityPort(h.identityState),
     });
     const ctx = { tx: fakeTx(h.world.tenantId), log: silentLogger, clock: h.clock, attempt: 1 };
 
-    // group qa: P1 VWR aktörü + Locked sprint.manage grantee'si
+    // group qa: P1 VWR aktörü + Locked sprint.manage grantee'si — grup identity'den gerçekten silinmiş (BG-67)
+    h.identityState.groups.delete(`${h.world.tenantId}:${h.world.groups.qa.id}`);
     await cleanup!.handle(
       envelope(h.world.tenantId, IDENTITY_EVENTS.groupDeleted, {
         groupId: h.world.groups.qa.id,
@@ -637,7 +649,8 @@ describe('consumers', () => {
     );
     expect(h.outbox.ofType(AUTHZ_EVENTS.changed)).toHaveLength(1);
 
-    // member removed: erin (Locked worklog.add user grantee; aktör değil)
+    // member removed: erin (Locked worklog.add user grantee; aktör değil) — üyelik gerçekten yok (BG-68 uzlaştırma)
+    h.identityState.members.delete(`${h.world.tenantId}:${h.world.users.erin}`);
     await cleanup!.handle(
       envelope(h.world.tenantId, IDENTITY_EVENTS.memberRemoved, {
         userId: h.world.users.erin,

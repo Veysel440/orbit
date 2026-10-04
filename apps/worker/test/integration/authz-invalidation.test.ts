@@ -41,6 +41,8 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
   const bob = uuidv7();
   const projectId = uuidv7();
   let devRoleId: string;
+  /** API ile worker aynı identity'yi görür (A7b: cleanup consumer'ı identity read port'u alır). */
+  const identity = createFakeIdentityState();
 
   const admin = { userId: alice, kind: 'user' as const };
   const bobActor = { userId: bob, kind: 'user' as const };
@@ -72,7 +74,6 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
     keyPrefix = `orbit-test:${uuidv7()}:authz`;
     // tenants satırı (FK) — migrator ile
     await h.truth`INSERT INTO tenants (id, slug, name) VALUES (${tenantId}, ${`w${tenantId.slice(-12)}`}, 'W')`;
-    const identity = createFakeIdentityState();
     identity.members.set(`${tenantId}:${alice}`, { status: 'active', isTenantAdmin: true });
     identity.members.set(`${tenantId}:${bob}`, { status: 'active', isTenantAdmin: false });
     const projects = createFakeProjectsState();
@@ -126,6 +127,7 @@ describe('authz cache invalidation through relay + consumer runner (real Postgre
         clock: systemClock,
         log: silentLogger,
         keyPrefix,
+        identity: createFakeIdentityPort(identity),
       }),
       retry: createRetryPolicy(3, noBackoff),
       consumerId: 'authz-test',

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { uuidv7 } from '@orbit/core';
+import { FixedClock, uuidv7 } from '@orbit/core';
 import { drizzleTx, type TenantTx } from '@orbit/db';
 import {
   describePostgresOnly,
@@ -18,6 +18,7 @@ import {
   apiTokenRecord,
   contractNamespace,
   identityRepositoryContract,
+  membershipRecord,
   seedApiTokens,
   seedGroup,
   seedMember,
@@ -117,6 +118,13 @@ async function usersScans(tx: TenantTx): Promise<number> {
   return row.scans;
 }
 
+/** DB sunucu saati (`clock_timestamp()`, ifade anı) — migrator bağlantısından; aynı sunucu saati. */
+async function dbClock(): Promise<Date> {
+  const [row] = await h.truth<{ at: Date }[]>`SELECT clock_timestamp() AS at`;
+  if (!row) throw new Error('clock_timestamp() satır döndürmedi');
+  return row.at;
+}
+
 describePostgresOnly('identity repository', runner, (itEnv) => {
   // ---------- A7b · BL-52: toplu üyelik okuması users'a dokunmaz ----------
 
@@ -152,6 +160,36 @@ describePostgresOnly('identity repository', runner, (itEnv) => {
   );
 
   // ---------- A7b · S2: üyelik created_at'i DB saatinden (uygulama saati kaymış olsa da) ----------
+
+  itEnv(
+    'members.insert stamps created_at with the DB clock (between clock_timestamp() before and after), ignoring an application clock fixed at 2000-01-01',
+    async (env) => {
+      // Arrange — uygulama saati 26 yıl geride: created_at buradan gelirse aralığın dışında kalır
+      await seedTenant(env);
+      const user = await seedUser(env, 'alice');
+      const appNow = new FixedClock('2000-01-01T00:00:00.000Z').now();
+      const membership = membershipRecord(env.tenantId, user.id, {
+        invitedAt: appNow,
+        joinedAt: appNow,
+        createdAt: appNow,
+        updatedAt: appNow,
+      });
+
+      // Act
+      const before = await dbClock();
+      await env.inTenant((tx) => repo.members.insert(tx, membership));
+      const after = await dbClock();
+
+      // Assert
+      const [row] = await h.truth<{ created_at: Date }[]>`
+        SELECT created_at FROM tenant_members WHERE tenant_id = ${env.tenantId} AND user_id = ${user.id}`;
+      const createdAt = row?.created_at.getTime() ?? Number.NaN;
+      expect({
+        notAppClock: createdAt !== appNow.getTime(),
+        withinDbClock: createdAt >= before.getTime() && createdAt <= after.getTime(),
+      }).toEqual({ notAppClock: true, withinDbClock: true });
+    },
+  );
 
   // ---------- BL-53 (K-17): liste sayfası üye tablosuna dokunmaz (maliyet Σ üye değil) ----------
 

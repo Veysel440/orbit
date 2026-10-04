@@ -1,13 +1,17 @@
+import { createAuthzConsumers, type AuthzCacheStore } from '@orbit/authz';
 import {
   FixedClock,
   silentLogger,
   uuidv7,
+  type Clock,
+  type ConsumerDefinition,
   type DomainEventInput,
   type EventEnvelope,
   type Logger,
 } from '@orbit/core';
-import { createDb, publishToOutbox, type DbConnection } from '@orbit/db';
+import { createDb, publishToOutbox, type DbConnection, type TenantTx } from '@orbit/db';
 import { PROBE_TABLE, resolveTestDbUrls, resolveTestRedisUrl, rlsProbe } from '@orbit/db/testing';
+import { createIdentityReadPort } from '@orbit/identity';
 import { Redis } from 'ioredis';
 
 import { EventStream } from '../../src/events/streams.js';
@@ -86,6 +90,20 @@ export function createHarness(): Harness {
       await truthDb.close();
     },
   };
+}
+
+/**
+ * authz consumer'ları — `apps/worker/src/main.ts` ile AYNI kompozisyon (A7b sözleşmesi): üretim adaptörleri (Drizzle repo
+ * + outbox publisher) ve `identity: createIdentityReadPort()` (BG-67: `group_deleted` temizliği grubun gerçekten
+ * silindiğini identity'ye sorar; BG-68: `member_removed`/`member_invited` uzlaştırması üyeliği okur).
+ */
+export function workerAuthzConsumers(options: {
+  cache: AuthzCacheStore;
+  clock: Clock;
+  log: Logger;
+  keyPrefix?: string;
+}): ConsumerDefinition<TenantTx>[] {
+  return createAuthzConsumers({ ...options, identity: createIdentityReadPort() });
 }
 
 export async function waitFor(

@@ -9,8 +9,8 @@ import type { AuthzInvalidate } from '@orbit/contracts';
 export type CleanupTarget =
   | { cause: 'group_deleted'; groupId: string }
   | { cause: 'member_removed'; userId: string }
-  | { cause: 'project_deleted'; projectId: string }
-  | { cause: 'role_deleted'; roleId: string };
+  | { cause: 'member_invited'; userId: string }
+  | { cause: 'project_deleted'; projectId: string };
 
 export interface CleanupRemoved {
   actors: number;
@@ -21,10 +21,10 @@ export interface CleanupRemoved {
 /**
  * Silinen satırlara göre invalidation bloğu; hiçbir şey silinmediyse `null` (event yok — ikinci teslim idempotent).
  *  - `group_deleted` → tenant gen'i (eski üyeler bilinmiyor)
- *  - `member_removed` → kullanıcı gen'i; kullanıcı grantee'si silindiyse grant seti de değişti → tenant gen'i
+ *  - `member_removed` / `member_invited` (uzlaştırma) → kullanıcı gen'i; kullanıcı grantee'si silindiyse grant seti de
+ *    değişti → tenant gen'i
  *  - `project_deleted` → proje + browse gen'leri
- *  - `role_deleted` (BG-41) → boş: rolün aktörleri CASCADE ile gitti, `role.deleted` tenant gen'ini zaten yeniledi;
- *    kimsenin taşımadığı role verilmiş (yarışta sonradan yazılmış) grant etkin yetki vermez
+ *  (`role_deleted` A7b'de kalktı: rol silme ↔ grant yazımı kilitle sıralı, sonradan yazılmış yetim grant olamaz)
  */
 export function invalidateForCleanup(
   target: CleanupTarget,
@@ -35,12 +35,11 @@ export function invalidateForCleanup(
     case 'group_deleted':
       return { tenant: true };
     case 'member_removed':
+    case 'member_invited':
       return removed.grants > 0
         ? { userIds: [target.userId], tenant: true }
         : { userIds: [target.userId] };
     case 'project_deleted':
       return { projectIds: [target.projectId], browse: true };
-    case 'role_deleted':
-      return {};
   }
 }

@@ -1,10 +1,10 @@
 import type { GranteeType, Permission, RoleActor } from '@orbit/contracts';
-import { anyUuid, drizzleTx, forTenant, schema } from '@orbit/db';
+import { anyUuid, createdBefore, drizzleTx, forTenant, schema } from '@orbit/db';
 import { InternalError, NotFoundError } from '@orbit/core';
 import { and, asc, eq, getTableName, inArray, or, sql, type SQL } from 'drizzle-orm';
 
 import type { AuthzCtx } from '../application/context.js';
-import type { AuthzRepository, RoleActorRow } from '../application/ports.js';
+import type { AuthzRepository, NewGrant, RoleActorRow } from '../application/ports.js';
 import type { EffectiveRule } from '../domain/effective.js';
 import type { ProjectRole } from '../domain/role.js';
 import type { Grant, GrantSpec, PermissionScheme } from '../domain/scheme.js';
@@ -102,6 +102,37 @@ function actorMatches(userId: string, groupIds: readonly string[]) {
       eq(projectRoleActors.actorType, 'group'),
       inArray(projectRoleActors.actorId, [...groupIds]),
     ),
+  );
+}
+
+/** Grant satırı: `created_at` = DB `clock_timestamp()` (A7b S2 — uzlaştırma sınırıyla aynı saat). */
+function grantRow(ctx: AuthzCtx, grant: NewGrant) {
+  return {
+    ...grant,
+    condition: toConditionColumn(grant),
+    tenantId: ctx.tx.tenantId,
+    createdAt: sql`clock_timestamp()`,
+  };
+}
+
+/** Tek çok satırlı INSERT; dönen grant'ler girdi sırasıyla, `createdAt` DB'den (S2). */
+function insertGrants(ctx: AuthzCtx, grants: readonly NewGrant[]): Promise<Grant[]> {
+  if (grants.length === 0) return Promise.resolve([]);
+  return translatePgErrors(
+    async () => {
+      const rows = await drizzleTx(ctx.tx)
+        .insert(permissionGrants)
+        .values(grants.map((grant) => grantRow(ctx, grant)))
+        .returning({ id: permissionGrants.id, createdAt: permissionGrants.createdAt });
+      // anahtar küçük harf (uuid kanonik); düz INSERT her satırı döndürür — eksik satır iç hata (uygulama saatine düşmez)
+      const stamped = new Map(rows.map((row) => [row.id.toLowerCase(), row.createdAt]));
+      return grants.map((grant) => {
+        const createdAt = stamped.get(grant.id.toLowerCase());
+        if (!createdAt) throw new InternalError('grant insert: RETURNING satırı eksik');
+        return { ...grant, createdAt };
+      });
+    },
+    { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
   );
 }
 
@@ -289,6 +320,9 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
                   actorType: actor.type,
                   actorId: actor.id,
                   createdBy,
+                  // ifade anı DB saati (A7b S2): tx başlangıcı `now()` değil — davetten önce başlamış tx'in davetten
+                  // sonra yazdığı satır `since`'ten sonra damgalanır
+                  createdAt: sql`clock_timestamp()`,
                 })),
               )
               .onConflictDoNothing();
@@ -330,7 +364,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             ),
           );
       },
-      async deleteByActor(ctx, actor) {
+      async deleteByActor(ctx, actor, opts) {
         const rows = await drizzleTx(ctx.tx)
           .delete(projectRoleActors)
           .where(
@@ -338,6 +372,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
               forTenant(projectRoleActors, ctx.tx),
               eq(projectRoleActors.actorType, actor.type),
               eq(projectRoleActors.actorId, actor.id),
+              createdBefore(projectRoleActors.createdAt, opts?.createdBefore),
             ),
           )
           .returning({ roleId: projectRoleActors.roleId });
@@ -511,32 +546,13 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .where(and(forTenant(permissionGrants, ctx.tx), eq(permissionGrants.schemeId, schemeId)));
         return row?.count ?? 0;
       },
-      insert(ctx, grant) {
-        return translatePgErrors(
-          async () => {
-            await drizzleTx(ctx.tx)
-              .insert(permissionGrants)
-              .values({ ...grant, condition: toConditionColumn(grant), tenantId: ctx.tx.tenantId });
-          },
-          { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
-        );
+      async insert(ctx, grant) {
+        const [stored] = await insertGrants(ctx, [grant]);
+        if (!stored) throw new InternalError('grant insert: satır dönmedi');
+        return stored;
       },
       insertMany(ctx, grants) {
-        if (grants.length === 0) return Promise.resolve();
-        return translatePgErrors(
-          async () => {
-            await drizzleTx(ctx.tx)
-              .insert(permissionGrants)
-              .values(
-                grants.map((grant) => ({
-                  ...grant,
-                  condition: toConditionColumn(grant),
-                  tenantId: ctx.tx.tenantId,
-                })),
-              );
-          },
-          { unique: GRANT_UNIQUE, foreignKey: 'Scheme bulunamadı' },
-        );
+        return insertGrants(ctx, grants);
       },
       async insertIfAbsent(ctx, grants) {
         if (grants.length === 0) return 0;
@@ -545,13 +561,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           async () => {
             const rows = await drizzleTx(ctx.tx)
               .insert(permissionGrants)
-              .values(
-                grants.map((grant) => ({
-                  ...grant,
-                  condition: toConditionColumn(grant),
-                  tenantId: ctx.tx.tenantId,
-                })),
-              )
+              .values(grants.map((grant) => grantRow(ctx, grant)))
               // hedef `condition` DEĞİL `condition_hash`: UNIQUE 0004 ile hash'e taşındı (BL-03); `condition`
               // hedefi bu index'e uymaz → 42P10 (ölçüldü)
               .onConflictDoNothing({
@@ -591,12 +601,13 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         const rows = await deleteLockedGrants(ctx, locked).returning({ id: permissionGrants.id });
         return rows.map((row) => row.id);
       },
-      async deleteByGrantee(ctx, granteeType, granteeId) {
+      async deleteByGrantee(ctx, granteeType, granteeId, opts) {
         const locked = await lockGrantIdsInOrder(
           ctx,
           and(
             eq(permissionGrants.granteeType, granteeType),
             eq(permissionGrants.granteeId, granteeId),
+            createdBefore(permissionGrants.createdAt, opts?.createdBefore),
           ),
         );
         if (locked.length === 0) return [];

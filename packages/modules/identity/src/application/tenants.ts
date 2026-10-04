@@ -13,7 +13,7 @@ import { assertValidSlug, type Tenant } from '../domain/tenant.js';
 import { displayNameFor, type User } from '../domain/user.js';
 import { assertTenantAdmin, type CommandCtx } from './context.js';
 import { toTenantDto } from './dto.js';
-import { eventFrom } from './events.js';
+import { eventFrom, memberInvitedEvent } from './events.js';
 import type { IdentityDeps } from './ports.js';
 
 export interface CreateTenantResult {
@@ -115,11 +115,11 @@ export async function createTenant(
     }
     await deps.outbox.publish(
       tx,
-      eventFrom(ctx, {
-        aggregateType: 'tenant_member',
-        aggregateId: admin.id,
-        eventType: IDENTITY_EVENTS.memberInvited,
-        payload: { userId: admin.id, email: admin.email, isTenantAdmin: true, invitedBy: actorId },
+      memberInvitedEvent(ctx, {
+        userId: admin.id,
+        email: admin.email,
+        isTenantAdmin: true,
+        invitedBy: actorId,
       }),
     );
 

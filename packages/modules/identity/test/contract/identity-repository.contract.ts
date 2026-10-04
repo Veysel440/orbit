@@ -334,9 +334,9 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       // Act
       const membership = await seedMembership(env, user, env.tenantId, { isTenantAdmin: true });
 
-      // Assert
+      // Assert — created_at implementasyonun saatinden (A7b S2; DB saati postgres-only blokta)
       expect(await env.inTenant((tx) => env.repo.members.find(tx, user.id))).toEqual({
-        ...membership,
+        ...storedMembership(membership),
         user,
       });
     },
@@ -951,11 +951,11 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
           ]),
         );
 
-        // Assert — sıra sözleşmenin parçası değil
+        // Assert — sıra sözleşmenin parçası değil; created_at implementasyonun saatinden (A7b S2)
         expect([...rows].sort((a, b) => (a.userId < b.userId ? -1 : 1))).toEqual([
-          { ...activeRow, user: active },
-          { ...invitedRow, user: invited },
-          { ...suspendedRow, user: suspended },
+          { ...storedMembership(activeRow), user: active },
+          { ...storedMembership(invitedRow), user: invited },
+          { ...storedMembership(suspendedRow), user: suspended },
         ]);
       },
 
@@ -1114,9 +1114,10 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
           upper: await env.repo.members.find(tx, user.id.toUpperCase()),
         }));
 
-        // Assert
-        const expected = { ...membership, user };
+        // Assert — created_at implementasyonun saatinden (A7b S2); iki okuma aynı satır
+        const expected = { ...storedMembership(membership), user };
         expect(found).toEqual({ lower: expected, upper: expected });
+        expect(found.upper?.createdAt).toEqual(found.lower?.createdAt);
       },
 
     'groups.findById with the UPPER-case id returns the same group as the lower-case id (BG-37)':

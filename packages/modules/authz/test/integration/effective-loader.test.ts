@@ -31,7 +31,6 @@ beforeAll(async () => {
         granteeType: 'anyone_logged_in',
         granteeId: null,
         condition: [],
-        createdAt: h.clock.now(),
         createdBy: null,
       },
     ),

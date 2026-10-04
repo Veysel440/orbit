@@ -57,7 +57,7 @@ const identitySrc = readSources(PKG_ROOT, ['src'], {
 
 /** `IDENTITY_EVENTS.x`, `IDENTITY_EVENTS\n  .x` ve `IDENTITY_EVENTS['x']`; `memberUpdatedAt` gibi uzantılar eşleşmez. */
 const BUILDER_EVENT_KEY_RE =
-  /\bIDENTITY_EVENTS\s*(?:\.\s*|\[\s*['"`])(?:memberUpdated|memberRemoved|groupDeleted|groupMembersChanged)\b/g;
+  /\bIDENTITY_EVENTS\s*(?:\.\s*|\[\s*['"`])(?:memberInvited|memberUpdated|memberRemoved|groupDeleted|groupMembersChanged)\b/g;
 
 /** Ham event tipi metni (sabit atlatma yolu): `'tenant_member.updated'` vb. */
 const RAW_EVENT_TYPE_RE =
@@ -113,7 +113,7 @@ describe('identity event builders are the single publishing point for authz-rele
     expect(all.length).toBeGreaterThan(0);
   });
 
-  it('target: IDENTITY_EVENTS.memberUpdated|memberRemoved|groupDeleted|groupMembersChanged appear only in src/application/events.ts', () => {
+  it('target: IDENTITY_EVENTS.memberInvited|memberUpdated|memberRemoved|groupDeleted|groupMembersChanged appear only in src/application/events.ts', () => {
     // Arrange / Act
     const outside = hits(identitySrc, BUILDER_EVENT_KEY_RE).filter(
       (hit) => !hit.startsWith(`${BUILDERS_FILE}:`),

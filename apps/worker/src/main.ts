@@ -1,6 +1,7 @@
 import { createAuthzConsumers, createRedisCacheStore } from '@orbit/authz';
 import { systemClock } from '@orbit/core';
 import { assertAppRole, assertSessionTimeouts, createDb } from '@orbit/db';
+import { createIdentityReadPort } from '@orbit/identity';
 import { bootStep, createLogger } from '@orbit/logging';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -114,7 +115,8 @@ const relay = createRelay({
 
 /**
  * Modül consumer'ları (ADR-0003). authz (M7-P3): `authz.cache-invalidator` (gen token bump; anahtar ön eki
- * api ile aynı varsayılan) + `authz.referential-cleanup` (group/member/project silinince satır temizliği).
+ * api ile aynı varsayılan) + `authz.referential-cleanup` (group/member/project silinince satır temizliği; yeniden
+ * davette kalıntı uzlaştırma — güncel durumu identity okuma port'undan okur, A7b BG-67/68).
  * Sonrakiler: `...auditConsumers, ...notificationConsumers` (Faz 1+).
  */
 const consumers: WorkerConsumer[] = [
@@ -122,6 +124,7 @@ const consumers: WorkerConsumer[] = [
     cache: createRedisCacheStore(cacheConnection),
     clock: systemClock,
     log,
+    identity: createIdentityReadPort(),
   }),
 ];
 

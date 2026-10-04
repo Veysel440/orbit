@@ -343,6 +343,13 @@ export interface TenantMemberUpdatedPayload {
   previous: { status: MembershipStatus; isTenantAdmin: boolean };
 }
 
+export interface TenantMemberInvitedPayload {
+  userId: string;
+  email: string | null;
+  isTenantAdmin: boolean;
+  invitedBy: string | null;
+}
+
 export interface TenantMemberRemovedPayload {
   userId: string;
   removedBy: string | null;
@@ -377,6 +384,14 @@ export const TenantMemberUpdatedPayloadSchema = z.looseObject({
   isTenantAdmin: z.boolean(),
   previous: z.looseObject({ status: MembershipStatusSchema, isTenantAdmin: z.boolean() }),
 }) satisfies z.ZodType<TenantMemberUpdatedPayload>;
+
+/** authz yalnızca `userId`'yi kullanır (BG-68 uzlaştırma tetikleyicisi); diğer alanlar audit/bildirim için. */
+export const TenantMemberInvitedPayloadSchema = z.looseObject({
+  userId: UuidSchema,
+  email: z.string().nullable(),
+  isTenantAdmin: z.boolean(),
+  invitedBy: UuidSchema.nullable(),
+}) satisfies z.ZodType<TenantMemberInvitedPayload>;
 
 export const TenantMemberRemovedPayloadSchema = z.looseObject({
   userId: UuidSchema,

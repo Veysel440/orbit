@@ -335,7 +335,10 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       insert: (tx, membership) =>
         translatePgErrors(
           async () => {
-            await drizzleTx(tx).insert(tenantMembers).values(membership);
+            // created_at = DB saati, ifade anı (A7b S2): uzlaştırma sınırı (`since`) aktör/grant satırlarıyla aynı saatten
+            await drizzleTx(tx)
+              .insert(tenantMembers)
+              .values({ ...membership, createdAt: sql`clock_timestamp()` });
           },
           { unique: 'Kullanıcı zaten üye', foreignKey: 'Kullanıcı ya da tenant bulunamadı' },
         ),

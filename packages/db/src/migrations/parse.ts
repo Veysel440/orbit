@@ -11,7 +11,11 @@
  *
  * Kurallar: numaralar 0001'den başlar, ardışıktır; her dosyada `-- up` ve `-- down` bölümü zorunludur;
  * uygulanmış bir migration dosyası silinemez/yeniden numaralanamaz (CLAUDE.md: mevcut migration düzenlenmez).
+ * Düzenlenemez kuralı checksum'la zorlanır (BL-177): dosyanın sha256'sı uygulanırken kaydedilir, sonra değişirse
+ * runner reddeder (`verifyAppliedChecksums`).
  */
+
+import { createHash } from 'node:crypto';
 
 export interface Migration {
   version: number;
@@ -21,6 +25,22 @@ export interface Migration {
   down: string;
   /** `-- transaction: false` başlığı varsa `false`; migration tek bir transaction içinde ÇALIŞMAZ. */
   transactional: boolean;
+  /** Tüm dosyanın sha256'sı (`migrationChecksum`), 64 küçük harf hex — yorum ve boşluk değişikliği de sayılır. */
+  checksum: string;
+}
+
+/** `schema_migrations` satırı: checksum'ı BL-177'den önce uygulanmış satırlarda `null` (ilk koşuda doldurulur). */
+export interface AppliedMigration {
+  version: number;
+  checksum: string | null;
+}
+
+/** Uygulandıktan sonra dosyası değişmiş migration. */
+export interface ChecksumDrift {
+  version: number;
+  fileName: string;
+  recorded: string;
+  actual: string;
 }
 
 export class MigrationParseError extends Error {
@@ -38,6 +58,37 @@ export class MigrationPlanError extends Error {
     super(message);
     this.name = 'MigrationPlanError';
   }
+}
+
+/** Uygulanmış bir migration dosyası değişmiş: hiçbir ifade koşmadan önce fırlatılır. */
+export class MigrationChecksumError extends MigrationPlanError {
+  constructor(readonly drifted: readonly ChecksumDrift[]) {
+    super(
+      drifted
+        .map(
+          (d) =>
+            `migration ${d.fileName} was modified after it was applied ` +
+            `(recorded sha256 ${d.recorded}, file ${d.actual})`,
+        )
+        .join('; ') +
+        '. Applied migrations are never edited: restore the file and write a new migration ' +
+        '(exceptional fix procedure: packages/db/migrations/README.md)',
+    );
+    this.name = 'MigrationChecksumError';
+  }
+}
+
+/** UTF-8 BOM (U+FEFF) — kaynakta görünmez bayt olarak yazılmaz (lint `no-irregular-whitespace`). */
+const BOM = String.fromCharCode(0xfeff);
+
+/**
+ * Dosya içeriğinin sha256'sı (hex). Normalizasyon yalnızca platform farkı içindir: baştaki UTF-8 BOM atılır, CRLF → LF.
+ * Başka hiçbir şey (yorum, sondaki boşluk) normalize edilmez — uygulanmış dosyada her değişiklik farktır.
+ */
+export function migrationChecksum(content: string): string {
+  const withoutBom = content.startsWith(BOM) ? content.slice(BOM.length) : content;
+  const normalized = withoutBom.replaceAll('\r\n', '\n');
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 const FILE_NAME_RE = /^(\d{4})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$/;
@@ -99,7 +150,52 @@ export function parseMigration(fileName: string, content: string): Migration {
     .trim();
   if (up.length === 0) throw new MigrationParseError(fileName, '`-- up` section is empty');
 
-  return { version: header.version, name: header.name, fileName, up, down, transactional };
+  return {
+    version: header.version,
+    name: header.name,
+    fileName,
+    up,
+    down,
+    transactional,
+    checksum: migrationChecksum(content),
+  };
+}
+
+/**
+ * Uygulanmış satırları dosyalarla karşılaştırır: `drifted` = kayıtlı checksum ≠ dosyanınki, `unrecorded` = checksum'ı
+ * henüz yok (ilk görüşte kaydedilecek). Dosyası olmayan uygulanmış versiyon burada yok sayılır (`planUp`/`planDown` hatası).
+ */
+export function diffChecksums(
+  available: readonly Migration[],
+  applied: readonly AppliedMigration[],
+): { drifted: ChecksumDrift[]; unrecorded: Migration[] } {
+  const byVersion = new Map(available.map((m) => [m.version, m]));
+  const drifted: ChecksumDrift[] = [];
+  const unrecorded: Migration[] = [];
+  for (const row of [...applied].sort((a, b) => a.version - b.version)) {
+    const migration = byVersion.get(row.version);
+    if (!migration) continue;
+    if (row.checksum === null) unrecorded.push(migration);
+    else if (row.checksum !== migration.checksum) {
+      drifted.push({
+        version: row.version,
+        fileName: migration.fileName,
+        recorded: row.checksum,
+        actual: migration.checksum,
+      });
+    }
+  }
+  return { drifted, unrecorded };
+}
+
+/** Değişmiş dosya varsa `MigrationChecksumError`; yoksa checksum'ı kaydedilecek uygulanmış migration'lar. */
+export function verifyAppliedChecksums(
+  available: readonly Migration[],
+  applied: readonly AppliedMigration[],
+): Migration[] {
+  const { drifted, unrecorded } = diffChecksums(available, applied);
+  if (drifted.length > 0) throw new MigrationChecksumError(drifted);
+  return unrecorded;
 }
 
 /** Sıralar ve numaralandırmayı doğrular: kopya yok, boşluk yok, 1'den başlar. */

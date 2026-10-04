@@ -46,7 +46,8 @@ export interface RlsTableReport {
   allowlisted?: { reason: string };
   /**
    * Tablo `APPEND_ONLY_TABLES`'taysa gerekçesi: uygulama rolünde UPDATE (tablo ya da sütun), DELETE ve TRIGGER yok;
-   * tabloda satırı silen/değiştiren cascade FK eylemi yok.
+   * tabloda satırı silen/değiştiren cascade FK eylemi yok. (`MIGRATOR_ONLY_TABLES` raporda işaretlenmez — bilinçli: o
+   * tablolar zaten izin listesinde gerekçeli; ihlal problem olarak görünür.)
    */
   appendOnly?: { reason: string };
   problems: string[];
@@ -105,16 +106,28 @@ export const APPEND_ONLY_TABLES: Readonly<Record<string, string>> = {
     'silinen ya da değişen satır en-az-bir-kez teslimatta yan etkiyi yineler',
 };
 
+/**
+ * Uygulama rolünün HİÇBİR hakkı olmaması gereken tablolar (tablo ya da sütun düzeyi). `schema_migrations`: BL-177
+ * checksum defteri — `orbit_app` `checksum`'ı NULL'layıp ilk görüşte kaydı yeniden tetikleyebilir ya da sürüm satırını
+ * silip eski bir migration'ı yeniden koşturabilirdi (A7a review, sec LOW-4).
+ */
+export const MIGRATOR_ONLY_TABLES: Readonly<Record<string, string>> = {
+  schema_migrations:
+    'migration defteri ve BL-177 checksum kaydı: yalnızca orbit_migrator okur/yazar; uygulama hakkı kaydın bütünlüğünü bozar',
+};
+
 /** Tablo adı → gerekçe listeleri; `tableReport`'un kuralları (testte enjekte edilebilir). */
 export interface TableRules {
   allow: RlsAllowlist;
   appendOnly: Readonly<Record<string, string>>;
+  migratorOnly: Readonly<Record<string, string>>;
 }
 
 /** Üretim kural seti — tek kaynak: `checkRlsCoverage` (yalnızca izin listesini seçeneklerden değiştirir) ve `tableReport` varsayılanı. */
 export const DEFAULT_TABLE_RULES: TableRules = {
   allow: DEFAULT_RLS_ALLOWLIST,
   appendOnly: APPEND_ONLY_TABLES,
+  migratorOnly: MIGRATOR_ONLY_TABLES,
 };
 
 export function normalizeAllowlist(
@@ -140,6 +153,8 @@ export interface CoverageRow {
   app_can_update_any: boolean;
   app_can_delete: boolean;
   app_can_trigger: boolean;
+  /** Tablo ya da sütun düzeyinde herhangi bir hak. */
+  app_has_any: boolean;
   /** Tabloda satırı silen/değiştiren ON DELETE/UPDATE CASCADE · SET NULL · SET DEFAULT FK eylemi. */
   fk_rewrites_rows: boolean;
   policy_cmd: string | null;
@@ -177,6 +192,9 @@ export async function checkRlsCoverage(
       has_any_column_privilege(${APP_ROLE}, c.oid, 'UPDATE') AS app_can_update_any,
       has_table_privilege(${APP_ROLE}, c.oid, 'DELETE') AS app_can_delete,
       has_table_privilege(${APP_ROLE}, c.oid, 'TRIGGER') AS app_can_trigger,
+      (has_table_privilege(${APP_ROLE}, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+        OR has_any_column_privilege(${APP_ROLE}, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')) AS app_has_any,
+      -- PG17+: tablo hak listesine MAINTAIN eklenmeli (PG16'da bu ad tanınmaz → şimdi yazılamaz; PG18 geçiş notu)
       EXISTS (
         SELECT 1 FROM pg_constraint k
         WHERE k.conrelid = c.oid AND k.contype = 'f'
@@ -203,7 +221,7 @@ export async function checkRlsCoverage(
 
 /**
  * Saf: katalog satırı → rapor (`policyBodyProblems` gibi; DB'siz test edilir). Hak kuralları (sahiplik, TRUNCATE,
- * yalnızca-ekleme) izin listesindeki tablolara da uygulanır; RLS kuralları yalnızca izinsizlere.
+ * yalnızca-ekleme, yalnızca-migrator) izin listesindeki tablolara da uygulanır; RLS kuralları yalnızca izinsizlere.
  */
 export function tableReport(
   row: CoverageRow,
@@ -217,6 +235,9 @@ export function tableReport(
   // TRUNCATE RLS'e tabi değil: izinli tablolar dahil uygulama rolünde hiç olmamalı (A1 review)
   if (row.app_can_truncate) problems.push(`"${APP_ROLE}" has TRUNCATE (not subject to RLS)`);
   if (appendOnly !== undefined) problems.push(...appendOnlyProblems(row));
+  if (rules.migratorOnly[row.table] !== undefined && row.app_has_any) {
+    problems.push(`"${APP_ROLE}" has privileges on ${row.table} (migrator-only table)`);
+  }
   if (reason === undefined) {
     if (!row.has_tenant_column) problems.push('missing tenant_id column');
     if (!row.row_security) problems.push('row level security not enabled');

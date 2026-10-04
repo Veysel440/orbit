@@ -1,7 +1,8 @@
 /**
  * pnpm db:check-rls → public şemasındaki her tenant tablosunun RLS sözleşmesine uyduğunu denetler
  * (tenant_id + ENABLE + FORCE + tenant_isolation policy + orbit_app sahibi değil + SELECT hakkı var;
- * APPEND_ONLY_TABLES'taki defterlerde orbit_app'in UPDATE/DELETE/TRIGGER'ı ve cascade FK yok — BL-18).
+ * APPEND_ONLY_TABLES'taki defterlerde orbit_app'in UPDATE/DELETE/TRIGGER'ı ve cascade FK yok — BL-18;
+ * MIGRATOR_ONLY_TABLES'ta orbit_app'in hiçbir hakkı yok — BL-177 defteri).
  * İzin listesindeki tablolar (DEFAULT_RLS_ALLOWLIST) ihlal sayılmaz ama SESSİZCE de geçmez:
  * "izinli" satırı olarak gerekçesiyle basılır. İhlal varsa 1 ile çıkar (CI adımı — M7 kabul kriteri).
  * Katalog okuması: uygulama rolüyle çalışır.

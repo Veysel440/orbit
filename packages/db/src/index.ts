@@ -67,6 +67,7 @@ export {
 } from './rls.js';
 
 export {
+  MigrationChecksumError,
   MigrationParseError,
   MigrationPlanError,
   parseMigration,
@@ -74,12 +75,11 @@ export {
   planDown,
   planUp,
   validateSequence,
+  type ChecksumDrift,
   type Migration,
 } from './migrations/parse.js';
 
 export {
-  appliedVersions,
-  ensureMigrationsTable,
   loadMigrations,
   migrateDown,
   migrateUp,

@@ -273,6 +273,18 @@ describe('database roles and RLS contract', () => {
     expect(row?.memberships).toBe(0);
   });
 
+  it('orbit_app has no privilege on schema_migrations — the BL-177 checksum ledger is migrator-only (A7a review, sec LOW-4)', async () => {
+    // Act
+    const [row] = await app<{ table_any: boolean; column_any: boolean }[]>`
+      SELECT has_table_privilege(${APP_ROLE}, 'schema_migrations',
+               'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') AS table_any,
+             has_any_column_privilege(${APP_ROLE}, 'schema_migrations',
+               'SELECT, INSERT, UPDATE, REFERENCES')                          AS column_any`;
+
+    // Assert
+    expect(row).toEqual({ table_any: false, column_any: false });
+  });
+
   it('checkRlsCoverage flags a table created without the template', async () => {
     await migrator.unsafe(`CREATE TABLE rls_naked (id uuid PRIMARY KEY, tenant_id uuid NOT NULL)`);
     await migrator.unsafe(`CREATE TABLE rls_no_tenant (id uuid PRIMARY KEY)`);
@@ -661,6 +673,46 @@ describe('checkRlsCoverage validates the tenant_isolation policy body, not just 
       expect(problems).toEqual(
         expect.arrayContaining([expect.stringMatching(/append-only.*foreign key/i)]),
       );
+    });
+  });
+
+  /**
+   * A7a review (sec LOW-4) — `schema_migrations` yalnızca migrator'ındır: BL-177'nin bütünlüğü orbit_app'in deftere
+   * erişememesine dayanır (`SET checksum = NULL` TOFU'yu yeniden tetiklerdi). İzin listesindeki tablo RLS dalına
+   * girmediği için kural ayrı. Probe şemasında aynı adla.
+   */
+  describe('migrator-only tables: orbit_app holds no privilege (schema_migrations, BL-177)', () => {
+    const LEDGER = `${PROBE_SCHEMA}.schema_migrations`;
+
+    it('flags any privilege granted to orbit_app on schema_migrations', async () => {
+      // Arrange
+      await owner.unsafe(`
+        DROP TABLE IF EXISTS ${LEDGER};
+        CREATE TABLE ${LEDGER} (version integer PRIMARY KEY, checksum text);
+        GRANT SELECT (version) ON ${LEDGER} TO ${APP_ROLE};
+      `);
+
+      // Act
+      const problems = await problemsOf('schema_migrations');
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringMatching(/privileges on schema_migrations/)]),
+      );
+    });
+
+    it('accepts schema_migrations without any orbit_app privilege (positive control)', async () => {
+      // Arrange
+      await owner.unsafe(`
+        DROP TABLE IF EXISTS ${LEDGER};
+        CREATE TABLE ${LEDGER} (version integer PRIMARY KEY, checksum text);
+      `);
+
+      // Act
+      const problems = await problemsOf('schema_migrations');
+
+      // Assert
+      expect(problems).toEqual([]);
     });
   });
 

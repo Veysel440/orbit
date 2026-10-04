@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   APPEND_ONLY_TABLES,
   APP_ROLE,
+  DEFAULT_RLS_ALLOWLIST,
+  MIGRATOR_ONLY_TABLES,
   MIGRATOR_ROLE,
   TENANT_POLICY_EXPR,
   tableReport,
@@ -11,7 +13,7 @@ import {
 
 /**
  * A7a review (arch MINOR-3): `checkRlsCoverage`'in tablo kuralları saf `tableReport`'ta — katalog satırı → rapor.
- * DB'siz matris: yalnızca-ekleme (BL-18) kuralı her hak bayrağıyla.
+ * DB'siz matris: yalnızca-ekleme (BL-18) ve yalnızca-migrator (BL-177 defteri) kuralları her hak bayrağıyla.
  * Gerçek katalogla uçtan uca davranış `test/integration/roles-and-rls.test.ts` probe şemasında.
  */
 const cleanTenantRow = (table: string, overrides: Partial<CoverageRow> = {}): CoverageRow => ({
@@ -26,6 +28,7 @@ const cleanTenantRow = (table: string, overrides: Partial<CoverageRow> = {}): Co
   app_can_update_any: true,
   app_can_delete: true,
   app_can_trigger: false,
+  app_has_any: true,
   fk_rewrites_rows: false,
   policy_cmd: '*',
   policy_permissive: true,
@@ -85,6 +88,7 @@ describe('tableReport — append-only tables (BL-18)', () => {
     const rules = {
       allow: { ledger: 'test: RLS-free ledger' },
       appendOnly: { ledger: 'test: insert-only ledger' },
+      migratorOnly: {},
     };
 
     // Act
@@ -103,5 +107,47 @@ describe('tableReport — append-only tables (BL-18)', () => {
       appendOnly: { reason: 'test: insert-only ledger' },
       problems: [`"${APP_ROLE}" has DELETE on append-only table`],
     });
+  });
+});
+
+describe('tableReport — migrator-only tables (BL-177 ledger, A7a review sec LOW-4)', () => {
+  const ledgerRow = (overrides: Partial<CoverageRow> = {}): CoverageRow =>
+    cleanTenantRow('schema_migrations', {
+      has_tenant_column: false,
+      row_security: false,
+      force_row_security: false,
+      has_tenant_policy: false,
+      app_can_select: false,
+      app_can_update_any: false,
+      app_can_delete: false,
+      app_has_any: false,
+      policy_cmd: null,
+      policy_permissive: null,
+      policy_using: null,
+      policy_check: null,
+      ...overrides,
+    });
+
+  it('lists schema_migrations as migrator-only and allowlisted (fixture sanity)', () => {
+    // Assert
+    expect({
+      migratorOnly: (MIGRATOR_ONLY_TABLES['schema_migrations']?.length ?? 0) > 20,
+      allowlisted: DEFAULT_RLS_ALLOWLIST['schema_migrations'] !== undefined,
+    }).toEqual({ migratorOnly: true, allowlisted: true });
+  });
+
+  it('accepts the ledger when orbit_app holds no privilege', () => {
+    // Act / Assert
+    expect(tableReport(ledgerRow()).problems).toEqual([]);
+  });
+
+  it('flags any orbit_app privilege on the ledger (table or column level)', () => {
+    // Act
+    const { problems } = tableReport(ledgerRow({ app_has_any: true }));
+
+    // Assert
+    expect(problems).toEqual([
+      `"${APP_ROLE}" has privileges on schema_migrations (migrator-only table)`,
+    ]);
   });
 });

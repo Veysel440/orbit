@@ -15,7 +15,9 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 
 ## Migration
 - Dosya: `migrations/NNNN_<snake_case>.sql`; `-- up` ve `-- down` bölümleri ZORUNLU. Down boş bırakılmaz.
-- Numara ardışık (son + 1). Commit'lenmiş migration DÜZENLENMEZ; düzeltme = yeni migration.
+- Numara ardışık (son + 1). Commit'lenmiş migration DÜZENLENMEZ; düzeltme = yeni migration. Runner bunu
+  `schema_migrations.checksum` ile zorlar (BL-177); tek istisna prosedürü `migrations/README.md`'de. Yeni migration'ın
+  sha256'sı `migrations/checksums.json`'a eklenir (kilit testi `test/unit/migration-checksum-lock.test.ts`).
 - Bir migration tek transaction'da çalışır. `CREATE INDEX CONCURRENTLY` gerekiyorsa dosyanın başına
   `-- transaction: false` yaz ve o dosyada TEK ifade bulundur (çoklu ifade implicit transaction'a girer).
 - Yalnızca ileri uyumlu değişiklik (expand → migrate → contract). Sütun silme en az 2 release sonra.
@@ -31,6 +33,7 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
 - **Yalnızca-ekleme defteri** (uygulama yalnızca okur + ekler: `processed_events`, M9 `audit_log`): şablondan sonra aynı
   migration'da `REVOKE UPDATE, DELETE ON <tablo> FROM orbit_app` + `APPEND_ONLY_TABLES`'e (src/rls.ts) tablo→gerekçe;
   cascade/set-null FK ve TRIGGER hakkı yok (db:check-rls ihlal sayar). Temizlik orbit_app ile değil (BG-76).
+- **Yalnızca-migrator tablosu** (`schema_migrations`): `orbit_app`'e hiçbir GRANT yok (`MIGRATOR_ONLY_TABLES`).
 - Her index'in ilk sütunu `tenant_id`. Index'in gerekçesini yorum satırında yaz.
 - Zaman sütunları `timestamptz`; `timestamp` (tz'siz) yasak.
 - `pnpm db:check-rls` ihlal vermemeli (CI'da çalışır).

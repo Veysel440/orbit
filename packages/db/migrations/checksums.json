@@ -1,0 +1,9 @@
+{
+  "0001_outbox.sql": "bc5711324436d885ce48e5d80ac0c434e16222bc6a1d4a1dee5dc129d50c8d33",
+  "0002_identity.sql": "574a31d480f18be57e6031ce994c470db404dd7efe1c09a7bb20844a1c562d4b",
+  "0003_authz.sql": "3481ee27b175cf48ce09a8abb43e613177df65a711f4e6b564f39787e2876a30",
+  "0004_permission_grants_condition_hash.sql": "88a6fbb2fc463013fb5b82ebd1a9b622ce40f93340512c44a922445ef733cdcd",
+  "0005_churn_reloptions.sql": "3a027ada27d04d369bb9a83f111e4502d5fb58ec94e50d578227ef0cb867e7f2",
+  "0006_sessions_by_revoked.sql": "bcb002d89da550854289c1193563f6a6809a4c5a86cb87459dc370c37fddd419",
+  "0007_processed_events_append_only.sql": "55dd6f8eef33d98ae2c2f7eaa0264240d3296b5a1ec6f7c6653847a6dd64f41c"
+}

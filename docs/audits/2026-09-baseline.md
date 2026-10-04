@@ -26,7 +26,7 @@ satır düzenlemesiyle yapılır. Tur kayıtları ve ayrıntı ayrı dosyalarda:
 | Dosya | İçerik |
 |---|---|
 | [`2026-09/tur-1.md`](2026-09/tur-1.md) … [`tur-4.md`](2026-09/tur-4.md) | Dört denetim turu: bulgu tabloları (dosya:satır, kanıt, öneri), ERTELENDİ, "Denetlendi — uygun", test envanteri, tur özeti (BL-01…157) |
-| [`2026-09/g1-a.md`](2026-09/g1-a.md) · [`2026-09/g2-a.md`](2026-09/g2-a.md) · [`2026-09/a1.md`](2026-09/a1.md) · [`2026-09/a2.md`](2026-09/a2.md) · [`2026-09/a3.md`](2026-09/a3.md) · [`2026-09/a4.md`](2026-09/a4.md) · [`2026-09/a5.md`](2026-09/a5.md) · [`2026-09/a6.md`](2026-09/a6.md) · [`2026-09/a7.md`](2026-09/a7.md) | Düzeltme turları: kapsam, ölçüm, review kapıları, commit'ler; review'dan açılan BL-158…166 / BL-167…179 / BL-180…183 / BL-184…186 / BL-187…190 / BL-191…192 / BL-193 / BL-195…196 |
+| [`2026-09/g1-a.md`](2026-09/g1-a.md) · [`2026-09/g2-a.md`](2026-09/g2-a.md) · [`2026-09/a1.md`](2026-09/a1.md) · [`2026-09/a2.md`](2026-09/a2.md) · [`2026-09/a3.md`](2026-09/a3.md) · [`2026-09/a4.md`](2026-09/a4.md) · [`2026-09/a5.md`](2026-09/a5.md) · [`2026-09/a6.md`](2026-09/a6.md) · [`2026-09/a7.md`](2026-09/a7.md) | Düzeltme turları: kapsam, ölçüm, review kapıları, commit'ler; review'dan açılan BL-158…166 / BL-167…179 / BL-180…183 / BL-184…186 / BL-187…190 / BL-191…192 / BL-193 / BL-195…196 / BL-197…203 |
 | [`2026-09/ozet-2026-09-19.md`](2026-09/ozet-2026-09-19.md) | Eski özet (tarihsel): kapılar, ciddiyet sayımı, **ERTELENDİ — konsolide** izleme listesi, triyaj grupları G1–G4, yöntem notları |
 | [`2026-09/kararlar.md`](2026-09/kararlar.md) | 43 + 8 karar kalemi: öneri, etki, onay kutusu |
 | [`backlog.md`](backlog.md) | `/fix` review'larından gelen LOW kalemler (BL satırı açılmaz), izci kuralıyla kapanır |
@@ -36,9 +36,9 @@ Tur dosyalarındaki `durum` sütunları 2026-09-23'te dondu (tarihsel). Yeni tur
 
 ## Özet — 2026-10-04
 
-**196 bulgu** (taban BL-01…157 + düzeltme turları BL-158…196): **kapatıldı 80** · **açık 106** · **ertelendi 9**
-(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 4 ·
-Düşük 102**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 80 (A7a 4: BL-18/51/53/177; A6b 2: BL-91/92; A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
+**203 bulgu** (taban BL-01…157 + düzeltme turları BL-158…203): **kapatıldı 87** · **açık 106** · **ertelendi 9**
+(kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 3 ·
+Düşük 103**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 87 (A7b 7: BL-52 + review/plan deneyinden açılıp kapanan BL-197…202; A7a 4: BL-18/51/53/177; A6b 2: BL-91/92; A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
 (BL-03/05/26/48/49/50/167/168/169/170) · A1 11 (BL-08/10/11/23/54/72/94 + review'dan açılıp kapanan BL-180…183) · A2 9 (BL-02/45/46/47/115 + yan kazanım BL-118 +
 review'dan açılıp kapanan BL-184…186).
 
@@ -67,9 +67,9 @@ değeri bu kurallarla yeniden hesaplanır.
 listesi (issues) tasarlanırken sıralama anahtarı leakproof karşılaştırmalı sütunlardan seçilir ve EXPLAIN'de `Index Cond`
 doğrulanır (kullanıcı kararı 2026-10-03, A7a).
 
-**M1 öncesi kalan: 23 bulgu** (A7a sonrası; başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 1 · Orta 4 ·
-migration/şema 8 · flaky 10 · önkoşul/aynı değişiklik 0 · kullanıcı kararı 1. **Kademe A 5 · Kademe B 18.** M1 sonrasına
-(izci) kalan açık: 83.
+**M1 öncesi kalan: 24 bulgu** (A7b sonrası; başlangıç 62; A7b: BL-52 kapandı, BL-27 K-14 değişikliğiyle evet, BL-203
+kullanıcı kararıyla evet) — gerekçe (bir bulgu birden çok): güvenlik 1 · Orta 3 · migration/şema 9 · flaky 10 · önkoşul/aynı
+değişiklik 0 · kullanıcı kararı 3. **Kademe A 6 · Kademe B 18.** M1 sonrasına (izci) kalan açık: 82.
 
 **Kademe** ([`/fix`](../../.claude/skills/fix/SKILL.md)): **A** = tek eksende Orta+, tüm güvenlik bulguları, düzeltmesi
 yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 ajanlı `/review staged` → gerekirse db-specialist
@@ -87,9 +87,10 @@ yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 aj
 | A5 | A | api/CLI sertleştirme — **tamamlandı** ([a5](2026-09/a5.md); A5a CLI/boot + A5b HTTP, review'dan BL-193/194) | BL-132, BL-140, BL-141, BL-159, BL-162, BL-22, BL-139, BL-190 (+ izci BG-14, BG-15, BG-40, BG-42, BG-48) | K-10/11/43/46 ✓ · K-34 kısmi |
 | A5c | — | commit-guard sertleştirme (mini, A6 öncesi) — **tamamlandı** ([a5 § A5c](2026-09/a5.md)); BL sayıları değişmez | — (izci BG-43 + aynı turda açılıp kapanan BG-58) | — |
 | A6 | A | contracts girdi + event payload'ları — **tamamlandı** ([a6](2026-09/a6.md); A6a: plan K2'den BL-195, review'dan BL-196; A6b: review LOW'ları aynı turda, BG-66…72 backlog) | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32; kullanıcı ekledi: BG-37 → A6a, BG-41 → A6b) | K-44 ✓ |
-| A7 | A | DB: hak/migration + identity sayım/toplu port + üyelik/rol silme yarışları ve kalıntılar — iki alt tur ([a7](2026-09/a7.md)): **A7a tamamlandı** (BL-18, BL-177, BL-51, BL-53; review LOW'ları aynı turda, BG-75/76/77 backlog) · A7b: BL-52 + BG-66/67/68/77 | BL-18, BL-177, BL-51, BL-52, BL-53 (+ izci, M1 öncesi, kullanıcı kararı A6b: BG-66, BG-67, BG-68 — modüller arası kilit/port tasarımı; ucuz güvence: yeniden davet/aktivasyonda eski aktör/grant kalıntıları temizlenir) | K-17 ✓ |
-| A8 | A | Test kilitleri + log maliyeti | BL-31, BL-79, BL-109, BL-165 | K-40/47 ✓ |
-| KT | — | **Kapanış taraması (M1 kapısı)** — tüm A turları bittikten sonra sistemin bütününe tek geçişlik bakış; turların arasına düşen boşluklar. **Kod yazılmaz**, yalnızca rapor + backlog kaydı; tarama temiz çıkmadan **M1 başlamaz** — küçük bulgular B1'e, büyükler ayrı tura. Kontrol alanları: kapanış/yeniden başlatma (graceful shutdown), readiness, izlenebilirlik ve uyarılar (DLQ dahil), yedekleme ve geri yükleme, bağımlılık güvenliği (`pnpm audit`, sürüm sabitleme), CI hattı, denetim kaydı (audit log), belge–kod tutarlılığı (ADR, README, `docs/api`, `docs/events`) | — (rapor) | kullanıcı kararı (2026-09-27, A6a) |
+| A7 | A | DB: hak/migration + identity sayım/toplu port + üyelik/rol silme yarışları ve kalıntılar — iki alt tur ([a7](2026-09/a7.md)): **A7a tamamlandı** (BL-18, BL-177, BL-51, BL-53; review LOW'ları aynı turda, BG-75/76/77 backlog) · **A7b tamamlandı** (BL-52 + BG-66/67/68/77; plan deneyinden BL-197/198, review'dan BL-199/200/201/202; BG-80…84 backlog) | BL-18, BL-177, BL-51, BL-52, BL-53 (+ izci, M1 öncesi, kullanıcı kararı A6b: BG-66, BG-67, BG-68 — modüller arası kilit/port tasarımı; ucuz güvence: yeniden davet/aktivasyonda eski aktör/grant kalıntıları temizlenir) | K-17 ✓ |
+| A7c | A | `removeMember` CASCADE kilit süresi — `sessions` / `api_tokens` FK index'i (mini tur, A7b'den hemen sonra; ölçüm [a7 § A7b](2026-09/a7.md)) | BL-27 — `0008_sessions_by_member` + `0009_api_tokens_by_member`: `CREATE INDEX CONCURRENTLY … (tenant_id, user_id)` (`-- transaction: false`), mevcut kısmi index'lerin YANINA; Drizzle şeması + `migrations/checksums.json` | K-14 değişti (A7c) ✓ |
+| A8 | A | Test kilitleri + log maliyeti (+ A7b'den BL-203: rol silme ↔ temizlik aktör satırı kilit sırası) | BL-31, BL-79, BL-109, BL-165, BL-203 | K-40/47 ✓ |
+| KT | — | **Kapanış taraması (M1 kapısı)** — tüm A turları bittikten sonra sistemin bütününe tek geçişlik bakış; turların arasına düşen boşluklar. **Kod yazılmaz**, yalnızca rapor + backlog kaydı; tarama temiz çıkmadan **M1 başlamaz** — küçük bulgular B1'e, büyükler ayrı tura. Kontrol alanları: kapanış/yeniden başlatma (graceful shutdown), readiness, izlenebilirlik ve uyarılar (DLQ dahil), yedekleme ve geri yükleme, bağımlılık güvenliği (`pnpm audit`, sürüm sabitleme), CI hattı, denetim kaydı (audit log), belge–kod tutarlılığı (ADR, README, `docs/api`, `docs/events`), api/worker açılışında bekleyen migration kontrolü (readiness) | — (rapor) | kullanıcı kararı (2026-09-27, A6a) |
 | B1 | B | Flaky/zaman + migration aracı/şema senkronu | BL-36, BL-42, BL-80, BL-90, BL-116, BL-138, BL-153, BL-155, BL-156 · BL-13, BL-24, BL-25, BL-34, BL-40, BL-171, BL-172, BL-178 · authz barrel BL-103 (+ izci: BL-14/15/16/38 aynı `runner`/`outbox`/`parse` dosyaları, BL-100 + BG-01 aynı authz dosya grubu; BG-72 flaky adayı; BG-65 + BG-74 K-34 hata kataloğu) | K-32/35/37/39 ✓ |
 
 **Tahmin: 9 tur** (A 8 × 4–7 bulgu + B 1 × 18–24 bulgu, izci dahil; A1–A4 + A5a bitti → kalan A5b + 4) — eski triyajın ≈ 12 turu, ertelenen ve M1 sonrasına
@@ -132,7 +133,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-24 | db | Düşük | db | açık | — | tur-1 | **evet** (şema) | B |
 | BL-25 | db | Düşük | db | açık | — | tur-1 | **evet** (şema) | B |
 | BL-26 | db | Düşük | db | kapatıldı 2026-09-23 (G2-a yan kazanım) | 958b7e4 | tur-1 | — | — |
-| BL-27 | db | Düşük [karar gerekli] | db | açık · karar: kabul + ADR notu (K-14) | — | tur-1 | hayır | B |
+| BL-27 | db | Düşük [karar gerekli] | db | açık · karar: iki tam FK index'i (K-14 değişti 2026-10-04, A7c; ölçüm a7.md) | — | tur-1 | **evet** (migration/şema; kullanıcı kararı A7b) | A |
 | BL-28 | db | Düşük | db | açık | — | tur-1 | hayır | B |
 | BL-29 | core | Düşük (bilgi) | db | açık | — | tur-1 | hayır | B |
 | BL-30 | db+worker+identity | Düşük | db | açık | — | tur-1 | hayır | B |
@@ -157,7 +158,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-49 | identity+db | Orta [karar gerekli] | db | kapatıldı 2026-09-23 (G2-a) | 958b7e4 · c03f7a9 | tur-2 | — | — |
 | BL-50 | db | Orta | db | kapatıldı 2026-09-23 (G2-a) | 958b7e4 | tur-2 | — | — |
 | BL-51 | identity | Orta | db | kapatıldı 2026-10-04 (A7a) | 9e65bf4 | tur-2 | **evet** (Orta) | A |
-| BL-52 | identity (→ tur 3 authz) | Orta [kalıp] | db | açık | — | tur-2 | **evet** (Orta) | A |
+| BL-52 | identity (→ tur 3 authz) | Orta [kalıp] | db | kapatıldı 2026-10-04 (A7b) | 0a75eb4 | tur-2 | **evet** (Orta) | A |
 | BL-53 | identity | Orta [karar gerekli] | db | kapatıldı 2026-10-04 (A7a) · karar K-17 | 689b9f2 | tur-2 | **evet** (Orta) | A |
 | BL-54 | identity | MEDIUM [karar gerekli] | sec | kapatıldı 2026-09-23 (A1) | e944315 | tur-2 | — | — |
 | BL-55 | identity | MEDIUM [karar gerekli] | sec | kapatıldı 2026-09-25 (A4) | ab1fda9 | tur-2 | **evet** (sec) | A |
@@ -302,3 +303,10 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-194 | api | MEDIUM (BL-159 düzeltmesinin atlatması: IPv4-mapped TRUST_PROXY onaltılık/açık yazım) | sec | kapatıldı 2026-09-27 (A5b) | d9323fe | a5 | — | — |
 | BL-195 | contracts+identity | Orta (BL-176 sınıfı: `locale`/`timezone` [profil + tenant settings] ve `GET /members?q=` NUL → 22021/22P05 → 500; plan K2, kırmızı testle 5/5 doğrulandı) | sec | kapatıldı 2026-09-27 (A6a) | 5a46184 | a6 | — | — |
 | BL-196 | db (testing) | MAJOR (Orta; arch MAJOR-1 = sec LOW-7 = db D5): `withCanonicalUuidArgs` uuid biçimli HER metni küçültüyordu (`text` subject, `jsonb` koşul değeri, ad) — fake PG'den gevşek, üretimde olmayan sonucu testte yeşil gösterir | arch | kapatıldı 2026-09-27 (A6a) | 44b7eb3 | a6 | — | — |
+| BL-197 | authz | Orta (db, ölçüldü E1: 40P01 997 ms, kurban roles.delete → 503): `setRoleActors` ↔ `roles.delete` deadlock — RA satır kilidi → R FU (cascade) → R KS (FK), ilk kilit en katı kip değil | db | kapatıldı 2026-10-04 (A7b) | 6ada8dc | a7 | **evet** (Orta) | A |
+| BL-198 | identity | Orta (db, ölçüldü E4c/E5-C): `deleteGroup` / `removeMember` üye ve grup listesini kilitsiz okuyor — eşzamanlı `addGroupMember` `group.deleted.memberIds` ya da `group_members.changed`'den kaçıyor → o kullanıcının cache invalidation'ı atlanıyor | db | kapatıldı 2026-10-04 (A7b) | 247e3e8 | a7 | **evet** (Orta) | A |
+| BL-199 | authz+docs | MAJOR (arch): modüller arası kilit protokolü (S → R → G → M, kip ↔ işlem) ve A7b kararları ADR-0004 / M7-authz planında yok — belgeler eski tasarımı (`authz.changed{role.deleted}` aboneliği, tekil `groupExists`) anlatıyor | arch | kapatıldı 2026-10-04 (A7b) | a5172a2 | a7 | **evet** (Orta) | A |
+| BL-200 | authz | MEDIUM (Orta; sec MEDIUM-1, OWASP A01): `schemes.create(copyFrom)` grantee'si yeniden davet edilmiş kullanıcının önceki üyelikten kalan user grant'ini kopyalıyor — kopya `clock_timestamp()` ile yeni damga alır, uzlaştırmadan kaçar (kalıcı yetki) | sec | kapatıldı 2026-10-04 (A7b) | 18b456e | a7 | **evet** (Orta, sec) | A |
+| BL-201 | authz | Orta (db E10, ölçüldü = sec LOW-1): uzlaştırma üyelik yokken sınırsız siliyordu — okuma ile silme arasında commit eden yeniden davet + yeni grant/aktör de siliniyor (hata kapalı yön) | db | kapatıldı 2026-10-04 (A7b) | ebaa82c | a7 | **evet** (Orta) | A |
+| BL-202 | authz | Yüksek (db delta, ölçüldü): A7b'nin İ1 düzeltmesindeki tek ifadeli `DELETE … WHERE id IN (SELECT … ORDER BY id FOR UPDATE)` tenant tahmini bayatken Semi Join'de LockRows'u dış satır başına yeniden tarıyordu — 15k grant'ta `replace` N=1000 3,6 s (önce 6–9 ms), ~20k'da 5 s `statement_timeout` | db | kapatıldı 2026-10-04 (A7b) | 6ada8dc | a7 | **evet** (Yüksek) | A |
+| BL-203 | authz | Düşük (sec notu → db; BG-84'ten yükseltildi): `roles.delete` aktör satırlarını rol üzerinden CASCADE, temizlik `deleteByActor` aktör üzerinden siler — aynı kullanıcının aynı rolde birden çok projede satırı varsa sırasız çok satırlı çakışma 40P01; kurban sabit değil (API → 503 RETRY, consumer → retry); 5 ardışık çakışmada teorik DLQ yolu. Düzeltme: iki yol aktör satırlarını PK sırasıyla önceden kilitler; kırmızı yarış testiyle kapanır | db | açık | — | a7 | **evet** (kullanıcı kararı 2026-10-04, A7b) | A |

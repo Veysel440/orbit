@@ -904,6 +904,134 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       expect(rows).toEqual([]);
     },
 
+    // ===== BL-51: sayım ve üyelik denetimi için ≤ 10 000 uuid'lik `memberIds` çekilmez (count(*) / PK) =====
+
+    'groups.memberCount: a group without members counts 0': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+
+      // Act
+      const count = await env.inTenant((tx) => env.repo.groups.memberCount(tx, group.id));
+
+      // Assert
+      expect(count).toBe(0);
+    },
+
+    'groups.memberCount: counts the N members of the group and none of the members of another group in the tenant':
+      async (env) => {
+        // Arrange — alice iki grupta; dave yalnızca frontend'de
+        await seedTenant(env);
+        const backend = await seedGroup(env, 'Backend');
+        const frontend = await seedGroup(env, 'Frontend');
+        const alice = await seedMember(env, 'alice');
+        const bob = await seedMember(env, 'bob');
+        const carol = await seedMember(env, 'carol');
+        const dave = await seedMember(env, 'dave');
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, backend.id, [alice.id, bob.id, carol.id], null, NOW),
+        );
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, frontend.id, [alice.id, dave.id], null, NOW),
+        );
+
+        // Act
+        const counts = await env.inTenant(async (tx) => ({
+          backend: await env.repo.groups.memberCount(tx, backend.id),
+          frontend: await env.repo.groups.memberCount(tx, frontend.id),
+        }));
+
+        // Assert
+        expect(counts).toEqual({ backend: 3, frontend: 2 });
+      },
+
+    "groups.memberCount: tenant B's handle with tenant A's group id counts 0 while tenant A counts its member":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const group = await seedGroup(env, 'Backend');
+        const alice = await seedMember(env, 'alice');
+        await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [alice.id], null, NOW));
+
+        // Act
+        const counts = {
+          inA: await env.inTenant((tx) => env.repo.groups.memberCount(tx, group.id)),
+          inB: await env.inTenant((tx) => env.repo.groups.memberCount(tx, group.id), tenantB),
+        };
+
+        // Assert — A'daki 1, B'deki 0'ın yokluktan değil izolasyondan geldiğini gösterir
+        expect(counts).toEqual({ inA: 1, inB: 0 });
+      },
+
+    'groups.isMember: a member of the group is true and a tenant member outside the group is false':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const alice = await seedMember(env, 'alice');
+        const bob = await seedMember(env, 'bob');
+        await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [alice.id], null, NOW));
+
+        // Act
+        const membership = await env.inTenant(async (tx) => ({
+          member: await env.repo.groups.isMember(tx, group.id, alice.id),
+          outsider: await env.repo.groups.isMember(tx, group.id, bob.id),
+        }));
+
+        // Assert
+        expect(membership).toEqual({ member: true, outsider: false });
+      },
+
+    'groups.isMember: a member of another group in the tenant is not a member of this group':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const backend = await seedGroup(env, 'Backend');
+        const frontend = await seedGroup(env, 'Frontend');
+        const alice = await seedMember(env, 'alice');
+        const bob = await seedMember(env, 'bob');
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, backend.id, [alice.id], null, NOW),
+        );
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, frontend.id, [bob.id], null, NOW),
+        );
+
+        // Act
+        const membership = await env.inTenant(async (tx) => ({
+          inBackend: await env.repo.groups.isMember(tx, backend.id, bob.id),
+          inFrontend: await env.repo.groups.isMember(tx, frontend.id, bob.id),
+        }));
+
+        // Assert
+        expect(membership).toEqual({ inBackend: false, inFrontend: true });
+      },
+
+    "groups.isMember: tenant B's handle with tenant A's group and member ids is false while tenant A sees the member":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const group = await seedGroup(env, 'Backend');
+        const alice = await seedMember(env, 'alice');
+        await env.inTenant((tx) => env.repo.groups.addMembers(tx, group.id, [alice.id], null, NOW));
+
+        // Act
+        const membership = {
+          inA: await env.inTenant((tx) => env.repo.groups.isMember(tx, group.id, alice.id)),
+          inB: await env.inTenant(
+            (tx) => env.repo.groups.isMember(tx, group.id, alice.id),
+            tenantB,
+          ),
+        };
+
+        // Assert
+        expect(membership).toEqual({ inA: true, inB: false });
+      },
+
     // ===== uuid harf duyarsızlığı (A6a · BG-37): Postgres `uuid` harf duyarsız; fake aynısını yapmalı =====
 
     'members.find with the UPPER-case user id returns the same membership as the lower-case id (BG-37)':
@@ -958,6 +1086,52 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       // Assert
       expect(found).toEqual({ lower: [member.id], upper: [member.id] });
     },
+
+    'groups.memberCount with the UPPER-case group id returns the same count (BG-37)': async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const group = await seedGroup(env, 'Backend');
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob');
+      await env.inTenant((tx) =>
+        env.repo.groups.addMembers(tx, group.id, [alice.id, bob.id], null, NOW),
+      );
+
+      // Act
+      const found = await env.inTenant(async (tx) => ({
+        lower: await env.repo.groups.memberCount(tx, group.id),
+        upper: await env.repo.groups.memberCount(tx, group.id.toUpperCase()),
+      }));
+
+      // Assert
+      expect(found).toEqual({ lower: 2, upper: 2 });
+    },
+
+    'groups.isMember with the UPPER-case group and user ids is true like the lower-case ids (BG-37)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const member = await seedMember(env, 'alice');
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, group.id, [member.id], null, NOW),
+        );
+
+        // Act
+        const found = await env.inTenant(async (tx) => ({
+          lower: await env.repo.groups.isMember(tx, group.id, member.id),
+          upper: await env.repo.groups.isMember(
+            tx,
+            group.id.toUpperCase(),
+            member.id.toUpperCase(),
+          ),
+        }));
+
+        // Assert
+        expect(found).toEqual({ lower: true, upper: true });
+      },
 
     'groups.groupIdsOf with the UPPER-case user id returns the same group ids (BG-37)': async (
       env,

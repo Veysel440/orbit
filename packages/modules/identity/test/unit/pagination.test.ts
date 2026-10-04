@@ -4,10 +4,9 @@ import fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import type { CommandCtx } from '../../src/application/context.js';
-import type { IdentityRepository } from '../../src/application/ports.js';
 import { LIST_SORTS, type ListSort } from '../../src/testing/index.js';
 import { createTestCursorCodec } from '../../src/testing/index.js';
-import { createWorld, type World } from './helpers.js';
+import { countRepoCalls, createWorld, type CountedRepo, type World } from './helpers.js';
 
 /**
  * ADR-0007 "Doğrulama — Sayfalama (unit, in-memory repo, fast-check)": rastgele kayıt kümesi, sayfalar
@@ -797,43 +796,6 @@ describe('cursor scope — 422 VALIDATION / CURSOR_INVALID (tenant, list, signat
 });
 
 // ---------- N+1 ----------
-
-interface CountedRepo {
-  repo: IdentityRepository;
-  calls(): Record<string, number>;
-  /** Çağrı argümanları (`tx` hariç). */
-  argsOf(method: string): unknown[][];
-}
-
-function countRepoCalls(repo: IdentityRepository): CountedRepo {
-  const counts = new Map<string, number>();
-  const args = new Map<string, unknown[][]>();
-  const wrap = <T extends object>(ns: string, target: T): T =>
-    new Proxy(target, {
-      get(obj, prop, receiver) {
-        const value: unknown = Reflect.get(obj, prop, receiver);
-        if (typeof value !== 'function') return value;
-        const name = `${ns}.${String(prop)}`;
-        return (...callArgs: unknown[]) => {
-          counts.set(name, (counts.get(name) ?? 0) + 1);
-          args.set(name, [...(args.get(name) ?? []), callArgs.slice(1)]);
-          return Reflect.apply(value as (...a: unknown[]) => unknown, obj, callArgs);
-        };
-      },
-    });
-  return {
-    repo: {
-      tenants: wrap('tenants', repo.tenants),
-      users: wrap('users', repo.users),
-      members: wrap('members', repo.members),
-      groups: wrap('groups', repo.groups),
-      sessions: wrap('sessions', repo.sessions),
-      apiTokens: wrap('apiTokens', repo.apiTokens),
-    },
-    calls: () => Object.fromEntries(counts),
-    argsOf: (method) => args.get(method) ?? [],
-  };
-}
 
 describe('groups.listMembers — no N+1 (repo call counter)', () => {
   it('one findById + one listMembers per page with limit + 1; members.find and groups.memberIds are never called', async () => {

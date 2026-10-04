@@ -87,6 +87,50 @@ export function createRecordingLogger(): RecordingLogger {
   };
 }
 
+export interface CountedRepo {
+  repo: IdentityRepository;
+  calls(): Record<string, number>;
+  /** Çağrı argümanları (`tx` hariç). */
+  argsOf(method: string): unknown[][];
+  /** Sayaçları ve argümanları sıfırlar: Arrange komutlarının çağrıları Act'in sayımına karışmasın. */
+  reset(): void;
+}
+
+/** Repository çağrı sayacı (`createWorld({ wrapRepo })` ile): `<namespace>.<metot>` → çağrı sayısı + argümanlar. */
+export function countRepoCalls(repo: IdentityRepository): CountedRepo {
+  const counts = new Map<string, number>();
+  const args = new Map<string, unknown[][]>();
+  const wrap = <T extends object>(ns: string, target: T): T =>
+    new Proxy(target, {
+      get(obj, prop, receiver) {
+        const value: unknown = Reflect.get(obj, prop, receiver);
+        if (typeof value !== 'function') return value;
+        const name = `${ns}.${String(prop)}`;
+        return (...callArgs: unknown[]) => {
+          counts.set(name, (counts.get(name) ?? 0) + 1);
+          args.set(name, [...(args.get(name) ?? []), callArgs.slice(1)]);
+          return Reflect.apply(value as (...a: unknown[]) => unknown, obj, callArgs);
+        };
+      },
+    });
+  return {
+    repo: {
+      tenants: wrap('tenants', repo.tenants),
+      users: wrap('users', repo.users),
+      members: wrap('members', repo.members),
+      groups: wrap('groups', repo.groups),
+      sessions: wrap('sessions', repo.sessions),
+      apiTokens: wrap('apiTokens', repo.apiTokens),
+    },
+    calls: () => Object.fromEntries(counts),
+    argsOf: (method) => args.get(method) ?? [],
+    reset: () => {
+      counts.clear();
+      args.clear();
+    },
+  };
+}
+
 export interface CreateWorldOptions {
   trustEmail?: boolean;
   devLogin?: boolean;

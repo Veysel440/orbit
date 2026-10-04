@@ -369,6 +369,15 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
           .map((gm) => gm.userId)
           .sort();
       },
+      async memberCount(tx, groupId) {
+        const tenantId = tenantOf(tx);
+        return [...store.groupMembers.values()].filter(
+          (gm) => gm.tenantId === tenantId && gm.groupId === groupId,
+        ).length;
+      },
+      async isMember(tx, groupId, userId) {
+        return store.groupMembers.has(`${tenantOf(tx)}:${groupId}:${userId}`);
+      },
       async groupIdsOf(tx, userId) {
         const tenantId = tenantOf(tx);
         return [...store.groupMembers.values()]

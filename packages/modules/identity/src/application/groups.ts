@@ -86,7 +86,7 @@ export async function updateGroup(
   if (input.description !== undefined && (input.description ?? null) !== group.description) {
     changes.push({ field: 'description', from: group.description, to: input.description ?? null });
   }
-  const memberCount = (await deps.repo.groups.memberIds(ctx.tx, groupId)).length;
+  const memberCount = await deps.repo.groups.memberCount(ctx.tx, groupId);
   if (changes.length === 0) return toGroupDto({ ...group, memberCount });
 
   const updated = await deps.repo.groups.update(ctx.tx, groupId, {
@@ -149,7 +149,7 @@ export async function getGroup(
   rawGroupId: string,
 ): Promise<GroupDto> {
   const group = await requireGroup(deps, ctx, rawGroupId);
-  const memberCount = (await deps.repo.groups.memberIds(ctx.tx, group.id)).length;
+  const memberCount = await deps.repo.groups.memberCount(ctx.tx, group.id);
   return toGroupDto({ ...group, memberCount });
 }
 
@@ -231,9 +231,11 @@ export async function addGroupMember(
   assertTenantAdmin(ctx);
   const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
   const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
-  const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
-  if (current.includes(userId)) throw new ConflictError('Kullanıcı zaten grupta');
-  assertGroupMemberCapacity(current.length + 1);
+  // sayım ve üyelik ayrı sorgular (BL-51): ≤ 10 000 id'lik liste yalnızca `.length`/`includes` için çekilmez
+  if (await deps.repo.groups.isMember(ctx.tx, groupId, userId)) {
+    throw new ConflictError('Kullanıcı zaten grupta');
+  }
+  assertGroupMemberCapacity((await deps.repo.groups.memberCount(ctx.tx, groupId)) + 1);
   await assertEligible(deps, ctx, [userId]);
   await deps.repo.groups.addMembers(ctx.tx, groupId, [userId], ctx.actor.userId, deps.clock.now());
   await deps.outbox.publish(ctx.tx, groupMembersChangedEvent(ctx, groupId, [userId], []));
@@ -248,8 +250,9 @@ export async function removeGroupMember(
   assertTenantAdmin(ctx);
   const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
   const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
-  const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
-  if (!current.includes(userId)) throw new NotFoundError('Group member not found');
+  if (!(await deps.repo.groups.isMember(ctx.tx, groupId, userId))) {
+    throw new NotFoundError('Group member not found');
+  }
   await deps.repo.groups.removeMembers(ctx.tx, groupId, [userId]);
   await deps.outbox.publish(ctx.tx, groupMembersChangedEvent(ctx, groupId, [], [userId]));
 }

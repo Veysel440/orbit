@@ -503,6 +503,27 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .orderBy(asc(groupMembers.userId));
         return rows.map((r) => r.userId);
       },
+      async memberCount(tx, groupId) {
+        const [row] = await drizzleTx(tx)
+          .select({ count: sql<number>`count(*)::int` })
+          .from(groupMembers)
+          .where(and(forTenant(groupMembers, tx), eq(groupMembers.groupId, groupId)));
+        return row?.count ?? 0;
+      },
+      async isMember(tx, groupId, userId) {
+        const rows = await drizzleTx(tx)
+          .select({ one: sql<number>`1` })
+          .from(groupMembers)
+          .where(
+            and(
+              forTenant(groupMembers, tx),
+              eq(groupMembers.groupId, groupId),
+              eq(groupMembers.userId, userId),
+            ),
+          )
+          .limit(1);
+        return rows.length === 1;
+      },
       async groupIdsOf(tx, userId) {
         const rows = await drizzleTx(tx)
           .select({ groupId: groupMembers.groupId })

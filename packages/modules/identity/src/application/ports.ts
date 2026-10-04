@@ -183,7 +183,12 @@ export interface IdentityRepository {
       patch: { name?: string; description?: string | null; updatedAt: Date },
     ): Promise<Group | null>;
     delete(tx: TenantTx, id: string): Promise<boolean>;
+    /** Tam üye listesi (≤ 10 000) — yalnızca replace diff'i, `group.deleted` event'i ve read-port; sayım için değil (BL-51). */
     memberIds(tx: TenantTx, groupId: string): Promise<string[]>;
+    /** `count(*)` (index-only, satır taşımaz) — detay DTO'su ve kapasite kontrolü (BL-51). */
+    memberCount(tx: TenantTx, groupId: string): Promise<number>;
+    /** Tek üyelik kontrolü (PK / `group_members_by_user`). */
+    isMember(tx: TenantTx, groupId: string, userId: string): Promise<boolean>;
     groupIdsOf(tx: TenantTx, userId: string): Promise<string[]>;
     addMembers(
       tx: TenantTx,

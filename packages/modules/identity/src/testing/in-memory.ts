@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { ConflictError, ValidationError } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
 import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
 import { dbInstantOf, tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
 
@@ -381,12 +381,13 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
           if (gm.groupId === id) store.groupMembers.delete(k);
         return true;
       },
-      async memberIds(tx, groupId) {
+      async memberIds(tx, groupId, opts) {
         const tenantId = tenantOf(tx);
-        return [...store.groupMembers.values()]
+        const ids = [...store.groupMembers.values()]
           .filter((gm) => gm.tenantId === tenantId && gm.groupId === groupId)
           .map((gm) => gm.userId)
-          .sort();
+          .sort(compareStrings);
+        return opts?.limit !== undefined ? ids.slice(0, opts.limit) : ids;
       },
       async memberCount(tx, groupId) {
         const tenantId = tenantOf(tx);
@@ -407,7 +408,9 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
       async addMembers(tx, groupId, userIds) {
         const tenantId = tenantOf(tx);
         const group = store.groups.get(groupId);
-        if (userIds.length === 0 || !group || group.tenantId !== tenantId) return; // Drizzle: grup yoksa no-op
+        if (userIds.length === 0) return;
+        // Drizzle: bileşik FK (tenant_id, group_id) 23503 → NotFoundError (grup yok ya da başka tenant'ın, A7b)
+        if (!group || group.tenantId !== tenantId) throw new NotFoundError('Group not found');
         // Drizzle tek çok-satırlı INSERT: önce hepsi doğrulanır (atomik), sonra yazılır (BL-47)
         for (const userId of userIds) {
           if (!store.members.has(`${tenantId}:${userId}`)) {

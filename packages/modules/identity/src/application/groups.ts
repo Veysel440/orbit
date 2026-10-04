@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
 import {
+  EVENT_USER_LIST_CAP,
   GroupInput,
   IDENTITY_EVENTS,
   PageQuery,
@@ -33,9 +34,10 @@ async function requireGroup(
   deps: IdentityDeps,
   ctx: CommandCtx,
   rawGroupId: string,
+  lock?: 'update' | 'no_key_update',
 ): Promise<Group> {
   const groupId = parseOrThrow(UuidSchema, rawGroupId, 'Geçersiz grup id');
-  const group = await deps.repo.groups.findById(ctx.tx, groupId);
+  const group = await deps.repo.groups.findById(ctx.tx, groupId, lock ? { lock } : undefined);
   if (!group) throw new NotFoundError('Group not found');
   return group;
 }
@@ -108,16 +110,21 @@ export async function updateGroup(
   return toGroupDto({ ...updated, memberCount });
 }
 
-/** Silmeden önce üyeler okunur → `group.deleted { memberIds, bulk }` (authz cleanup/invalidation). */
+/**
+ * Grup satırı önce `FOR UPDATE` (BL-198): üye listesi silmeyle tutarlı — eşzamanlı ekleme ya önce commit eder (listede)
+ * ya grubu bulamaz (404). Liste `CAP + 1` ile okunur (A7a S4): fazlası event'te `bulk` (tam liste gerekmez).
+ */
 export async function deleteGroup(
   deps: IdentityDeps,
   ctx: CommandCtx,
   rawGroupId: string,
 ): Promise<void> {
   assertTenantAdmin(ctx);
-  const group = await requireGroup(deps, ctx, rawGroupId);
+  const group = await requireGroup(deps, ctx, rawGroupId, 'update');
   const groupId = group.id;
-  const memberIds = await deps.repo.groups.memberIds(ctx.tx, groupId);
+  const memberIds = await deps.repo.groups.memberIds(ctx.tx, groupId, {
+    limit: EVENT_USER_LIST_CAP + 1,
+  });
   const deleted = await deps.repo.groups.delete(ctx.tx, groupId);
   if (!deleted) throw new NotFoundError('Group not found');
   await deps.outbox.publish(
@@ -211,7 +218,7 @@ export async function setGroupMembers(
   assertTenantAdmin(ctx);
   const input = parseOrThrow(SetGroupMembersInput, rawInput);
   // grup id'si DB'den (kanonik küçük harf, BG-39); kullanıcı id'leri `SetGroupMembersInput` (UuidSchema) ile kanonik
-  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId, 'no_key_update'); // BG-77: sıralı
   const next = [...new Set(input.userIds)];
   assertGroupMemberCapacity(next.length);
   const current = await deps.repo.groups.memberIds(ctx.tx, groupId);
@@ -238,7 +245,8 @@ export async function addGroupMember(
 ): Promise<void> {
   assertTenantAdmin(ctx);
   const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
-  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
+  // BG-77: grup satırı `FOR NO KEY UPDATE` — sayım → ekleme arası eşzamanlı ekleme bekler (kapasite aşılmaz)
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId, 'no_key_update');
   // sayım ve üyelik ayrı sorgular (BL-51): ≤ 10 000 id'lik liste yalnızca `.length`/`includes` için çekilmez
   if (await deps.repo.groups.isMember(ctx.tx, groupId, userId)) {
     throw new ConflictError('Kullanıcı zaten grupta');
@@ -257,7 +265,7 @@ export async function removeGroupMember(
 ): Promise<void> {
   assertTenantAdmin(ctx);
   const userId = parseOrThrow(UuidSchema, rawUserId, 'Geçersiz kullanıcı id');
-  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId);
+  const { id: groupId } = await requireGroup(deps, ctx, rawGroupId, 'no_key_update');
   if (!(await deps.repo.groups.isMember(ctx.tx, groupId, userId))) {
     throw new NotFoundError('Group member not found');
   }

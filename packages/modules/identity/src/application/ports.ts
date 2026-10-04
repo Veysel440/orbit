@@ -230,8 +230,11 @@ export interface IdentityRepository {
       patch: { name?: string; description?: string | null; updatedAt: Date },
     ): Promise<Group | null>;
     delete(tx: TenantTx, id: string): Promise<boolean>;
-    /** Tam üye listesi (≤ 10 000) — yalnızca replace diff'i, `group.deleted` event'i ve read-port; sayım için değil (BL-51). */
-    memberIds(tx: TenantTx, groupId: string): Promise<string[]>;
+    /**
+     * Üye listesi `ORDER BY user_id` (≤ 10 000) — replace diff'i ve read-port tam liste; `group.deleted` event'i
+     * `limit: EVENT_USER_LIST_CAP + 1` ile (A7a S4). Sayım için değil (BL-51).
+     */
+    memberIds(tx: TenantTx, groupId: string, opts?: { limit?: number }): Promise<string[]>;
     /** `count(*)` (index-only, satır taşımaz) — detay DTO'su ve kapasite kontrolü (BL-51). */
     memberCount(tx: TenantTx, groupId: string): Promise<number>;
     /** Tek üyelik kontrolü (PK / `group_members_by_user`). */

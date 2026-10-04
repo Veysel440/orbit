@@ -1,4 +1,4 @@
-import { ConflictError, ValidationError } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
 
 /** `cause` zinciri üst sınırı — döngüsel zincir olay döngüsünü kilitlemesin. */
 const CAUSE_CHAIN_MAX = 16;
@@ -18,6 +18,21 @@ export function pgErrorCode(error: unknown): string | null {
   return null;
 }
 
+/** İhlal edilen kısıtın adı (postgres.js `constraint_name`), zincirde ilk bulunan; yoksa null. */
+export function pgConstraintName(error: unknown): string | null {
+  const seen = new Set<Error>();
+  for (
+    let current: unknown = error;
+    current instanceof Error && !seen.has(current) && seen.size < CAUSE_CHAIN_MAX;
+    current = current.cause
+  ) {
+    seen.add(current);
+    const name = (current as { constraint_name?: unknown }).constraint_name;
+    if (typeof name === 'string') return name;
+  }
+  return null;
+}
+
 export const PG = {
   uniqueViolation: '23505',
   foreignKeyViolation: '23503',
@@ -30,6 +45,8 @@ export interface PgErrorMapping {
   unique?: string;
   /** 23503 → ValidationError(message). */
   foreignKey?: string;
+  /** 23503 bu kısıt adlarından biriyse → NotFoundError(message) (ebeveyni silinmiş kaynak, ör. grup → 404). */
+  foreignKeyNotFound?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -48,6 +65,8 @@ export async function translatePgErrors<T>(
       throw new ConflictError(mapping.unique ?? 'Kayıt zaten var', { cause: error });
     }
     if (code === PG.foreignKeyViolation) {
+      const notFound = mapping.foreignKeyNotFound?.[pgConstraintName(error) ?? ''];
+      if (notFound !== undefined) throw new NotFoundError(notFound, { cause: error });
       throw new ValidationError(mapping.foreignKey ?? 'İlişkili kayıt bulunamadı', [], {
         cause: error,
       });

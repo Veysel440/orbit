@@ -13,7 +13,7 @@
  *    Postgres koşucusu teardown'da bu isim alanını temizler.
  *  - Hata iddiası tiple (`ValidationError`/`ConflictError`), mesaj metniyle değil.
  */
-import { ConflictError, FixedClock, ValidationError, uuidv7 } from '@orbit/core';
+import { ConflictError, FixedClock, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
 import type { GlobalExecutor } from '@orbit/db';
 import { defineRepositoryContract, type ContractEnvBase } from '@orbit/db/testing/contract';
 import { expect } from 'vitest';
@@ -483,20 +483,47 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       await expect(attempt).rejects.toBeInstanceOf(ConflictError);
     },
 
-    'groups.addMembers: into a group that does not exist in the tenant is a no-op': async (env) => {
-      // Arrange
-      await seedTenant(env);
-      const member = await seedMember(env, 'alice');
-      const missingGroupId = uuidv7();
+    // A7b: eskiden sessiz no-op'tu (grup tekrar okunur, yoksa `return`) → komut 204 + sahte `group_members.changed`
+    // yayınlıyordu (E4d). Grup okuması kalkar; FK (tenant_id, group_id) → groups 23503 → kısıt adıyla NotFoundError
+    // (HTTP 404 — `requireGroup` ile aynı sözleşme; üye FK'sı 422 kalır), fake aynısı.
+    'groups.addMembers: into a group that does not exist in the tenant is rejected with NotFoundError (group FK) and writes nothing':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const member = await seedMember(env, 'alice');
+        const missingGroupId = uuidv7();
 
-      // Act
-      await env.inTenant((tx) =>
-        env.repo.groups.addMembers(tx, missingGroupId, [member.id], null, NOW),
-      );
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, missingGroupId, [member.id], null, NOW),
+        );
 
-      // Assert
-      expect(await env.inTenant((tx) => env.repo.groups.groupIdsOf(tx, member.id))).toEqual([]);
-    },
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
+        expect(await env.inTenant((tx) => env.repo.groups.groupIdsOf(tx, member.id))).toEqual([]);
+      },
+
+    // A7b: başka tenant'ın grubu da "yok" — RLS/forTenant okumasına değil bileşik FK'ya dayanır
+    "groups.addMembers: into another tenant's group is rejected with NotFoundError (composite group FK) and writes nothing":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const groupOfB = await seedGroup(env, 'Backend', tenantB);
+        const member = await seedMember(env, 'alice');
+
+        // Act
+        const attempt = env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, groupOfB.id, [member.id], null, NOW),
+        );
+
+        // Assert
+        await expect(attempt).rejects.toBeInstanceOf(NotFoundError);
+        expect(
+          await env.inTenant((tx) => env.repo.groups.memberCount(tx, groupOfB.id), tenantB),
+        ).toBe(0);
+      },
 
     "groups.update: renaming to another group's name in a different case is rejected with ConflictError and the name is kept":
       async (env) => {
@@ -1433,6 +1460,75 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
 
     // ===== A7b · S4: `group.deleted` için sınırlı üye okuması (`memberIds` limit) =====
 
+    'groups.memberIds with { limit: 2 } on a 3-member group returns the first 2 user ids in user_id order':
+      async (env) => {
+        // Arrange — ekleme sırası user_id sırasından farklı
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const users = [
+          await seedMember(env, 'ann'),
+          await seedMember(env, 'bob'),
+          await seedMember(env, 'cem'),
+        ];
+        const sorted = users.map((u) => u.id).sort(byCodeUnit);
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, group.id, [sorted[2]!, sorted[0]!, sorted[1]!], null, NOW),
+        );
+
+        // Act
+        const ids = await env.inTenant((tx) =>
+          env.repo.groups.memberIds(tx, group.id, { limit: 2 }),
+        );
+
+        // Assert
+        expect(ids).toEqual(sorted.slice(0, 2));
+      },
+
+    'groups.memberIds without a limit, or with a limit above the member count, returns every member in user_id order':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const users = [
+          await seedMember(env, 'ann'),
+          await seedMember(env, 'bob'),
+          await seedMember(env, 'cem'),
+        ];
+        const sorted = users.map((u) => u.id).sort(byCodeUnit);
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, group.id, [sorted[1]!, sorted[2]!, sorted[0]!], null, NOW),
+        );
+
+        // Act
+        const read = await env.inTenant(async (tx) => ({
+          unlimited: await env.repo.groups.memberIds(tx, group.id),
+          above: await env.repo.groups.memberIds(tx, group.id, { limit: 4 }),
+          exact: await env.repo.groups.memberIds(tx, group.id, { limit: 3 }),
+        }));
+
+        // Assert
+        expect(read).toEqual({ unlimited: sorted, above: sorted, exact: sorted });
+      },
+
     // ===== A7b · BG-77 / BL-198: kilitli grup okuması kilitsizle aynı sonucu verir =====
+
+    "groups.findById with { lock: 'update' } and { lock: 'no_key_update' } returns the same group as the unlocked read; a missing group is null":
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const group = await seedGroup(env, 'Backend');
+        const missingId = uuidv7();
+
+        // Act
+        const read = await env.inTenant(async (tx) => ({
+          plain: await env.repo.groups.findById(tx, group.id),
+          forUpdate: await env.repo.groups.findById(tx, group.id, { lock: 'update' }),
+          noKeyUpdate: await env.repo.groups.findById(tx, group.id, { lock: 'no_key_update' }),
+          missing: await env.repo.groups.findById(tx, missingId, { lock: 'no_key_update' }),
+        }));
+
+        // Assert
+        expect(read).toEqual({ plain: group, forUpdate: group, noKeyUpdate: group, missing: null });
+      },
   },
 );

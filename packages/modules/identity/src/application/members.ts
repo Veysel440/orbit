@@ -34,8 +34,9 @@ async function requireMember(
   deps: IdentityDeps,
   ctx: CommandCtx,
   userId: string,
+  lock?: 'update',
 ): Promise<MemberWithUser> {
-  const member = await deps.repo.members.find(ctx.tx, userId);
+  const member = await deps.repo.members.find(ctx.tx, userId, lock ? { lock } : undefined);
   if (!member) throw new NotFoundError('Member not found');
   return member;
 }
@@ -206,8 +207,9 @@ export async function activateMember(
 }
 
 /**
- * Üyelikten çıkarma: grup üyelikleri önce okunur ve `group_members.changed` yayınlanır; sonra satır
- * silinir (sessions / api_tokens / group_members CASCADE). `tenant_member.removed` bunların audit kaydıdır.
+ * Üyelikten çıkarma: üyelik satırı önce `FOR UPDATE` (BL-198) — eşzamanlı grup eklemesi / authz referans yazımı
+ * (FOR KEY SHARE) bekler; sonra grup üyelikleri okunur ve `group_members.changed` yayınlanır; sonra satır silinir
+ * (sessions / api_tokens / group_members CASCADE). `tenant_member.removed` bunların audit kaydıdır.
  */
 export async function removeMember(
   deps: IdentityDeps,
@@ -216,7 +218,7 @@ export async function removeMember(
 ): Promise<void> {
   assertTenantAdmin(ctx);
   await deps.repo.members.lockAdminGuard(ctx.tx);
-  const member = await requireMember(deps, ctx, rawUserId);
+  const member = await requireMember(deps, ctx, rawUserId, 'update');
   const { userId } = member;
 
   if (countsAsActiveAdmin(member, member.user.kind)) {

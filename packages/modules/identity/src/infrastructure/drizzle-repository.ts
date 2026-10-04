@@ -415,12 +415,16 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
     },
 
     groups: {
-      async findById(tx, id) {
-        const [row] = await drizzleTx(tx)
+      async findById(tx, id, opts) {
+        const query = drizzleTx(tx)
           .select()
           .from(groups)
           .where(and(forTenant(groups, tx), eq(groups.id, id)))
           .limit(1);
+        const lock = opts?.lock;
+        const [row] = lock
+          ? await query.for(lock === 'update' ? 'update' : 'no key update')
+          : await query;
         return row ? toGroup(row) : null;
       },
       async existingIds(tx, ids, opts) {
@@ -510,12 +514,14 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .returning({ id: groups.id });
         return rows.length === 1;
       },
-      async memberIds(tx, groupId) {
-        const rows = await drizzleTx(tx)
+      // ORDER BY user_id: PK (tenant_id, group_id, user_id) sırası — LIMIT'li çağrıda (deleteGroup) erken durur
+      async memberIds(tx, groupId, opts) {
+        const query = drizzleTx(tx)
           .select({ userId: groupMembers.userId })
           .from(groupMembers)
           .where(and(forTenant(groupMembers, tx), eq(groupMembers.groupId, groupId)))
           .orderBy(asc(groupMembers.userId));
+        const rows = opts?.limit !== undefined ? await query.limit(opts.limit) : await query;
         return rows.map((r) => r.userId);
       },
       async memberCount(tx, groupId) {
@@ -551,17 +557,12 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
         translatePgErrors(
           async () => {
             if (userIds.length === 0) return;
-            const [group] = await drizzleTx(tx)
-              .select({ tenantId: groups.tenantId })
-              .from(groups)
-              .where(and(forTenant(groups, tx), eq(groups.id, groupId)))
-              .limit(1);
-            if (!group) return;
+            // grup tekrar okunmaz (A7b, E4d: silinmiş grupta sessiz dönüş + sahte event): bileşik FK karar verir
             await drizzleTx(tx)
               .insert(groupMembers)
               .values(
                 userIds.map((userId) => ({
-                  tenantId: group.tenantId,
+                  tenantId: tx.tenantId,
                   groupId,
                   userId,
                   addedBy,
@@ -569,7 +570,11 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
                 })),
               );
           },
-          { unique: 'Kullanıcı zaten grupta', foreignKey: 'Kullanıcı tenant üyesi değil' },
+          {
+            unique: 'Kullanıcı zaten grupta',
+            foreignKey: 'Kullanıcı tenant üyesi değil',
+            foreignKeyNotFound: { [schema.GROUP_MEMBERS_GROUP_FK]: 'Group not found' },
+          },
         ),
       async removeMembers(tx, groupId, userIds) {
         if (userIds.length === 0) return;

@@ -92,6 +92,8 @@ export interface CountedRepo {
   calls(): Record<string, number>;
   /** Çağrı argümanları (`tx` hariç). */
   argsOf(method: string): unknown[][];
+  /** Tüm çağrılar geliş sırasıyla (`<namespace>.<metot>`) — kilit sırası iddiaları için (A7b). */
+  sequence(): string[];
   /** Sayaçları ve argümanları sıfırlar: Arrange komutlarının çağrıları Act'in sayımına karışmasın. */
   reset(): void;
 }
@@ -100,6 +102,7 @@ export interface CountedRepo {
 export function countRepoCalls(repo: IdentityRepository): CountedRepo {
   const counts = new Map<string, number>();
   const args = new Map<string, unknown[][]>();
+  const order: string[] = [];
   const wrap = <T extends object>(ns: string, target: T): T =>
     new Proxy(target, {
       get(obj, prop, receiver) {
@@ -108,6 +111,7 @@ export function countRepoCalls(repo: IdentityRepository): CountedRepo {
         const name = `${ns}.${String(prop)}`;
         return (...callArgs: unknown[]) => {
           counts.set(name, (counts.get(name) ?? 0) + 1);
+          order.push(name);
           args.set(name, [...(args.get(name) ?? []), callArgs.slice(1)]);
           return Reflect.apply(value as (...a: unknown[]) => unknown, obj, callArgs);
         };
@@ -124,9 +128,11 @@ export function countRepoCalls(repo: IdentityRepository): CountedRepo {
     },
     calls: () => Object.fromEntries(counts),
     argsOf: (method) => args.get(method) ?? [],
+    sequence: () => [...order],
     reset: () => {
       counts.clear();
       args.clear();
+      order.length = 0;
     },
   };
 }

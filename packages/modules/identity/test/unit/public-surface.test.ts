@@ -1,13 +1,22 @@
-import type { CreateApiTokenInput, GroupDto, GroupSummaryDto, Page } from '@orbit/contracts';
+import type { DbInstant } from '@orbit/core';
+import type {
+  CreateApiTokenInput,
+  GroupDto,
+  GroupSummaryDto,
+  MembershipStatus,
+  Page,
+} from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { describe, expectTypeOf, it } from 'vitest';
 
 import type { IdentityRepository } from '../../src/application/ports.js';
+import type * as IdentityIndex from '../../src/index.js';
 import type {
   CommandCtx,
   CreateIdentityOptions,
   GroupListRow,
   IdentityModule,
+  IdentityReadPort,
   LoginSuccess,
 } from '../../src/index.js';
 
@@ -94,6 +103,65 @@ describe('identity public surface (BL-45, type level)', () => {
       Page<GroupSummaryDto>
     >();
     expectTypeOf<GroupListRow>().not.toHaveProperty('memberCount');
+  });
+
+  // A7b · BL-52 / BG-67: toplu port; tekil `groupExists` kalkar (yerine `groupsExist`); üyelik `since` taşır
+  it('IdentityReadPort has getMemberships and groupsExist, and no groupExists', () => {
+    expectTypeOf<IdentityReadPort>().toHaveProperty('getMemberships');
+    expectTypeOf<IdentityReadPort>().toHaveProperty('groupsExist');
+    expectTypeOf<IdentityReadPort>().not.toHaveProperty('groupExists');
+  });
+
+  it('IdentityReadPort.getMembership resolves to { status, isTenantAdmin, since, sinceExact } | null and getMemberships to a Map of the same', () => {
+    type State = {
+      status: MembershipStatus;
+      isTenantAdmin: boolean;
+      since: Date;
+      sinceExact: DbInstant;
+    };
+    expectTypeOf<
+      Awaited<ReturnType<IdentityReadPort['getMembership']>>
+    >().toEqualTypeOf<State | null>();
+    expectTypeOf<Awaited<ReturnType<IdentityReadPort['getMemberships']>>>().toEqualTypeOf<
+      Map<string, State>
+    >();
+    expectTypeOf<Awaited<ReturnType<IdentityReadPort['groupsExist']>>>().toEqualTypeOf<
+      Set<string>
+    >();
+  });
+
+  it('IdentityReadPort.getMembership takes no lock option (unlocked read), the batched reads take { lock?: key_share }', () => {
+    expectTypeOf<Parameters<IdentityReadPort['getMembership']>>().toEqualTypeOf<
+      [tx: TenantTx, userId: string]
+    >();
+    expectTypeOf<Parameters<IdentityReadPort['getMemberships']>[2]>().toEqualTypeOf<
+      { lock?: 'key_share' } | undefined
+    >();
+    expectTypeOf<Parameters<IdentityReadPort['groupsExist']>[2]>().toEqualTypeOf<
+      { lock?: 'key_share' } | undefined
+    >();
+  });
+
+  it('@orbit/identity exports a config-free createIdentityReadPort(): IdentityReadPort (worker composition)', () => {
+    expectTypeOf<typeof IdentityIndex>().toHaveProperty('createIdentityReadPort');
+    expectTypeOf<typeof IdentityIndex.createIdentityReadPort>().parameters.toEqualTypeOf<[]>();
+    expectTypeOf<
+      ReturnType<typeof IdentityIndex.createIdentityReadPort>
+    >().toEqualTypeOf<IdentityReadPort>();
+  });
+
+  it('repository: members.states / groups.existingIds exist and memberIds / findById / members.find take the A7b options', () => {
+    expectTypeOf<IdentityRepository['members']>().toHaveProperty('states');
+    expectTypeOf<IdentityRepository['groups']>().toHaveProperty('existingIds');
+    expectTypeOf<Parameters<IdentityRepository['groups']['memberIds']>[2]>().toEqualTypeOf<
+      { limit?: number } | undefined
+    >();
+    expectTypeOf<Parameters<IdentityRepository['groups']['findById']>[2]>().toEqualTypeOf<
+      { lock?: 'update' | 'no_key_update' } | undefined
+    >();
+    expectTypeOf<Parameters<IdentityRepository['members']['find']>[2]>().toEqualTypeOf<
+      { lock?: 'update' } | undefined
+    >();
   });
 
   it('groups.get / create / update keep resolving to GroupDto (memberCount stays on the detail)', () => {

@@ -8,6 +8,7 @@ import {
   UuidSchema,
   parseOrThrow,
   type GroupDto,
+  type GroupSummaryDto,
   type MemberDto,
   type Page,
 } from '@orbit/contracts';
@@ -19,7 +20,7 @@ import {
   type Group,
 } from '../domain/group.js';
 import { assertTenantAdmin, isTenantAdmin, type CommandCtx } from './context.js';
-import { toGroupDto, toMemberDto } from './dto.js';
+import { toGroupDto, toGroupSummaryDto, toMemberDto } from './dto.js';
 import { eventFrom, groupDeletedEvent, groupMembersChangedEvent } from './events.js';
 import { LIST_SORTS, listPage } from './pagination.js';
 import type { IdentityDeps } from './ports.js';
@@ -130,7 +131,7 @@ export async function listGroups(
   deps: IdentityDeps,
   ctx: CommandCtx,
   rawQuery: PageQuery = {},
-): Promise<Page<GroupDto>> {
+): Promise<Page<GroupSummaryDto>> {
   const query = parseOrThrow(PageQuery, rawQuery);
   return listPage(deps, ctx, LIST_SORTS.groups, query, {
     fetch: (after, limit) =>
@@ -139,7 +140,8 @@ export async function listGroups(
         limit,
       }),
     keyOf: (g) => [g.nameKey, g.id],
-    toDto: (g) => toGroupDto(g), // `Row` = GroupListRow (nameKey DTO'ya girmez)
+    // liste üye sayısı taşımaz (BL-53, K-17) — sayı tekil uçlarda `groups.memberCount` ile
+    toDto: (g) => toGroupSummaryDto(g), // `Row` = GroupListRow (nameKey DTO'ya girmez)
   });
 }
 

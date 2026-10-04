@@ -414,7 +414,7 @@ Yetki kontrolü application katmanında `assertTenantAdmin(ctx)` (identity'nin k
 | `POST /members/invite` `{ email, name?, isTenantAdmin? }` | tenant admin | 201 `MemberDto` (`invited`); mevcut üye → 409 |
 | `PATCH /members/:userId` `{ status?: 'active'\|'suspended', isTenantAdmin? }` | tenant admin | `MemberDto`; son admin → 409 |
 | `DELETE /members/:userId` | tenant admin | 204; son admin → 409 |
-| `GET /groups` · `POST /groups` · `PATCH /groups/:id` · `DELETE /groups/:id` | GET any; yazma tenant admin | `GroupDto { id, name, description, memberCount }` |
+| `GET /groups` · `POST /groups` · `PATCH /groups/:id` · `DELETE /groups/:id` | GET any; yazma tenant admin | `GroupDto { id, name, description, memberCount, createdAt }` (`DELETE` → 204; A7a / BL-53: `GET /groups` öğesi `GroupSummaryDto`, `memberCount`'suz) |
 | `GET /groups/:id/members` · `PUT /groups/:id/members` `{ userIds }` · `POST …/members` `{ userId }` · `DELETE …/members/:userId` | GET any; yazma tenant admin | `{ added, removed }` |
 | `POST /service-accounts` `{ name }` · `GET /service-accounts` · `DELETE /service-accounts/:userId` · `POST /service-accounts/:userId/api-tokens` · `DELETE /service-accounts/:userId/api-tokens/:id` | tenant admin | servis hesabı = `users.kind='service'` + aktif üyelik |
 

@@ -96,9 +96,11 @@ export interface GroupMembersListParams {
   limit: number;
 }
 
-/** Liste satırı: `nameKey` = DB'nin `lower(name)` değeri — cursor anahtarı WHERE ile aynı fonksiyondan gelir. */
+/**
+ * Liste satırı: `nameKey` = DB'nin `lower(name)` değeri — cursor anahtarı WHERE ile aynı fonksiyondan gelir.
+ * Üye sayısı YOK (BL-53): satır başına sayım sayfayı toplam üye sayısıyla büyütür; sayı `groups.memberCount` ile tekil uçta.
+ */
 export interface GroupListRow extends Group {
-  memberCount: number;
   nameKey: string;
 }
 

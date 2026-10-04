@@ -93,6 +93,7 @@ export {
   type GroupDeletedPayload,
   type GroupDto,
   type GroupMembersChangedPayload,
+  type GroupSummaryDto,
   type LoginFailureReason,
   type MeResponse,
   type MemberDto,

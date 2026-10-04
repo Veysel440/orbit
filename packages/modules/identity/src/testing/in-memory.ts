@@ -303,12 +303,7 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
             after ? compareTuples([g.nameKey, g.id], [after.nameKey, after.id]) > 0 : true,
           )
           .sort((a, b) => compareTuples([a.nameKey, a.id], [b.nameKey, b.id]))
-          .slice(0, params.limit)
-          .map((g) => ({
-            ...g,
-            memberCount: [...store.groupMembers.values()].filter((gm) => gm.groupId === g.id)
-              .length,
-          }));
+          .slice(0, params.limit);
       },
       async listMembers(tx, groupId, params) {
         const tenantId = tenantOf(tx);

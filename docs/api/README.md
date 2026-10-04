@@ -100,6 +100,11 @@ Sayfalar arasında ekleme/silme olsa da satır kaybı/çifti olmaz (sıralama an
 Sınırlı listeler (`/project-roles` ≤ 100, `/permission-schemes` ≤ 200, `/me/sessions` ≤ 20, `/me/api-tokens` ≤ 50,
 `/projects/:id/roles`) sayfalanmaz, düz dizi döner. M7-P2'deki ham `userId` cursor'ı **kaldırıldı** (422 `MALFORMED`).
 
+**Liste öğesi ≠ tekil kaynak (BL-53, K-17):** liste satırları sayım taşımaz — sayfa maliyeti satır sayısıyla sınırlı
+kalsın, toplam alt kayıt sayısıyla büyümesin. `GET /groups` öğesi `GroupSummaryDto { id, name, description, createdAt }`;
+`memberCount` yalnızca `GroupDto`'da (`GET/PATCH /groups/:id`, `POST /groups`). A7a'dan (2026-10) önce liste öğesi de
+`memberCount` taşıyordu (kırıcı değişiklik; istemci yoktu). M1+ listeleri aynı kuralı izler.
+
 ## Kimlik doğrulama (M7, [ADR-0005](../adr/0005-authentication.md))
 
 | Kimlik bilgisi | Nasıl gönderilir | Not |

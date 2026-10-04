@@ -338,6 +338,32 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
       expect(await env.inTenant((tx) => env.repo.groups.findById(tx, group.id))).toEqual(group);
     },
 
+    // BL-53 (K-17): liste satırı sayım taşımaz — sayfa maliyeti Σ üye olmasın; sayım yalnızca `memberCount` (detay)
+    'groups.list: every row is exactly the Group fields plus nameKey (lower(name)) — no memberCount, also for a group with members':
+      async (env) => {
+        // Arrange — üyeli grup: sayım taşıyan bir implementasyon burada 1 üretirdi
+        await seedTenant(env);
+        const backend = await seedGroup(env, 'Backend');
+        const ops = await seedGroup(env, 'ops');
+        const alice = await seedMember(env, 'alice');
+        await env.inTenant((tx) =>
+          env.repo.groups.addMembers(tx, backend.id, [alice.id], null, NOW),
+        );
+
+        // Act
+        const rows = await env.inTenant((tx) => env.repo.groups.list(tx, { limit: 10 }));
+
+        // Assert — anahtar kümesi ayrıca: `toEqual` değeri `undefined` olan fazladan anahtarı yakalamaz
+        const expectedKeys = [...Object.keys(backend), 'nameKey'].sort();
+        expect({ keys: rows.map((row) => Object.keys(row).sort()), rows }).toEqual({
+          keys: [expectedKeys, expectedKeys],
+          rows: [
+            { ...backend, nameKey: 'backend' },
+            { ...ops, nameKey: 'ops' },
+          ],
+        });
+      },
+
     'sessions: insert then findForAuth returns the session with its auth lookup': async (env) => {
       // Arrange
       const tenant = await seedTenant(env);

@@ -1,6 +1,7 @@
 import type {
   ApiTokenDto,
   GroupDto,
+  GroupSummaryDto,
   MemberDto,
   TenantDto,
   UserDto,
@@ -60,14 +61,18 @@ export function toTenantDto(tenant: Tenant): TenantDto {
   };
 }
 
-export function toGroupDto(group: Group & { memberCount: number }): GroupDto {
+/** Liste öğesi: alanlar açıkça seçilir (liste satırının `nameKey`'i DTO'ya sızmaz). */
+export function toGroupSummaryDto(group: Group): GroupSummaryDto {
   return {
     id: group.id,
     name: group.name,
     description: group.description,
-    memberCount: group.memberCount,
     createdAt: group.createdAt.toISOString(),
   };
+}
+
+export function toGroupDto(group: Group & { memberCount: number }): GroupDto {
+  return { ...toGroupSummaryDto(group), memberCount: group.memberCount };
 }
 
 export function toApiTokenDto(token: ApiTokenRecord): ApiTokenDto {

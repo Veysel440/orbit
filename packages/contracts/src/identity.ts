@@ -243,12 +243,20 @@ export interface MemberDto {
   suspendedAt: string | null;
 }
 
-export interface GroupDto {
+/**
+ * Grup listesi öğesi (`GET /groups`). `memberCount` YOK (BL-53, K-17): satır başına sayım sayfa maliyetini toplam üye
+ * sayısıyla büyütüyordu; sayı tekil uçlarda (`GroupDto`).
+ */
+export interface GroupSummaryDto {
   id: string;
   name: string;
   description: string | null;
-  memberCount: number;
   createdAt: string;
+}
+
+/** Tekil grup (`GET/PATCH /groups/:id`, `POST /groups`): özet + `count(*)` ile üye sayısı. */
+export interface GroupDto extends GroupSummaryDto {
+  memberCount: number;
 }
 
 /**

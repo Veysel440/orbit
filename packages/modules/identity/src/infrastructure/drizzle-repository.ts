@@ -6,7 +6,6 @@ import {
   asc,
   desc,
   eq,
-  getTableName,
   gt,
   ilike,
   inArray,
@@ -412,14 +411,10 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
       },
       // keyset (ADR-0007): `(lower(name), id) > ($1, $2)` satır karşılaştırması; sıra `groups_name (tenant_id, lower(name))`.
       // `nameKey` = DB'nin lower(name)'i — cursor anahtarı WHERE ile aynı fonksiyondan (JS toLowerCase ≠ PG lower).
+      // Üye sayısı yok (BL-53): satır başına `count(*)` alt sorgusu sayfayı Σ üye ile büyütüyordu (51 × 10k: 40,7 → 0,23 ms).
       async list(tx, params) {
         const rows = await drizzleTx(tx)
-          .select({
-            group: groups,
-            nameKey: sql<string>`lower(${groups.name})`,
-            // dış sütun açıkça nitelenir: Drizzle tek tablolu select'te `"id"` basar (iç tabloya `id` eklenirse sessizce 0)
-            memberCount: sql<number>`(SELECT count(*)::int FROM ${groupMembers} WHERE ${forTenant(groupMembers, tx)} AND ${sql.identifier(getTableName(groupMembers))}.${sql.identifier('group_id')} = ${sql.identifier(getTableName(groups))}.${sql.identifier('id')})`,
-          })
+          .select({ group: groups, nameKey: sql<string>`lower(${groups.name})` })
           .from(groups)
           .where(
             and(
@@ -431,11 +426,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           )
           .orderBy(sql`lower(${groups.name})`, asc(groups.id))
           .limit(params.limit);
-        return rows.map((row) => ({
-          ...toGroup(row.group),
-          memberCount: row.memberCount,
-          nameKey: row.nameKey,
-        }));
+        return rows.map((row) => ({ ...toGroup(row.group), nameKey: row.nameKey }));
       },
       // tek sorgu: group_members ⋈ tenant_members ⋈ users (N+1 yok); PK (tenant_id, group_id, user_id) keyset
       async listMembers(tx, groupId, params) {

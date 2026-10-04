@@ -866,7 +866,8 @@ describe('nextCursor is opaque and encodes the last row key; DTOs do not leak na
     },
   );
 
-  it('groups: nextCursor decodes to [lower(name), id] of the last item; GroupDto has exactly the contract fields', async () => {
+  // BL-53 (K-17): liste öğesi `GroupSummaryDto` — `memberCount` yalnızca detayda (`GET /groups/:id`, count(*))
+  it('groups: nextCursor decodes to [lower(name), id] of the last item; GroupSummaryDto has exactly the contract fields', async () => {
     // Arrange
     const world = createWorld();
     const admin = world.addUser({ email: 'admin@acme.test', isTenantAdmin: true });
@@ -886,13 +887,7 @@ describe('nextCursor is opaque and encodes the last row key; DTOs do not leak na
         parts: 2,
       }),
     ).toEqual({ ok: true, value: { key: ['beta', beta] } });
-    expect(Object.keys(page.items[1]!).sort()).toEqual([
-      'createdAt',
-      'description',
-      'id',
-      'memberCount',
-      'name',
-    ]);
+    expect(Object.keys(page.items[1]!).sort()).toEqual(['createdAt', 'description', 'id', 'name']);
     expect(JSON.stringify(page)).not.toContain('nameKey');
   });
 });

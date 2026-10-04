@@ -1,4 +1,4 @@
-import type { CreateApiTokenInput } from '@orbit/contracts';
+import type { CreateApiTokenInput, GroupDto, GroupSummaryDto, Page } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 import { describe, expectTypeOf, it } from 'vitest';
 
@@ -6,6 +6,7 @@ import type { IdentityRepository } from '../../src/application/ports.js';
 import type {
   CommandCtx,
   CreateIdentityOptions,
+  GroupListRow,
   IdentityModule,
   LoginSuccess,
 } from '../../src/index.js';
@@ -78,5 +79,30 @@ describe('identity public surface (BL-45, type level)', () => {
       Parameters<IdentityModule['users']['getDisplayMany']>[0]
     >().toEqualTypeOf<TenantTx>();
     expectTypeOf<IdentityRepository['users']>().not.toHaveProperty('findManyByIds');
+  });
+
+  // BL-53 (K-17): liste satır başına sayım taşımaz (korelasyonlu alt sorgu → maliyet Σ üye); sayım yalnızca detayda
+  it('groups.list resolves to Page<GroupSummaryDto> (no memberCount) and the repository GroupListRow carries no memberCount', () => {
+    expectTypeOf<
+      Awaited<ReturnType<IdentityModule['groups']['list']>>['items'][number]
+    >().toEqualTypeOf<GroupSummaryDto>();
+    // contracts'tan bağımsız doğrudan kilit (`GroupSummaryDto` yanlışlıkla `GroupDto` takma adı olsa da kırmızı)
+    expectTypeOf<
+      Awaited<ReturnType<IdentityModule['groups']['list']>>['items'][number]
+    >().not.toHaveProperty('memberCount');
+    expectTypeOf<Awaited<ReturnType<IdentityModule['groups']['list']>>>().toEqualTypeOf<
+      Page<GroupSummaryDto>
+    >();
+    expectTypeOf<GroupListRow>().not.toHaveProperty('memberCount');
+  });
+
+  it('groups.get / create / update keep resolving to GroupDto (memberCount stays on the detail)', () => {
+    expectTypeOf<Awaited<ReturnType<IdentityModule['groups']['get']>>>().toEqualTypeOf<GroupDto>();
+    expectTypeOf<
+      Awaited<ReturnType<IdentityModule['groups']['create']>>
+    >().toEqualTypeOf<GroupDto>();
+    expectTypeOf<
+      Awaited<ReturnType<IdentityModule['groups']['update']>>
+    >().toEqualTypeOf<GroupDto>();
   });
 });

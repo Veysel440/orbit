@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 
 import { uuidv7 } from '@orbit/core';
-import type { TenantTx } from '@orbit/db';
+import { drizzleTx, type TenantTx } from '@orbit/db';
 import {
   describePostgresOnly,
   runRepositoryContract,
   type ContractRunner,
 } from '@orbit/db/testing/contract';
+import { sql } from 'drizzle-orm';
 import type { Sql } from 'postgres';
 import { afterAll, beforeAll, expect } from 'vitest';
 
@@ -90,7 +91,62 @@ async function dependentRows(truth: Sql, tenantId: string, userId: string) {
   return row;
 }
 
+/**
+ * `group_members` üzerindeki sıralı + index tarama sayacı. `pg_stat_xact_*` bu BACKEND'in henüz boşaltılmamış sayaçlarını
+ * okur — önceki tx'lerden değer taşıyabilir (PG 16'da ölçüldü, A7a db review) → yalnızca AYNI tx içindeki önce/sonra farkı
+ * anlamlıdır; paralel bağlantıların taramaları karışmaz. `::regclass` tablo yoksa sessiz 0 yerine hata verir.
+ */
+async function groupMembersScans(tx: TenantTx): Promise<number> {
+  const rows = await drizzleTx(tx).execute<{ scans: number }>(
+    sql`SELECT (coalesce(seq_scan, 0) + coalesce(idx_scan, 0))::int AS scans
+          FROM pg_stat_xact_user_tables WHERE relid = 'group_members'::regclass`,
+  );
+  const [row] = rows;
+  if (!row) throw new Error('pg_stat_xact_user_tables: group_members satırı yok');
+  return row.scans;
+}
+
 describePostgresOnly('identity repository', runner, (itEnv) => {
+  // ---------- BL-53 (K-17): liste sayfası üye tablosuna dokunmaz (maliyet Σ üye değil) ----------
+
+  itEnv(
+    'groups.list (limit 51) does not scan group_members at all, while memberCount in the same tx does (positive control)',
+    async (env) => {
+      // Arrange — üç grup, ikisi üyeli; tohumlama orbit_app + RLS (repo yazma metotları)
+      await seedTenant(env);
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob');
+      const backend = await seedGroup(env, 'Backend');
+      const frontend = await seedGroup(env, 'Frontend');
+      await seedGroup(env, 'Ops');
+      await env.inTenant(async (tx) => {
+        await repo.groups.addMembers(tx, backend.id, [alice.id, bob.id], null, NOW);
+        await repo.groups.addMembers(tx, frontend.id, [alice.id], null, NOW);
+      });
+
+      // Act — tek tx: list öncesi/sonrası sayaç farkı; ardından memberCount farkı (sayaç gerçekten artıyor mu)
+      const measured = await env.inTenant(async (tx) => {
+        const before = await groupMembersScans(tx);
+        const listed = await repo.groups.list(tx, { limit: 51 });
+        const afterList = await groupMembersScans(tx);
+        await repo.groups.memberCount(tx, backend.id);
+        const afterCount = await groupMembersScans(tx);
+        return {
+          listed: listed.length,
+          listScans: afterList - before,
+          countScans: afterCount - afterList,
+        };
+      });
+
+      // Assert — önce pozitif kontrol: 0'ın "sayaç işlemiyor"dan gelmediğini gösterir
+      expect(measured.countScans).toBeGreaterThan(0);
+      expect({ listed: measured.listed, listScans: measured.listScans }).toEqual({
+        listed: 3,
+        listScans: 0,
+      });
+    },
+  );
+
   // ---------- BL-158: (issuer, subject) sınırı btree UNIQUE içinde ----------
 
   itEnv(

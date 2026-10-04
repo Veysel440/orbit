@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError, isUuid } from '@orbit/core';
+import { ConflictError, NotFoundError, isUuid } from '@orbit/core';
 import {
   AssignSchemeInput,
   InitProjectInput,
@@ -21,6 +21,7 @@ import {
 } from './context.js';
 import type { DecisionApi } from './decision.js';
 import { publishAuthzChanged } from './events.js';
+import { assertActorsExist } from './references.js';
 import { requireScheme } from './schemes.commands.js';
 
 export interface ProjectAuthzApi {
@@ -57,28 +58,6 @@ export interface ProjectAuthzApi {
 }
 
 const actorKey = (actor: RoleActor): string => `${actor.type}:${actor.id}`;
-
-/** user → tenant üyesi (herhangi bir durum), group → bu tenant'ta var; aksi halde 422 (path `actors`). */
-export async function assertActorsExist(
-  deps: Pick<AuthzDeps, 'identity'>,
-  ctx: AuthzCtx,
-  actors: readonly RoleActor[],
-  path = 'actors',
-): Promise<void> {
-  const missing: string[] = [];
-  for (const actor of actors) {
-    const exists =
-      actor.type === 'user'
-        ? (await deps.identity.getMembership(ctx.tx, actor.id)) !== null
-        : await deps.identity.groupExists(ctx.tx, actor.id);
-    if (!exists) missing.push(`${actor.type}:${actor.id}`);
-  }
-  if (missing.length > 0) {
-    throw new ValidationError('Bilinmeyen aktör', [
-      { path, message: `Bu tenant'ta bulunamadı: ${missing.join(', ')}`, code: 'not_found' },
-    ]);
-  }
-}
 
 export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): ProjectAuthzApi {
   const { repo } = deps;
@@ -235,6 +214,15 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
           },
         );
       }
+      const adminUserIds = [...new Set([input.creatorId, ...(input.leadId ? [input.leadId] : [])])];
+      // creator / lead tenant üyesi olmalı ve yazım boyunca sabit (A7b: yetim aktör yarışı yok); rol okumasından
+      // SONRA — kanonik sıra R → M (yerleşik admin rolü silinemez, yine de tek kural)
+      await assertActorsExist(
+        deps,
+        ctx,
+        adminUserIds.map((id) => ({ type: 'user' as const, id })),
+        'creatorId',
+      );
       const now = deps.clock.now();
       await repo.assignments.upsert(ctx, {
         projectId: input.projectId,
@@ -242,7 +230,6 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
         assignedBy: ctx.actor.userId,
         at: now,
       });
-      const adminUserIds = [...new Set([input.creatorId, ...(input.leadId ? [input.leadId] : [])])];
       await repo.roleActors.insertMany(
         ctx,
         input.projectId,

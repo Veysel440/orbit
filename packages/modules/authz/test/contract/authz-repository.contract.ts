@@ -96,6 +96,13 @@ const sortRows = (rows: RoleActorRow[]) =>
   [...rows].sort(byKey((r) => `${r.roleId}|${r.type}|${r.id}`));
 const sortById = <T extends { id: string }>(rows: T[]) => [...rows].sort(byKey((r) => r.id));
 
+/** Bugün olmayan A7b metotları/seçenekleri için gevşek çağrı (yoksa açık TypeError → kırmızı). */
+function callRepo<T>(target: object, name: string, ...args: unknown[]): Promise<T> {
+  const fn = (target as Record<string, unknown>)[name];
+  if (typeof fn !== 'function') throw new TypeError(`${name} is not implemented`);
+  return (fn as (...a: unknown[]) => Promise<T>).apply(target, args);
+}
+
 async function seed(
   env: AuthzContractEnv,
   data: {
@@ -619,6 +626,40 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
           left: await run(env, (ctx) => env.repo.grants.listForScheme(ctx, scheme.id)),
         }).toEqual({ removed: sortById([g1, g2]), left: [sameIdGroup, otherUser] });
       },
+
+    // ---------- A7b: kilitli okumalar, gerçek silinenler, createdBefore, DB saati ----------
+
+    // çapraz tenant (RLS + forTenant): integration `two-line-isolation.test.ts`
+    'roles.existingIds returns only the ids that exist, ordered by id, lower case even for UPPER-case input':
+      async (env) => {
+        // Arrange
+        const [low, high] = twoRolesAscending();
+        await seed(env, { roles: [low, high] });
+
+        // Act
+        const ids = await run(env, (ctx) =>
+          callRepo<string[]>(
+            env.repo.roles,
+            'existingIds',
+            ctx,
+            [high.id.toUpperCase(), uuidv7(), low.id],
+            { lock: 'key_share' },
+          ),
+        );
+
+        // Assert
+        expect(ids).toEqual([low.id, high.id]);
+      },
+
+    'roles.existingIds of an empty list → []': async (env) => {
+      // Act
+      const ids = await run(env, (ctx) =>
+        callRepo<string[]>(env.repo.roles, 'existingIds', ctx, [], { lock: 'key_share' }),
+      );
+
+      // Assert
+      expect(ids).toEqual([]);
+    },
 
     'grants.insertIfAbsent with an unknown scheme → ValidationError and nothing is written (A2 review)':
       async (env) => {

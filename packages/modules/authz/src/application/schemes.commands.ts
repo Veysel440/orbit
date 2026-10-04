@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, uuidv7 } from '@orbit/core';
+import { ConflictError, NotFoundError, ValidationError, uuidv7 } from '@orbit/core';
 import {
   SchemeInput,
   SetDefaultSchemeInput,
@@ -19,6 +19,7 @@ import type { AuthzCtx, AuthzDeps, CommandCtx } from './context.js';
 import type { DecisionApi } from './decision.js';
 import { toSchemeDto } from './dto.js';
 import { publishAuthzChanged } from './events.js';
+import { describeMissing, grantReferences, pinReferences } from './references.js';
 
 export interface SchemesApi {
   list(ctx: AuthzCtx): Promise<SchemeDto[]>;
@@ -57,6 +58,24 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
     }
   }
 
+  /**
+   * Kopya kaynağının grantee'leri sabitlenir (A7b S4, BG-66): artık var olmayan rol / grup / üye — temizliği bekleyen
+   * kalıntı — kopyalanırsa onu hedefleyen temizlik bir daha gelmez (yetim çoğalır) → 422, hiçbir şey yazılmaz.
+   */
+  async function assertSourceGranteesExist(ctx: AuthzCtx, grants: readonly Grant[]): Promise<void> {
+    const { missing } = await pinReferences(deps, ctx, grantReferences(grants));
+    const problems = describeMissing(missing);
+    if (problems.length > 0) {
+      throw new ValidationError('Kaynak scheme artık var olmayan grantee içeriyor', [
+        {
+          path: 'copyFromSchemeId',
+          message: `Bu tenant'ta bulunamadı: ${problems.join(', ')}`,
+          code: 'not_found',
+        },
+      ]);
+    }
+  }
+
   return {
     async list(ctx) {
       return (await repo.schemes.list(ctx)).map((scheme) =>
@@ -83,6 +102,7 @@ export function createSchemesApi(deps: AuthzDeps, decisions: DecisionApi): Schem
       const sourceGrants = source ? await repo.grants.listForScheme(ctx, source.id) : [];
       // K-49: kopya bütçeyi aşan eski veriyi çoğaltamaz; kontrol her yazımdan ÖNCE
       assertSchemeConditionBudget(sourceGrants);
+      await assertSourceGranteesExist(ctx, sourceGrants);
       const now = deps.clock.now();
       const scheme: PermissionScheme = {
         id: uuidv7(),

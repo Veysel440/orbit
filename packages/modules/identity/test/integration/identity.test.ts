@@ -367,9 +367,17 @@ describe('identity — real Postgres + mock IdP', () => {
     expect(
       await h.db.tenant(t.tenantId, (tx) => h.identity.readPort.listGroupMemberIds(tx, group.id)),
     ).toHaveLength(2);
+    // A7b: üyelik `since` (= tenant_members.created_at) taşır — authz uzlaştırması sınırı DB durumundan alır (BG-68)
+    const [bobRow] = await h.truth<{ created_at: Date }[]>`
+      SELECT created_at FROM tenant_members WHERE tenant_id = ${t.tenantId} AND user_id = ${bob.user.id}`;
     expect(
       await h.db.tenant(t.tenantId, (tx) => h.identity.readPort.getMembership(tx, bob.user.id)),
-    ).toEqual({ status: 'invited', isTenantAdmin: false });
+    ).toEqual({
+      status: 'invited',
+      isTenantAdmin: false,
+      since: bobRow?.created_at,
+      sinceExact: expect.any(String),
+    });
 
     await h.db.tenant(t.tenantId, (tx) =>
       h.identity.members.remove(commandCtx(admin, tx), bob.user.id),

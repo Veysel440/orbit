@@ -106,7 +106,53 @@ async function groupMembersScans(tx: TenantTx): Promise<number> {
   return row.scans;
 }
 
+/** `users` üzerindeki tarama sayacı — `groupMembersScans` ile aynı kalıp (aynı tx içi fark). */
+async function usersScans(tx: TenantTx): Promise<number> {
+  const rows = await drizzleTx(tx).execute<{ scans: number }>(
+    sql`SELECT (coalesce(seq_scan, 0) + coalesce(idx_scan, 0))::int AS scans
+          FROM pg_stat_xact_user_tables WHERE relid = 'users'::regclass`,
+  );
+  const [row] = rows;
+  if (!row) throw new Error('pg_stat_xact_user_tables: users satırı yok');
+  return row.scans;
+}
+
 describePostgresOnly('identity repository', runner, (itEnv) => {
+  // ---------- A7b · BL-52: toplu üyelik okuması users'a dokunmaz ----------
+
+  itEnv(
+    'members.states does not scan users at all, while members.find in the same tx does (positive control)',
+    async (env) => {
+      // Arrange
+      await seedTenant(env);
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedMember(env, 'bob');
+
+      // Act
+      const measured = await env.inTenant(async (tx) => {
+        const before = await usersScans(tx);
+        const rows = await repo.members.states(tx, [alice.id, bob.id]);
+        const afterStates = await usersScans(tx);
+        await repo.members.find(tx, alice.id);
+        const afterFind = await usersScans(tx);
+        return {
+          rows: rows.length,
+          statesScans: afterStates - before,
+          findScans: afterFind - afterStates,
+        };
+      });
+
+      // Assert — önce pozitif kontrol
+      expect(measured.findScans).toBeGreaterThan(0);
+      expect({ rows: measured.rows, statesScans: measured.statesScans }).toEqual({
+        rows: 2,
+        statesScans: 0,
+      });
+    },
+  );
+
+  // ---------- A7b · S2: üyelik created_at'i DB saatinden (uygulama saati kaymış olsa da) ----------
+
   // ---------- BL-53 (K-17): liste sayfası üye tablosuna dokunmaz (maliyet Σ üye değil) ----------
 
   itEnv(

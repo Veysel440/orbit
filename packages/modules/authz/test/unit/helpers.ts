@@ -6,6 +6,7 @@ import type { TenantTx } from '@orbit/db';
 
 // `authzReadCtx` / `AuthzReadCtx`: K-20 tembel bağlam (A3)
 import { authzReadCtx, type AuthzReadCtx } from '../../src/application/context.js';
+import type { IdentityReadPort } from '../../src/application/ports.js';
 import {
   createMemoryCacheStore,
   type AuthzCacheStore,
@@ -170,6 +171,8 @@ export interface HarnessOptions {
   log?: Logger;
   /** Repository dekoratörü (çağrı kaydı / sıra kilidi; A3 BL-189); verilmezse in-memory repo olduğu gibi. */
   wrapRepo?: (repo: AuthzRepository) => AuthzRepository;
+  /** identity port dekoratörü (A7b kilit sırası kaydı); verilmezse fake port olduğu gibi. */
+  wrapIdentity?: (port: IdentityReadPort) => IdentityReadPort;
 }
 
 export function createHarness(options: HarnessOptions = {}): Harness {
@@ -187,7 +190,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     clock,
     log: options.log ?? log,
     cache: recordingCache(cache, events, cacheCalls, hooks),
-    identity: createFakeIdentityPort(identity),
+    identity: (options.wrapIdentity ?? ((port: IdentityReadPort) => port))(
+      createFakeIdentityPort(identity),
+    ),
     projects: createFakeProjectsPort(projects),
     repo: (options.wrapRepo ?? ((repo: AuthzRepository) => repo))(
       createInMemoryAuthzRepository(store),

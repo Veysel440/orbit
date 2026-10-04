@@ -1,21 +1,15 @@
 import { InternalError } from '@orbit/core';
 import type { TokenScope } from '@orbit/contracts';
-import { drizzleExecutor, drizzleTx, forTenant, schema, type GlobalExecutor } from '@orbit/db';
 import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  ilike,
-  inArray,
-  isNull,
-  lt,
-  ne,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+  anyUuid,
+  dbInstant,
+  drizzleExecutor,
+  drizzleTx,
+  forTenant,
+  schema,
+  type GlobalExecutor,
+} from '@orbit/db';
+import { and, asc, desc, eq, gt, ilike, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import { assertPurgeBatchSize } from '../domain/session.js';
 import type { Group } from '../domain/group.js';
@@ -299,14 +293,34 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
     },
 
     members: {
-      async find(tx, userId) {
-        const [row] = await drizzleTx(tx)
+      async find(tx, userId, opts) {
+        const query = drizzleTx(tx)
           .select({ member: tenantMembers, user: users })
           .from(tenantMembers)
           .innerJoin(users, eq(users.id, tenantMembers.userId))
           .where(and(forTenant(tenantMembers, tx), eq(tenantMembers.userId, userId)))
           .limit(1);
+        // `OF tenant_members`: join'li düz FOR UPDATE global `users` satırını da kilitlerdi (A7b, db-specialist)
+        const [row] =
+          opts?.lock === 'update' ? await query.for('update', { of: tenantMembers }) : await query;
         return row ? { ...toMembership(row.member), user: toUser(row.user) } : null;
+      },
+      // BL-52: PK (tenant_id, user_id) `= ANY($::uuid[])` (tek parametre — N bind'lik IN listesi N=5000'de 4× yavaş,
+      // A7b ölçümü), users join'siz; ORDER BY → KS kilitleri id sırasıyla (LockRows ← Sort)
+      async states(tx, userIds, opts) {
+        if (userIds.length === 0) return [];
+        const query = drizzleTx(tx)
+          .select({
+            userId: tenantMembers.userId,
+            status: tenantMembers.status,
+            isTenantAdmin: tenantMembers.isTenantAdmin,
+            since: tenantMembers.createdAt,
+            sinceExact: dbInstant(tenantMembers.createdAt),
+          })
+          .from(tenantMembers)
+          .where(and(forTenant(tenantMembers, tx), anyUuid(tenantMembers.userId, userIds)))
+          .orderBy(asc(tenantMembers.userId));
+        return opts?.lock === 'key_share' ? await query.for('key share') : await query;
       },
       // PK (tenant_id, user_id) üzerinden `= ANY`; users_pkey join
       async findManyByUserIds(tx, userIds) {
@@ -315,7 +329,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .select({ member: tenantMembers, user: users })
           .from(tenantMembers)
           .innerJoin(users, eq(users.id, tenantMembers.userId))
-          .where(and(forTenant(tenantMembers, tx), inArray(tenantMembers.userId, [...userIds])));
+          .where(and(forTenant(tenantMembers, tx), anyUuid(tenantMembers.userId, userIds)));
         return rows.map((row) => ({ ...toMembership(row.member), user: toUser(row.user) }));
       },
       insert: (tx, membership) =>
@@ -408,6 +422,16 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
           .where(and(forTenant(groups, tx), eq(groups.id, id)))
           .limit(1);
         return row ? toGroup(row) : null;
+      },
+      async existingIds(tx, ids, opts) {
+        if (ids.length === 0) return [];
+        const query = drizzleTx(tx)
+          .select({ id: groups.id })
+          .from(groups)
+          .where(and(forTenant(groups, tx), anyUuid(groups.id, ids)))
+          .orderBy(asc(groups.id));
+        const rows = opts?.lock === 'key_share' ? await query.for('key share') : await query;
+        return rows.map((r) => r.id);
       },
       // keyset (ADR-0007): `(lower(name), id) > ($1, $2)` satır karşılaştırması; sıra `groups_name (tenant_id, lower(name))`.
       // `nameKey` = DB'nin lower(name)'i — cursor anahtarı WHERE ile aynı fonksiyondan (JS toLowerCase ≠ PG lower).
@@ -555,7 +579,7 @@ export function createDrizzleIdentityRepository(): IdentityRepository {
             and(
               forTenant(groupMembers, tx),
               eq(groupMembers.groupId, groupId),
-              inArray(groupMembers.userId, [...userIds]),
+              anyUuid(groupMembers.userId, userIds),
             ),
           );
       },

@@ -20,7 +20,7 @@ import type { AuthzCtx, AuthzDeps, CommandCtx } from './context.js';
 import type { DecisionApi } from './decision.js';
 import { toGrantDto } from './dto.js';
 import { publishAuthzChanged } from './events.js';
-import { assertActorsExist } from './project-authz.commands.js';
+import { describeMissing, grantReferences, pinReferences } from './references.js';
 import { requireScheme } from './schemes.commands.js';
 
 export interface GrantsApi {
@@ -39,30 +39,29 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
   const { repo } = deps;
 
   /**
-   * Grantee id doğrulaması (security review M2): `project_role` → aynı tenant'ın rolü (RLS içinde okuma → başka
-   * tenant görünmez); `user` → tenant üyesi (invited dahil); `group` → bu tenant'ta var. Aksi halde 422.
+   * Grantee id doğrulaması (security review M2) + sabitleme (A7b BG-66): `project_role` → aynı tenant'ın rolü, `group` →
+   * bu tenant'ta var, `user` → tenant üyesi (invited dahil); hepsi `FOR KEY SHARE` (scheme kilidinden sonra, kanonik sıra
+   * S → R → G → M) — eşzamanlı roles.delete / deleteGroup / removeMember yetim grant bırakamaz. Aksi halde 422.
    */
   async function assertGranteesExist(ctx: AuthzCtx, specs: readonly GrantSpec[]): Promise<void> {
-    await assertActorsExist(
-      deps,
-      ctx,
-      specs.flatMap((s) =>
-        (s.granteeType === 'user' || s.granteeType === 'group') && s.granteeId
-          ? [{ type: s.granteeType, id: s.granteeId }]
-          : [],
-      ),
-      'granteeId',
-    );
-    const roleIds = [
-      ...new Set(specs.filter((s) => s.granteeType === 'project_role').map((s) => s.granteeId)),
-    ];
-    if (roleIds.length === 0) return;
-    const roles = await repo.roles.list(ctx);
-    const known = new Set(roles.map((role) => role.id));
-    const missing = roleIds.filter((id) => id && !known.has(id));
-    if (missing.length > 0) {
+    const { missing } = await pinReferences(deps, ctx, grantReferences(specs));
+    if (missing.roles.length > 0) {
       throw new ValidationError('Bilinmeyen proje rolü', [
-        { path: 'granteeId', message: `Rol bulunamadı: ${missing.join(', ')}`, code: 'not_found' },
+        {
+          path: 'granteeId',
+          message: `Rol bulunamadı: ${missing.roles.join(', ')}`,
+          code: 'not_found',
+        },
+      ]);
+    }
+    const actors = describeMissing(missing);
+    if (actors.length > 0) {
+      throw new ValidationError('Bilinmeyen aktör', [
+        {
+          path: 'granteeId',
+          message: `Bu tenant'ta bulunamadı: ${actors.join(', ')}`,
+          code: 'not_found',
+        },
       ]);
     }
   }
@@ -142,12 +141,12 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
       const removed = new Set(toRemove);
       assertSchemeConditionBudget([...current.filter((g) => !removed.has(g)), ...toAdd]);
       if (toAdd.length === 0 && toRemove.length === 0) return { added: [], removed: [] };
-      const now = deps.clock.now();
       if (toRemove.length > 0)
         await repo.grants.deleteMany(
           ctx,
           toRemove.map((g) => g.id),
         );
+      const now = deps.clock.now();
       const added: Grant[] = toAdd.map((spec) => materialize(ctx, scheme.id, spec, now));
       await repo.grants.insertMany(ctx, added); // tek statement; yarışta 23505 → 409
       const result = { added: added.map(toGrantDto), removed: toRemove.map(toGrantDto) };

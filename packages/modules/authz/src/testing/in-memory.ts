@@ -1,12 +1,13 @@
 import { ConflictError, NotFoundError, ValidationError } from '@orbit/core';
 import type { MembershipStatus, RoleActor } from '@orbit/contracts';
 import { tenantOfHandle, type DbConnection, type TenantRef, type TenantTx } from '@orbit/db';
-import { tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
+import { dbInstantOf, tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
 
 import type { AuthzCtx } from '../application/context.js';
 import type {
   AuthzRepository,
   IdentityReadPort,
+  MembershipView,
   ProjectRef,
   ProjectsReadPort,
 } from '../application/ports.js';
@@ -51,22 +52,78 @@ export function createInMemoryDb(): DbConnection {
 // ---------- identity / projects port sahteleri ----------
 
 export interface FakeIdentityState {
-  /** key `${tenantId}:${userId}` */
-  members: Map<string, { status: MembershipStatus; isTenantAdmin: boolean }>;
+  /** key `${tenantId}:${userId}`; `since` yoksa `new Date(0)` (üyelik başlangıcı — uzlaştırma sınırı) */
+  members: Map<string, { status: MembershipStatus; isTenantAdmin: boolean; since?: Date }>;
   /** key `${tenantId}:${groupId}` → userIds */
   groups: Map<string, Set<string>>;
-  calls: { getMembership: number; getGroupIdsOf: number };
+  calls: {
+    getMembership: number;
+    getGroupIdsOf: number;
+    getMemberships: number;
+    groupsExist: number;
+  };
+  /** Toplu çağrılar ve kilit kipleri (A7b: kanonik sıra grup → üye; girdi sırası korunur). */
+  lockCalls: Array<{
+    method: 'getMemberships' | 'groupsExist';
+    ids: string[];
+    lock?: 'key_share';
+  }>;
 }
 
 export function createFakeIdentityState(): FakeIdentityState {
-  return { members: new Map(), groups: new Map(), calls: { getMembership: 0, getGroupIdsOf: 0 } };
+  return {
+    members: new Map(),
+    groups: new Map(),
+    calls: { getMembership: 0, getGroupIdsOf: 0, getMemberships: 0, groupsExist: 0 },
+    lockCalls: [],
+  };
 }
 
 export function createFakeIdentityPort(state: FakeIdentityState): IdentityReadPort {
+  const view = (
+    member: { status: MembershipStatus; isTenantAdmin: boolean; since?: Date } | undefined,
+  ): MembershipView | null => {
+    if (!member) return null;
+    const since = member.since ?? new Date(0);
+    return {
+      status: member.status,
+      isTenantAdmin: member.isTenantAdmin,
+      since,
+      sinceExact: dbInstantOf(since),
+    };
+  };
   return {
     async getMembership(tx, userId) {
       state.calls.getMembership += 1;
-      return state.members.get(`${await resolveTenant(tx)}:${userId}`) ?? null;
+      return view(state.members.get(`${await resolveTenant(tx)}:${userId.toLowerCase()}`));
+    },
+    async getMemberships(tx, userIds, opts) {
+      state.calls.getMemberships += 1;
+      state.lockCalls.push({
+        method: 'getMemberships',
+        ids: [...userIds],
+        ...(opts?.lock ? { lock: opts.lock } : {}),
+      });
+      const t = await resolveTenant(tx);
+      const out = new Map<string, MembershipView>();
+      for (const raw of userIds) {
+        const id = raw.toLowerCase();
+        const found = view(state.members.get(`${t}:${id}`));
+        if (found) out.set(id, found);
+      }
+      return out;
+    },
+    async groupsExist(tx, groupIds, opts) {
+      state.calls.groupsExist += 1;
+      state.lockCalls.push({
+        method: 'groupsExist',
+        ids: [...groupIds],
+        ...(opts?.lock ? { lock: opts.lock } : {}),
+      });
+      const t = await resolveTenant(tx);
+      return new Set(
+        groupIds.map((id) => id.toLowerCase()).filter((id) => state.groups.has(`${t}:${id}`)),
+      );
     },
     async getGroupIdsOf(tx, userId) {
       state.calls.getGroupIdsOf += 1;
@@ -83,9 +140,6 @@ export function createFakeIdentityPort(state: FakeIdentityState): IdentityReadPo
       return [...state.members.entries()]
         .filter(([key, m]) => key.startsWith(`${t}:`) && m.status === 'active')
         .map(([key]) => key.slice(t.length + 1));
-    },
-    async groupExists(tx, groupId) {
-      return state.groups.has(`${await resolveTenant(tx)}:${groupId}`);
     },
   };
 }
@@ -241,6 +295,12 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
       async findById(ctx, roleId) {
         const row = store.roles.get(roleId);
         return row && row.tenantId === t(ctx) ? strip(row) : null;
+      },
+      async existingIds(ctx, roleIds) {
+        const tenantId = t(ctx);
+        return [...new Set(roleIds)]
+          .filter((id) => store.roles.get(id)?.tenantId === tenantId)
+          .sort((a, b) => byKeys([a], [b]));
       },
       async findBuiltin(ctx, key) {
         const row = rolesOf(t(ctx)).find((r) => r.builtinKey === key);

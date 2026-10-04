@@ -1,5 +1,5 @@
 import type { GranteeType, Permission, RoleActor } from '@orbit/contracts';
-import { drizzleTx, forTenant, schema } from '@orbit/db';
+import { anyUuid, drizzleTx, forTenant, schema } from '@orbit/db';
 import { NotFoundError } from '@orbit/core';
 import { and, asc, eq, getTableName, inArray, or, sql } from 'drizzle-orm';
 
@@ -122,6 +122,17 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.id, roleId)))
           .limit(1);
         return row ? toRole(row) : null;
+      },
+      // BG-66: project_role grantee'lerini sabitler (FK emülasyonu); ORDER BY id → kilitler id sırasıyla
+      async existingIds(ctx, roleIds, opts) {
+        if (roleIds.length === 0) return [];
+        const query = drizzleTx(ctx.tx)
+          .select({ id: projectRoles.id })
+          .from(projectRoles)
+          .where(and(forTenant(projectRoles, ctx.tx), anyUuid(projectRoles.id, roleIds)))
+          .orderBy(asc(projectRoles.id));
+        const rows = opts?.lock === 'key_share' ? await query.for('key share') : await query;
+        return rows.map((r) => r.id);
       },
       async findBuiltin(ctx, key) {
         const [row] = await drizzleTx(ctx.tx)

@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 
 import { ConflictError, ValidationError } from '@orbit/core';
 import type { DbConnection, GlobalExecutor, TenantRef, TenantTx } from '@orbit/db';
-import { tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
+import { dbInstantOf, tenantTxStub, withCanonicalUuidArgs } from '@orbit/db/testing';
 
 import type {
   ApiTokenRecord,
   IdentityLink,
   IdentityRepository,
+  MembershipState,
   MemberWithUser,
   SessionRecord,
 } from '../application/ports.js';
@@ -204,6 +205,23 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
         const user = member ? store.users.get(userId) : undefined;
         return member && user ? clone({ ...member, user }) : null;
       },
+      async states(tx, userIds) {
+        const tenantId = tenantOf(tx);
+        return [...new Set(userIds)].sort(compareStrings).flatMap((userId): MembershipState[] => {
+          const m = store.members.get(`${tenantId}:${userId}`);
+          return m
+            ? [
+                {
+                  userId: m.userId,
+                  status: m.status,
+                  isTenantAdmin: m.isTenantAdmin,
+                  since: new Date(m.createdAt),
+                  sinceExact: dbInstantOf(m.createdAt),
+                },
+              ]
+            : [];
+        });
+      },
       async findManyByUserIds(tx, userIds) {
         const tenantId = tenantOf(tx);
         return [...new Set(userIds)].flatMap((userId) => {
@@ -291,6 +309,12 @@ function buildInMemoryIdentityRepository(store: InMemoryIdentityStore): Identity
       async findById(tx, id) {
         const group = store.groups.get(id);
         return group && group.tenantId === tenantOf(tx) ? clone(group) : null;
+      },
+      async existingIds(tx, ids) {
+        const tenantId = tenantOf(tx);
+        return [...new Set(ids)]
+          .filter((id) => store.groups.get(id)?.tenantId === tenantId)
+          .sort(compareStrings);
       },
       // keyset: (nameKey, id) tuple sırası ve süzgeci — Drizzle repo ile aynı semantik (kod birimi sırası)
       async list(tx, params) {

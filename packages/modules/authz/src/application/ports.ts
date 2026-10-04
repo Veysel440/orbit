@@ -1,3 +1,4 @@
+import type { DbInstant } from '@orbit/core';
 import type { BuiltinRoleKey, MembershipStatus, RoleActor } from '@orbit/contracts';
 import type { TenantTx } from '@orbit/db';
 
@@ -12,17 +13,44 @@ import type { AuthzCtx } from './context.js';
  * fake'ler `src/testing/` altında.
  */
 
-/** identity.readPort ile yapısal olarak aynı (M7-identity.plan.md §7.3). */
+/**
+ * Üyelik görünümü. `sinceExact`: üyeliğin başladığı an (DB `created_at`), µs kanonik DB metni — kalıntı sınırı her yerde
+ * SQL'de bununla karşılaştırılır (uzlaştırma, BL-200 kopya kontrolü). `since`: aynı an, ms'e kırpılmış `Date` (görüntü).
+ */
+export interface MembershipView {
+  status: MembershipStatus;
+  isTenantAdmin: boolean;
+  since: Date;
+  sinceExact: DbInstant;
+}
+
+/** Referans kilidi (FK emülasyonu): `FOR KEY SHARE` — satır çağıranın tx'i bitene kadar silinemez. */
+export interface ReferenceLockOption {
+  lock?: 'key_share';
+}
+
+/**
+ * identity.readPort ile yapısal olarak aynı (M7-identity.plan.md §7.3; A7b BL-52 toplu metotlar). Aktör/grantee
+ * yazan her komut referansları `{ lock: 'key_share' }` ile sabitler — kanonik sıra S → R → G → M (önce gruplar).
+ */
 export interface IdentityReadPort {
-  getMembership(
+  /** Kilitsiz (decision / effective-loader sıcak yolu). */
+  getMembership(tx: TenantTx, userId: string): Promise<MembershipView | null>;
+  /** Tek sorgu; anahtar kanonik küçük harf id; üye olmayan id yok. */
+  getMemberships(
     tx: TenantTx,
-    userId: string,
-  ): Promise<{ status: MembershipStatus; isTenantAdmin: boolean } | null>;
+    userIds: readonly string[],
+    opts?: ReferenceLockOption,
+  ): Promise<Map<string, MembershipView>>;
+  /** Bu tenant'ta var olan grup id'leri (küçük harf; boş grup ≠ yok grup). */
+  groupsExist(
+    tx: TenantTx,
+    groupIds: readonly string[],
+    opts?: ReferenceLockOption,
+  ): Promise<Set<string>>;
   getGroupIdsOf(tx: TenantTx, userId: string): Promise<string[]>;
   listGroupMemberIds(tx: TenantTx, groupId: string): Promise<string[]>;
   listActiveMemberIds(tx: TenantTx): Promise<string[]>;
-  /** Aktör/grantee doğrulaması (setRoleActors, grants): grup bu tenant'ta var mı. */
-  groupExists(tx: TenantTx, groupId: string): Promise<boolean>;
 }
 
 export interface ProjectRef {
@@ -74,6 +102,12 @@ export interface AuthzRepository {
   roles: {
     list(ctx: AuthzCtx): Promise<ProjectRole[]>;
     findById(ctx: AuthzCtx, roleId: string): Promise<ProjectRole | null>;
+    /** Var olan rol id'leri (`ORDER BY id`, küçük harf); `project_role` grantee doğrulaması (BG-66). */
+    existingIds(
+      ctx: AuthzCtx,
+      roleIds: readonly string[],
+      opts?: ReferenceLockOption,
+    ): Promise<string[]>;
     findBuiltin(ctx: AuthzCtx, key: BuiltinRoleKey): Promise<ProjectRole | null>;
     /** Büyük/küçük harf duyarsız (`lower(name)`; `project_roles_name` index'i). */
     findByName(ctx: AuthzCtx, name: string): Promise<ProjectRole | null>;

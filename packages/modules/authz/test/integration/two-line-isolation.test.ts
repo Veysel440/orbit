@@ -213,6 +213,27 @@ function crossTenantScenarios(): void {
     });
   });
 
+  it("roles.existingIds with A's context and B's role id → [] (A7b; forTenant line alone)", async () => {
+    // Arrange
+    const { victim, repo, asA } = await attackerAndVictim();
+    const existingIds = (repo.roles as unknown as Record<string, unknown>).existingIds;
+
+    // Act
+    const seen = await asA((ctx) =>
+      typeof existingIds === 'function'
+        ? (existingIds as (...a: unknown[]) => Promise<string[]>).call(
+            repo.roles,
+            ctx,
+            [victim.roleId],
+            { lock: 'key_share' },
+          )
+        : Promise.reject(new TypeError('roles.existingIds is not implemented')),
+    );
+
+    // Assert
+    expect(seen).toEqual([]);
+  });
+
   it("roleActors.deleteByProject with A's context and B's project id → 0 and B's actors survive (migrator truth)", async () => {
     // Arrange
     const { victim, repo, asA } = await attackerAndVictim();

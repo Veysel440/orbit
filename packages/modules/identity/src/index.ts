@@ -6,6 +6,7 @@
 import type { Clock, Logger } from '@orbit/core';
 import { createOutboxPublisher } from '@orbit/db';
 
+import { createReadPort, type IdentityReadPort } from './application/read-port.js';
 import { createDrizzleIdentityRepository } from './infrastructure/drizzle-repository.js';
 import {
   buildIdentityDeps,
@@ -30,6 +31,14 @@ export function createIdentityJobs(options: { clock: Clock; log: Logger }): Iden
   return buildIdentityJobs({ ...options, repo: createDrizzleIdentityRepository() });
 }
 
+/**
+ * Worker: authz referans temizliği için okuma port'u (BG-67/68) — modül örneği ve config gerektirmez
+ * (Drizzle repository burada bağlanır; çağrılar consumer'ın tenant tx'inde).
+ */
+export function createIdentityReadPort(): IdentityReadPort {
+  return createReadPort(createDrizzleIdentityRepository());
+}
+
 export type { CreateIdentityOptions, IdentityJobs, IdentityModule } from './module.js';
 export type { PurgeSessionsOptions } from './jobs/purge-sessions.js';
 
@@ -50,7 +59,7 @@ export type {
   TenantProvisioningPort,
 } from './application/ports.js';
 export { OidcExchangeError } from './application/ports.js';
-export type { IdentityReadPort } from './application/read-port.js';
+export type { IdentityReadPort, MembershipView } from './application/read-port.js';
 export type {
   AuthState,
   AuthenticateResult,

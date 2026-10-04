@@ -103,6 +103,20 @@ export function membershipRecord(
   };
 }
 
+/**
+ * Okunan üyelik satırının beklenen şekli: `created_at` implementasyonun saatinden gelir (A7b S2 — Drizzle'da DB
+ * `clock_timestamp()`, girdideki `createdAt` yok sayılır; fake'te clock) → sözleşme yalnızca "bir Date" der. DB saatinin
+ * kendisi postgres-only blokta pinli (test/integration/identity-repository.contract.test.ts).
+ */
+export function storedMembership(membership: Membership): Membership {
+  return { ...membership, createdAt: expect.any(Date) as unknown as Date };
+}
+
+/** Kod birimi sırası — PG `uuid` sıralaması küçük harfli kanonik metinde aynı (ORDER BY user_id / id). */
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function groupRecord(tenantId: string, name: string): Group {
   return {
     id: uuidv7(),
@@ -1206,5 +1220,219 @@ export const identityRepositoryContract = defineRepositoryContract<IdentityContr
         // Assert
         expect(found).toEqual({ exact: link, lower: null });
       },
+
+    // ===== A7b · BL-52: toplu üyelik durumu (`members.states`) — users join'siz, ORDER BY user_id =====
+
+    "members.states: returns this tenant's memberships of every status as { userId, status, isTenantAdmin, since, sinceExact } ordered by user_id; another tenant's member and unknown ids are absent":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const active = await seedUser(env, 'ann');
+        const invited = await seedUser(env, 'zed');
+        const suspended = await seedUser(env, 'sam');
+        await seedMembership(env, active, env.tenantId, { isTenantAdmin: true });
+        await seedMembership(env, invited, env.tenantId, { status: 'invited', joinedAt: null });
+        await seedMembership(env, suspended, env.tenantId, {
+          status: 'suspended',
+          suspendedAt: NOW,
+        });
+        const outsider = await seedMember(env, 'carol', tenantB);
+        const unknownId = uuidv7();
+        // `since` = üyeliğin created_at'i; implementasyonun saati (A7b S2) → aynı satırın `find` okumasıyla karşılaştırılır
+        const createdAtOf = await env.inTenant(async (tx) => {
+          const map = new Map<string, Date>();
+          for (const user of [active, invited, suspended]) {
+            const found = await env.repo.members.find(tx, user.id);
+            if (found) map.set(user.id, found.createdAt);
+          }
+          return map;
+        });
+
+        // Act — girdi sırası user_id sırasından farklı: ORDER BY user_id ayrıca görünür
+        const rows = await env.inTenant((tx) =>
+          env.repo.members.states(tx, [
+            suspended.id,
+            outsider.id,
+            unknownId,
+            invited.id,
+            active.id,
+          ]),
+        );
+
+        // Assert
+        const expected = [
+          { userId: active.id, status: 'active', isTenantAdmin: true },
+          { userId: invited.id, status: 'invited', isTenantAdmin: false },
+          { userId: suspended.id, status: 'suspended', isTenantAdmin: false },
+        ]
+          .map((row) => ({
+            ...row,
+            since: createdAtOf.get(row.userId),
+            sinceExact: expect.any(String) as unknown as string,
+          }))
+          .sort((a, b) => byCodeUnit(a.userId, b.userId));
+        expect(rows).toEqual(expected);
+        // `sinceExact` (µs DB metni, S2 (a)) aynı ana karşılık gelir — ms'e kırpılmış `since` ile tutarlı
+        expect(rows.map((row) => Math.floor(new Date(row.sinceExact).getTime()))).toEqual(
+          rows.map((row) => row.since.getTime()),
+        );
+      },
+
+    'members.states: each row carries exactly userId, status, isTenantAdmin, since and sinceExact (no joined user, no other membership fields)':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const alice = await seedMember(env, 'alice');
+
+        // Act
+        const rows = await env.inTenant((tx) => env.repo.members.states(tx, [alice.id]));
+
+        // Assert — `toEqual` değeri undefined olan fazladan anahtarı yakalamaz; anahtar kümesi ayrıca
+        expect(rows.map((row) => Object.keys(row).sort())).toEqual([
+          ['isTenantAdmin', 'since', 'sinceExact', 'status', 'userId'],
+        ]);
+      },
+
+    'members.states: an empty id list returns []': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      await seedMember(env, 'ann');
+
+      // Act
+      const rows = await env.inTenant((tx) => env.repo.members.states(tx, []));
+
+      // Assert
+      expect(rows).toEqual([]);
+    },
+
+    'members.states: UPPER-case and repeated ids return one row per member with the canonical lower-case userId':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const alice = await seedMember(env, 'alice');
+
+        // Act
+        const rows = await env.inTenant((tx) =>
+          env.repo.members.states(tx, [alice.id.toUpperCase(), alice.id, alice.id.toUpperCase()]),
+        );
+
+        // Assert
+        expect(rows.map((row) => row.userId)).toEqual([alice.id]);
+      },
+
+    "members.states with { lock: 'key_share' } returns the same rows as without a lock": async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const alice = await seedMember(env, 'alice');
+      const bob = await seedUser(env, 'bob');
+      await seedMembership(env, bob, env.tenantId, { status: 'suspended', suspendedAt: NOW });
+
+      // Act
+      const read = await env.inTenant(async (tx) => ({
+        plain: await env.repo.members.states(tx, [bob.id, alice.id]),
+        locked: await env.repo.members.states(tx, [bob.id, alice.id], { lock: 'key_share' }),
+      }));
+
+      // Assert
+      expect(read.locked).toEqual(read.plain);
+      expect(read.locked.map((row) => row.userId)).toEqual([alice.id, bob.id].sort(byCodeUnit));
+    },
+
+    "members.find with { lock: 'update' } returns the same membership as the unlocked read; a missing member is null":
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const alice = await seedMember(env, 'alice');
+        const ghostId = uuidv7();
+
+        // Act
+        const read = await env.inTenant(async (tx) => ({
+          plain: await env.repo.members.find(tx, alice.id),
+          locked: await env.repo.members.find(tx, alice.id, { lock: 'update' }),
+          missing: await env.repo.members.find(tx, ghostId, { lock: 'update' }),
+        }));
+
+        // Assert
+        expect(read.plain).not.toBeNull();
+        expect(read).toEqual({ plain: read.plain, locked: read.plain, missing: null });
+      },
+
+    // ===== A7b · BL-52: toplu grup varlığı (`groups.existingIds`) =====
+
+    "groups.existingIds: returns this tenant's existing group ids ordered by id; another tenant's group and unknown ids are absent":
+      async (env) => {
+        // Arrange
+        const tenantB = uuidv7();
+        await seedTenant(env);
+        await seedTenant(env, tenantB, 'b');
+        const backend = await seedGroup(env, 'Backend');
+        const ops = await seedGroup(env, 'Ops');
+        const groupOfB = await seedGroup(env, 'Backend', tenantB);
+        const unknownId = uuidv7();
+
+        // Act
+        const ids = await env.inTenant((tx) =>
+          env.repo.groups.existingIds(tx, [ops.id, groupOfB.id, unknownId, backend.id]),
+        );
+
+        // Assert
+        expect(ids).toEqual([backend.id, ops.id].sort(byCodeUnit));
+      },
+
+    'groups.existingIds: an empty id list returns []': async (env) => {
+      // Arrange
+      await seedTenant(env);
+      await seedGroup(env, 'Backend');
+
+      // Act
+      const ids = await env.inTenant((tx) => env.repo.groups.existingIds(tx, []));
+
+      // Assert
+      expect(ids).toEqual([]);
+    },
+
+    'groups.existingIds: UPPER-case and repeated ids return the canonical lower-case id once':
+      async (env) => {
+        // Arrange
+        await seedTenant(env);
+        const backend = await seedGroup(env, 'Backend');
+
+        // Act
+        const ids = await env.inTenant((tx) =>
+          env.repo.groups.existingIds(tx, [backend.id.toUpperCase(), backend.id]),
+        );
+
+        // Assert
+        expect(ids).toEqual([backend.id]);
+      },
+
+    "groups.existingIds with { lock: 'key_share' } returns the same ids as without a lock": async (
+      env,
+    ) => {
+      // Arrange
+      await seedTenant(env);
+      const backend = await seedGroup(env, 'Backend');
+      const ops = await seedGroup(env, 'Ops');
+
+      // Act
+      const read = await env.inTenant(async (tx) => ({
+        plain: await env.repo.groups.existingIds(tx, [ops.id, backend.id]),
+        locked: await env.repo.groups.existingIds(tx, [ops.id, backend.id], { lock: 'key_share' }),
+      }));
+
+      // Assert
+      expect(read).toEqual({
+        plain: [backend.id, ops.id].sort(byCodeUnit),
+        locked: [backend.id, ops.id].sort(byCodeUnit),
+      });
+    },
+
+    // ===== A7b · S4: `group.deleted` için sınırlı üye okuması (`memberIds` limit) =====
+
+    // ===== A7b · BG-77 / BL-198: kilitli grup okuması kilitsizle aynı sonucu verir =====
   },
 );

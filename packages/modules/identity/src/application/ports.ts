@@ -1,4 +1,4 @@
-import type { Clock, CursorCodec, Logger, OutboxPort } from '@orbit/core';
+import type { Clock, CursorCodec, DbInstant, Logger, OutboxPort } from '@orbit/core';
 import type { MembershipStatus, TokenScope, UserKind } from '@orbit/contracts';
 import type { GlobalExecutor, TenantTx } from '@orbit/db';
 
@@ -26,6 +26,27 @@ export interface IdentityLink {
 
 export interface MemberWithUser extends Membership {
   user: User;
+}
+
+/**
+ * Üyelik özeti (A7b, BL-52): users join'i yok. `since` = `tenant_members.created_at` (DB `clock_timestamp()`, ms'e
+ * kırpılmış `Date` — yalnızca kaba karşılaştırma); `sinceExact` aynı anın µs kanonik UTC metni (`DbInstant`) — kesin sınır
+ * SQL'de bununla karşılaştırılır.
+ */
+export interface MembershipState {
+  userId: string;
+  status: MembershipStatus;
+  isTenantAdmin: boolean;
+  since: Date;
+  sinceExact: DbInstant;
+}
+
+/** Yeni üyelik: `createdAt` DB'de damgalanır (`clock_timestamp()`, A7b S2) — çağıranın saati yazılmaz. */
+export type NewMembership = Omit<Membership, 'createdAt'>;
+
+/** Referans kilidi (FK emülasyonu, A7b): `FOR KEY SHARE` — satır tx bitene kadar silinemez, güncellenebilir. */
+export interface ReferenceLockOption {
+  lock?: 'key_share';
 }
 
 export interface SessionRecord {
@@ -145,7 +166,17 @@ export interface IdentityRepository {
     ): Promise<void>;
   };
   members: {
-    find(tx: TenantTx, userId: string): Promise<MemberWithUser | null>;
+    /** `lock: 'update'` → `FOR UPDATE OF tenant_members` (users satırı kilitlenmez; removeMember, A7b). */
+    find(tx: TenantTx, userId: string, opts?: { lock?: 'update' }): Promise<MemberWithUser | null>;
+    /**
+     * Toplu üyelik özeti (BL-52): tek `user_id = ANY` sorgusu, users join'siz, `ORDER BY user_id` (kilitler bu sırayla);
+     * üye olmayan / başka tenant'ın id'si dönmez; boş liste → [] (sorgu yok).
+     */
+    states(
+      tx: TenantTx,
+      userIds: readonly string[],
+      opts?: ReferenceLockOption,
+    ): Promise<MembershipState[]>;
     /**
      * Bu tenant'ın verilen kullanıcılara ait üyelikleri (her durum), kullanıcıyla join; üye olmayan / başka tenant'ın
      * kullanıcısı dönmez (BG-44 — görüntü verisi global `users`'tan değil üyelikten okunur). Sıra vaat edilmez.
@@ -168,7 +199,21 @@ export interface IdentityRepository {
     listActiveUserIds(tx: TenantTx): Promise<string[]>;
   };
   groups: {
-    findById(tx: TenantTx, id: string): Promise<Group | null>;
+    /**
+     * `lock: 'no_key_update'` → üyelik yazımları grup satırında sıralı (BG-77 kapasite); `'update'` → deleteGroup
+     * (üye listesi silmeyle tutarlı, BL-198). Sıra: G → M (kanonik S → R → G → M).
+     */
+    findById(
+      tx: TenantTx,
+      id: string,
+      opts?: { lock?: 'update' | 'no_key_update' },
+    ): Promise<Group | null>;
+    /** Var olan grup id'leri (`ORDER BY id`, küçük harf); boş liste → []. */
+    existingIds(
+      tx: TenantTx,
+      ids: readonly string[],
+      opts?: ReferenceLockOption,
+    ): Promise<string[]>;
     /** `ORDER BY lower(name), id` — keyset (unique index `groups_name`). */
     list(tx: TenantTx, params: GroupsListParams): Promise<GroupListRow[]>;
     /** Grup üyeleri + üyelik + kullanıcı tek sorguda (N+1 yok), `ORDER BY user_id` keyset. */

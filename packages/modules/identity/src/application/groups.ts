@@ -178,15 +178,21 @@ export async function listGroupMembers(
   });
 }
 
-/** Üye adayları `invited`/`active` üye olmalı; `suspended` eklenemez (mevcut olan kalır). */
+/**
+ * Üye adayları `invited`/`active` üye olmalı; `suspended` eklenemez (mevcut olan kalır). Tek sorgu + `FOR KEY SHARE`
+ * (BL-52): eşzamanlı `removeMember` beklenir ya da aday 422 alır (INSERT'te 23503 yarışı yok).
+ */
 async function assertEligible(
   deps: IdentityDeps,
   ctx: CommandCtx,
   userIds: readonly string[],
 ): Promise<void> {
+  if (userIds.length === 0) return;
+  const states = await deps.repo.members.states(ctx.tx, userIds, { lock: 'key_share' });
+  const byId = new Map(states.map((state) => [state.userId, state]));
   const issues = [];
   for (const userId of userIds) {
-    const member = await deps.repo.members.find(ctx.tx, userId);
+    const member = byId.get(userId.toLowerCase());
     if (!member) issues.push({ path: 'userIds', message: `${userId}: tenant üyesi değil` });
     else if (member.status === 'suspended') {
       issues.push({ path: 'userIds', message: `${userId}: askıdaki üye gruba eklenemez` });

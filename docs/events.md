@@ -105,6 +105,15 @@ parolalı URL `-u` ile verilmez, `ps`/geçmişte görünür):
    dinler) e-posta (PII) içerir: kayıt oynatıldıktan ya da bilinçli olarak bırakıldıktan sonra `XDEL` **zorunludur**;
    DLQ süresiz PII deposu değildir (retention: ADR-0003 v2).
 
+**`authz.referential-cleanup` abonelikleri** (A7b; tablodaki "Tüketiciler" sütunuyla aynı):
+
+<!-- doc-lock:referential-cleanup-subscriptions — makinece okunur; apps/worker/test/unit/doc-lock.test.ts kodla iki yönlü karşılaştırır -->
+- `group.deleted`
+- `project.deleted`
+- `tenant_member.invited`
+- `tenant_member.removed`
+<!-- /doc-lock:referential-cleanup-subscriptions -->
+
 ## Katalog
 
 | Event | Yayıncı | Payload (özet) | Tüketiciler |

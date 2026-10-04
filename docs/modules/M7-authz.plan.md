@@ -388,7 +388,12 @@ Yetki denetimi **application** katmanında (`assertTenantAdmin` / `assert(projec
 ### 7.4 Port'lar (authz tanımlar, composition root doldurur)
 ```ts
 interface IdentityReadPort {
-  getMembership(tx, userId): Promise<{ status: 'invited'|'active'|'suspended'; isTenantAdmin: boolean } | null>;
+  // A7b: görünüm `{ status, isTenantAdmin, since: Date, sinceExact: DbInstant }` (üyeliğin başladığı an: `since` ms'e kırpılmış, `sinceExact` µs kanonik DB metni — sınırlar SQL'de bununla)
+  getMembership(tx, userId): Promise<MembershipView | null>;                      // KİLİTSİZ (sıcak yol)
+  // A7b BL-52: tür başına tek sorgu; `{ lock: 'key_share' }` = referans kilidi (FK emülasyonu) — aktör/grantee yazan
+  // komutlar kullanır; kanonik sıra S → R → G → M (ADR-0004 "Ek karar — A7b")
+  getMemberships(tx, userIds, opts?: { lock?: 'key_share' }): Promise<Map<string, MembershipView>>;
+  groupsExist(tx, groupIds, opts?: { lock?: 'key_share' }): Promise<Set<string>>;   // (A7b öncesi `groupExists` tekil)
   getGroupIdsOf(tx, userId): Promise<string[]>;
   listGroupMemberIds(tx, groupId): Promise<string[]>;      // usersWithPermission
   listActiveMemberIds(tx): Promise<string[]>;              // anyone_logged_in → usersWithPermission
@@ -405,6 +410,17 @@ interface AuthzCacheStore {                                   // ioredis adaptö
   readWithGens(dataKey, genKeys): Promise<{ data: string|null; gens: (string|null)[] }>;   // tek pipeline (1 RTT)
 }
 ```
+`IdentityReadPort` metotları (A7b sonrası):
+
+<!-- doc-lock:identity-read-port-methods — makinece okunur; apps/worker/test/unit/doc-lock.test.ts kodla iki yönlü karşılaştırır -->
+- `getGroupIdsOf`
+- `getMembership`
+- `getMemberships`
+- `groupsExist`
+- `listActiveMemberIds`
+- `listGroupMemberIds`
+<!-- /doc-lock:identity-read-port-methods -->
+
 Faz 1 stub `ProjectsReadPort`: `findById` → `{ id, key: id, leadId: null, archived: false }` (uuid ise), `findByKey` → null, `listAll` → `[]` (browsable admin dışı boş; M1 ile dolar). Testler `test/fixtures/world.ts` içindeki in-memory fake'leri kullanır.
 
 ### 7.5 Cache (etkin kurallar ve browsable)
@@ -422,7 +438,7 @@ Faz 1 stub `ProjectsReadPort`: `findById` → `{ id, key: id, leadId: null, arch
 | tenant_member.updated/removed(u), group_members.changed (added ∪ removed her u) | **u** | **u** |
 | group_members.changed / group.deleted `bulk: true` (> 500 kullanıcı; listeler boş) | **t** | (t) |
 | group.deleted (üyeler artık bilinmiyor; identity payload'a `memberIds` koyarsa → u) | **t** | (t) |
-| cleanup (consumer'ın kendi event'i; kural `domain/cleanup.ts` — A6b) | silinen satırlara göre: p / u / t; `role_deleted` → etkisiz (rolün aktörü yok) | b |
+| cleanup (consumer'ın kendi event'i; kural `domain/cleanup.ts` — A6b) | silinen satırlara göre: p / u / t (`member_removed` / `member_invited` uzlaştırması aynı kural — A7b); `role_deleted` A7b'den beri üretilmez | b |
 
 - **Redis erişilemez:** API istemcisi **fail-fast** (`enableOfflineQueue: false`, `commandTimeout: 50 ms`, `maxRetriesPerRequest: 1`; aksi halde ioredis komutları kuyruklar ve istek asılı kalır) → miss gibi davran, DB'den hesapla, `warn` logla, yalnızca L1'e yaz. Karar hiçbir zaman "fail-open" değildir (kaynak DB). Worker tarafı Redis kesintisi → invalidator retry → DLQ → staleness üst sınırı L2 TTL (300 s); belgelenmiş kabul, DLQ alarmı (8.3) ile görünür.
 - **Üyelik askıya alma / oturum iptali:** identity pipeline'ında her istekte taze (cache dışı) → anında; authz eff cache'i ≤ ~1 s gecikmeyle takip eder.
@@ -446,17 +462,17 @@ payload: {
     | { kind: 'project_scheme.assigned'; projectId; schemeId: string | null; previousSchemeId: string | null }
     | { kind: 'project.initialized'; projectId; schemeId; adminUserIds: string[] }
     | { kind: 'tenant.provisioned'; roleIds: string[]; defaultSchemeId: string }
-    | { kind: 'cleanup'; cause: 'group_deleted' | 'member_removed' | 'project_deleted' | 'role_deleted'; removedActors: number; removedGrants: number; removedAssignments: number };   // role_deleted: A6b BG-41
+    | { kind: 'cleanup'; cause: 'group_deleted' | 'member_removed' | 'member_invited' | 'project_deleted' | 'role_deleted'; removedActors: number; removedGrants: number; removedAssignments: number };   // role_deleted: A6b BG-41, A7b'den beri üretilmez (eski event'ler); member_invited: A7b BG-68 uzlaştırma
   invalidate: { tenant?: true; userIds?: string[]; projectIds?: string[]; browse?: true };   // §7.5 eşleme tablosu; boş obje = etkisiz
 }
 ```
-`aggregateId` UUID olmak zorunda (`publishToOutbox`); tenant kapsamlı değişimler (`tenant.provisioned`, `cleanup`) `aggregateType: 'tenant_authz'`, `aggregateId: tenantId`. Tüketiciler: `authz.cache-invalidator`, `authz.referential-cleanup` (yalnızca `role.deleted` — A6b BG-41), `realtime` (M3, oda kick), `audit` (M9). `docs/events.md` satırı buna göre güncellenir (yayıncı yalnızca **authz**; payload özeti; `packages/contracts/src/authz.ts` `AuthzChangedPayloadSchema`).
+`aggregateId` UUID olmak zorunda (`publishToOutbox`); tenant kapsamlı değişimler (`tenant.provisioned`, `cleanup`) `aggregateType: 'tenant_authz'`, `aggregateId: tenantId`. Tüketiciler: `authz.cache-invalidator`, `realtime` (M3, oda kick), `audit` (M9) — `authz.referential-cleanup`'ın `role.deleted` aboneliği (A6b BG-41) A7b'de kalktı (rol silme ↔ grant yazımı satır kilidiyle sıralı; ADR-0004 "Ek karar — A7b"). `docs/events.md` satırı buna göre güncellenir (yayıncı yalnızca **authz**; payload özeti; `packages/contracts/src/authz.ts` `AuthzChangedPayloadSchema`).
 
 ### 8.2 Dinlenen (consumer'lar, `apps/worker`)
 | Consumer | eventTypes | İş |
 |---|---|---|
 | `authz.cache-invalidator` | `authz.changed`, `tenant_member.updated`, `tenant_member.removed`, `group_members.changed`, `group.deleted`, `project.updated` (`changes[]` içinde `lead` varsa: eski+yeni lead → u, proje → p+b), `project.deleted` | `invalidate` bloğuna / event türüne göre gen token'larını yeniler (§7.5 tablosu). Redis yan etkisi tx dışı; retry'da tekrar SET zararsız (ekstra miss) |
-| `authz.referential-cleanup` | `group.deleted`, `tenant_member.removed`, `project.deleted`, `authz.changed` (yalnızca `role.deleted` — A6b BG-41) | `project_role_actors` / `permission_grants` (grantee) / `project_permission_schemes` satırlarını siler (ctx.tx), `authz.changed{cleanup}` yayınlar (aynı tx). Idempotent (ikinci koşuda 0 satır). A6b (BL-91): consumer yalnızca parse eder, silme + yayın `application/cleanup.commands.ts`'te, invalidation kuralı `domain/cleanup.ts`'te; bozuk payload → ERROR + retry → DLQ (K4) |
+| `authz.referential-cleanup` | `group.deleted`, `tenant_member.removed`, `tenant_member.invited` (A7b), `project.deleted` (A7b: `authz.changed` aboneliği kalktı) | `project_role_actors` / `permission_grants` (grantee) / `project_permission_schemes` satırlarını siler (ctx.tx), `authz.changed{cleanup}` yayınlar (aynı tx). A7b: `group.deleted` grup hâlâ varsa no-op (BG-67); üyelik event'leri **uzlaştırma** — üyelik varsa yalnızca `created_at < since`, yoksa tx başlangıcından önceki satırlar (BG-68, BL-201). Idempotent (ikinci koşuda 0 satır). A6b (BL-91): consumer yalnızca parse eder, silme + yayın `application/cleanup.commands.ts`'te, invalidation kuralı `domain/cleanup.ts`'te; bozuk payload → ERROR + retry → DLQ (K4) |
 
 Identity event'leri identity planında kesinleşti (2026-09-14, [M7-identity.plan.md](./M7-identity.plan.md) §8): `tenant_member.updated { userId, status, isTenantAdmin, previous }`, `tenant_member.removed { userId, removedBy }`, `group_members.changed { groupId, added[], removed[], bulk }` (K11: added/removed çifti yerine tek event; `bulk: true` → tenant gen), `group.deleted { groupId, name, memberIds, bulk }`. Projects event'leri **öneri** (M1 planında kesinleşir): `project.updated { projectId, changes: FieldChange[] }` (`field: 'lead'`), `project.deleted { projectId }`. Consumer'lar `createAuthzConsumers({ cache, clock, log })` fabrikasından gelir (ConsumerContext'te Redis yok → closure).
 
@@ -487,7 +503,7 @@ Aktör/tenant `getContext(request): RequestContext` ile alınır (`RequestContex
 
 ## 10. Composition root değişiklikleri
 - `apps/api`: `ioredis` bağımlılığı; `REDIS_URL` **zorunlu** (M7-P3; bugün `optional`); `createDb` + `new Redis(REDIS_URL, { enableOfflineQueue: false, commandTimeout: 50, maxRetriesPerRequest: 1, lazyConnect: true })` (fail-fast, §7.5); `createAuthz({ clock, log, cache: createRedisCacheStore(redis), identity: identityModule.readPort ?? stub, projects: projectsStub, l1: { ttlMs: 500, maxEntries: 20_000 }, hideAsNotFound: true })`; `registerAuthzRoutes(app, { db, authz, getContext })`. Kapanışta `redis.quit()`. `apps/api/test/unit/config.test.ts` kaynak taraması (migrator DSN yasağı) etkilenmez.
-- `apps/worker`: `consumers.push(...createAuthzConsumers({ cache: createRedisCacheStore(cacheConnection), clock, log }))`; `cacheConnection` = ayrı Redis bağlantısı (bloklayan XREADGROUP bağlantısı paylaşılmaz).
+- `apps/worker`: `consumers.push(...createAuthzConsumers({ cache: createRedisCacheStore(cacheConnection), clock, log, identity: createIdentityReadPort() }))` (A7b: referans temizliği güncel durumu identity okuma port'undan okur — BG-67/68); `cacheConnection` = ayrı Redis bağlantısı (bloklayan XREADGROUP bağlantısı paylaşılmaz).
 - Seed/CLI (identity planı K12): `apps/api/src/cli/{seed,tenant}.ts` **uygulama rolüyle** (`createDb(DATABASE_URL)` → `db.tenant(newTenantId, …)`); `packages/db` seed'i kaldırılır. identity `tenants.create` provisioning'i `TenantProvisioningPort` üzerinden çağırır: P2'de no-op, **P3'te `authz.provisionTenantDefaults` takılır** ve P2'de yaratılmış tenant'lar `pnpm tenant:provision` ile tamamlanır. Migrator bağlantısı `db.tenant()`'ta `RlsBypassRoleError` alır (bu yüzden seed migrator ile çalışamaz).
 - identity `createTenant` (M7-P2): `tenantId = uuidv7()` **önce** üretilir, `tenants` (global) satırı ve `provisionTenantDefaults` aynı `db.tenant(tenantId, tx => …)` içinde (WITH CHECK: authz satırlarının `tenant_id` = GUC).
 

@@ -199,16 +199,16 @@ function crossTenantScenarios(): void {
     });
   });
 
-  it("grants.deleteMany with A's context and B's grant id → 0 and B's grant still exists (migrator truth)", async () => {
+  it("grants.deleteMany with A's context and B's grant id → [] and B's grant still exists (migrator truth)", async () => {
     // Arrange
     const { victim, repo, asA } = await attackerAndVictim();
 
     // Act
     const deleted = await asA((ctx) => repo.grants.deleteMany(ctx, [victim.grantId]));
 
-    // Assert
+    // Assert — A7b: dönüş gerçekten silinen id'ler (eskiden sayı)
     expect({ deleted, grants: (await truthRow(victim))?.grants }).toEqual({
-      deleted: 0,
+      deleted: [],
       grants: 1,
     });
   });

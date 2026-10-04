@@ -30,9 +30,13 @@ export interface RolesApi {
 export function createRolesApi(deps: AuthzDeps, decisions: DecisionApi): RolesApi {
   const { repo } = deps;
 
-  async function requireRole(ctx: AuthzCtx, rawRoleId: string): Promise<ProjectRole> {
+  async function requireRole(
+    ctx: AuthzCtx,
+    rawRoleId: string,
+    lock?: 'update',
+  ): Promise<ProjectRole> {
     const roleId = parseOrThrow(UuidSchema, rawRoleId, 'Geçersiz rol id');
-    const role = await repo.roles.findById(ctx, roleId);
+    const role = await repo.roles.findById(ctx, roleId, lock ? { lock } : undefined);
     if (!role) throw new NotFoundError('Role not found');
     return role;
   }
@@ -114,10 +118,14 @@ export function createRolesApi(deps: AuthzDeps, decisions: DecisionApi): RolesAp
       return toRoleDto(updated);
     },
 
-    /** Aktörler CASCADE ile, `project_role` grant'leri açık DELETE ile aynı tx'te düşer; tenant gen'i yenilenir. */
+    /**
+     * Rol satırı ÖNCE `FOR UPDATE` (BG-66): grant/aktör yazımı rolü `FOR KEY SHARE` ile sabitler — ya önce commit eder
+     * (aşağıdaki DELETE onu da görür) ya rolü bulamaz (422/404); yetim grant kalmaz. Aktörler CASCADE ile,
+     * `project_role` grant'leri açık DELETE ile aynı tx'te düşer; tenant gen'i yenilenir.
+     */
     async delete(ctx, rawRoleId) {
       await decisions.assertTenantAdmin(ctx, ctx.actor);
-      const role = await requireRole(ctx, rawRoleId);
+      const role = await requireRole(ctx, rawRoleId, 'update');
       assertRoleDeletable(role);
       await repo.grants.deleteByGrantee(ctx, 'project_role', role.id);
       const deleted = await repo.roles.delete(ctx, role.id);

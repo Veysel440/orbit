@@ -101,7 +101,15 @@ export interface EffectiveRulesQuery {
 export interface AuthzRepository {
   roles: {
     list(ctx: AuthzCtx): Promise<ProjectRole[]>;
-    findById(ctx: AuthzCtx, roleId: string): Promise<ProjectRole | null>;
+    /**
+     * `lock: 'key_share'` → aktör/grant yazımı rolü sabitler (setRoleActors, BL-197); `'update'` → roles.delete (BG-66):
+     * eşzamanlı yazım ya önce commit eder (silme onu da siler) ya rolü bulamaz.
+     */
+    findById(
+      ctx: AuthzCtx,
+      roleId: string,
+      opts?: { lock?: 'key_share' | 'update' },
+    ): Promise<ProjectRole | null>;
     /** Var olan rol id'leri (`ORDER BY id`, küçük harf); `project_role` grantee doğrulaması (BG-66). */
     existingIds(
       ctx: AuthzCtx,
@@ -172,8 +180,9 @@ export interface AuthzRepository {
     /** Idempotent (`permission_grants_unique` ON CONFLICT); eklenen sayı. */
     insertIfAbsent(ctx: AuthzCtx, grants: readonly Grant[]): Promise<number>;
     findById(ctx: AuthzCtx, schemeId: string, grantId: string): Promise<Grant | null>;
-    deleteMany(ctx: AuthzCtx, grantIds: readonly string[]): Promise<number>;
-    /** Silinen grant'ler (event `removed` listesi için). */
+    /** Gerçekten silinen id'ler; satırlar `ORDER BY id` ile kilitlenir (İ1: global sıra, iki satırlı döngü yok). */
+    deleteMany(ctx: AuthzCtx, grantIds: readonly string[]): Promise<string[]>;
+    /** Silinen grant'ler (event `removed` listesi için); id sıralı kilit. */
     deleteByGrantee(
       ctx: AuthzCtx,
       granteeType: 'user' | 'group' | 'project_role',

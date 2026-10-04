@@ -540,12 +540,12 @@ function buildInMemoryAuthzRepository(store: InMemoryAuthzStore): AuthzRepositor
       },
       async deleteMany(ctx, grantIds) {
         const tenantId = t(ctx);
-        let removed = 0;
-        for (const id of grantIds) {
+        const removed: string[] = [];
+        for (const id of [...new Set(grantIds)].sort((a, b) => byKeys([a], [b]))) {
           const row = store.grants.get(id);
           if (row && row.tenantId === tenantId) {
             store.grants.delete(id);
-            removed += 1;
+            removed.push(id);
           }
         }
         return removed;

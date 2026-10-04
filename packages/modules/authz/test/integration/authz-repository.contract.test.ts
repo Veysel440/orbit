@@ -177,7 +177,7 @@ describePostgresOnly('authz repository', runner, (itEnv) => {
     );
 
     itEnv(
-      "grants.deleteMany of A's grant ids through B's handle → 0; A's grant still exists",
+      "grants.deleteMany of A's grant ids through B's handle → [] (nothing deleted); A's grant still exists",
       async (env, another) => {
         // Arrange
         const v = await victim(env, another);
@@ -186,8 +186,9 @@ describePostgresOnly('authz repository', runner, (itEnv) => {
         const deleted = await as(v.b, (ctx) => repo.grants.deleteMany(ctx, [v.grant.id]));
 
         // Assert
+        // A7b: deleteMany gerçekten silinen id'leri döner (eskiden sayı)
         expect({ deleted, truth: await v.truth() }).toEqual({
-          deleted: 0,
+          deleted: [],
           truth: { role_name: 'Secret', schemes: 1, grants: 1 },
         });
       },

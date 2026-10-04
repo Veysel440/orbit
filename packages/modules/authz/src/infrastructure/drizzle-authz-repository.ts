@@ -1,8 +1,9 @@
 import type { GranteeType, Permission, RoleActor } from '@orbit/contracts';
 import { anyUuid, drizzleTx, forTenant, schema } from '@orbit/db';
-import { NotFoundError } from '@orbit/core';
-import { and, asc, eq, getTableName, inArray, or, sql } from 'drizzle-orm';
+import { InternalError, NotFoundError } from '@orbit/core';
+import { and, asc, eq, getTableName, inArray, or, sql, type SQL } from 'drizzle-orm';
 
+import type { AuthzCtx } from '../application/context.js';
 import type { AuthzRepository, RoleActorRow } from '../application/ports.js';
 import type { EffectiveRule } from '../domain/effective.js';
 import type { ProjectRole } from '../domain/role.js';
@@ -104,6 +105,31 @@ function actorMatches(userId: string, groupIds: readonly string[]) {
   );
 }
 
+/**
+ * Çok satırlı grant silmesinin ilk adımı: satırları `ORDER BY id FOR UPDATE` ile kilitler (İ1) — replace / roles.delete /
+ * cleanup aynı satır kümesine farklı tarama sırasıyla girip iki satırlı döngü kuramaz. Silme AYRI ifadede, kilitlenen
+ * id'lerle (`= ANY`): tek ifadeli `DELETE … WHERE id IN (SELECT … FOR UPDATE)` tenant tahmini bayatken Semi Join'de
+ * LockRows'u dış satır başına yeniden tarıyordu (BL-202: 15k grant'ta N=1000 → 3,6 s). Bedel +1 RTT.
+ */
+async function lockGrantIdsInOrder(ctx: AuthzCtx, where: SQL | undefined): Promise<string[]> {
+  // koşulsuz çağrı tenant'ın TÜM grant'lerini kilitleyip silerdi — çağıran hatası
+  if (!where) throw new InternalError('grant silme: koşul yok');
+  const rows = await drizzleTx(ctx.tx)
+    .select({ id: permissionGrants.id })
+    .from(permissionGrants)
+    .where(and(forTenant(permissionGrants, ctx.tx), where))
+    .orderBy(asc(permissionGrants.id))
+    .for('update');
+  return rows.map((row) => row.id);
+}
+
+/** Kilitlenmiş id'lerin silinmesi (ikinci adım). */
+function deleteLockedGrants(ctx: AuthzCtx, ids: readonly string[]) {
+  return drizzleTx(ctx.tx)
+    .delete(permissionGrants)
+    .where(and(forTenant(permissionGrants, ctx.tx), anyUuid(permissionGrants.id, ids)));
+}
+
 export function createDrizzleAuthzRepository(): AuthzRepository {
   return {
     roles: {
@@ -115,12 +141,16 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
           .orderBy(asc(projectRoles.createdAt), asc(projectRoles.id));
         return rows.map(toRole);
       },
-      async findById(ctx, roleId) {
-        const [row] = await drizzleTx(ctx.tx)
+      async findById(ctx, roleId, opts) {
+        const query = drizzleTx(ctx.tx)
           .select()
           .from(projectRoles)
           .where(and(forTenant(projectRoles, ctx.tx), eq(projectRoles.id, roleId)))
           .limit(1);
+        const lock = opts?.lock;
+        const [row] = lock
+          ? await query.for(lock === 'update' ? 'update' : 'key share')
+          : await query;
         return row ? toRole(row) : null;
       },
       // BG-66: project_role grantee'lerini sabitler (FK emülasyonu); ORDER BY id → kilitler id sırasıyla
@@ -267,7 +297,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         );
       },
       async deleteMany(ctx, projectId, roleId, actors) {
-        // tek ifade (≤ 5000 aktör): user ve group id listeleriyle iki inArray
+        // tek ifade (≤ 5000 aktör): user ve group id listeleriyle iki `= ANY($::uuid[])` (N bind'lik IN değil — A7b)
         const userIds = actors.filter((a) => a.type === 'user').map((a) => a.id);
         const groupIds = actors.filter((a) => a.type === 'group').map((a) => a.id);
         const byType = [
@@ -275,7 +305,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             ? [
                 and(
                   eq(projectRoleActors.actorType, 'user'),
-                  inArray(projectRoleActors.actorId, userIds),
+                  anyUuid(projectRoleActors.actorId, userIds),
                 ),
               ]
             : []),
@@ -283,7 +313,7 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
             ? [
                 and(
                   eq(projectRoleActors.actorType, 'group'),
-                  inArray(projectRoleActors.actorId, groupIds),
+                  anyUuid(projectRoleActors.actorId, groupIds),
                 ),
               ]
             : []),
@@ -555,26 +585,22 @@ export function createDrizzleAuthzRepository(): AuthzRepository {
         return row ? toGrant(row) : null;
       },
       async deleteMany(ctx, grantIds) {
-        if (grantIds.length === 0) return 0;
-        const rows = await drizzleTx(ctx.tx)
-          .delete(permissionGrants)
-          .where(
-            and(forTenant(permissionGrants, ctx.tx), inArray(permissionGrants.id, [...grantIds])),
-          )
-          .returning({ id: permissionGrants.id });
-        return rows.length;
+        if (grantIds.length === 0) return [];
+        const locked = await lockGrantIdsInOrder(ctx, anyUuid(permissionGrants.id, grantIds));
+        if (locked.length === 0) return [];
+        const rows = await deleteLockedGrants(ctx, locked).returning({ id: permissionGrants.id });
+        return rows.map((row) => row.id);
       },
       async deleteByGrantee(ctx, granteeType, granteeId) {
-        const rows = await drizzleTx(ctx.tx)
-          .delete(permissionGrants)
-          .where(
-            and(
-              forTenant(permissionGrants, ctx.tx),
-              eq(permissionGrants.granteeType, granteeType),
-              eq(permissionGrants.granteeId, granteeId),
-            ),
-          )
-          .returning();
+        const locked = await lockGrantIdsInOrder(
+          ctx,
+          and(
+            eq(permissionGrants.granteeType, granteeType),
+            eq(permissionGrants.granteeId, granteeId),
+          ),
+        );
+        if (locked.length === 0) return [];
+        const rows = await deleteLockedGrants(ctx, locked).returning();
         return rows.map(toGrant);
       },
     },

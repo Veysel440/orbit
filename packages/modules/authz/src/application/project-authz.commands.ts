@@ -158,7 +158,8 @@ export function createProjectAuthzApi(deps: AuthzDeps, decisions: DecisionApi): 
       if (!(await decisions.isTenantAdmin(ctx, ctx.actor))) {
         await decisions.assert(ctx, ctx.actor, 'project.admin', { projectId });
       }
-      const role = await repo.roles.findById(ctx, roleId);
+      // BL-197: rol satırı BAŞTA `FOR KEY SHARE` — roles.delete (FOR UPDATE) ile aktör satırı kilidi üzerinden döngü yok
+      const role = await repo.roles.findById(ctx, roleId, { lock: 'key_share' });
       if (!role) throw new NotFoundError('Role not found');
 
       const desired = new Map<string, RoleActor>();

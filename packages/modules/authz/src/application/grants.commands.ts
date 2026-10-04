@@ -119,7 +119,10 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
       const grantId = parseOrThrow(UuidSchema, rawGrantId, 'Geçersiz grant id');
       const grant = await repo.grants.findById(ctx, scheme.id, grantId);
       if (!grant) throw new NotFoundError('Grant not found');
-      await repo.grants.deleteMany(ctx, [grant.id]);
+      // eşzamanlı silinmişse event yazılmaz (gerçekten silinen id'ler)
+      if ((await repo.grants.deleteMany(ctx, [grant.id])).length === 0) {
+        throw new NotFoundError('Grant not found');
+      }
       await publishAuthzChanged(
         deps,
         ctx,
@@ -141,15 +144,20 @@ export function createGrantsApi(deps: AuthzDeps, decisions: DecisionApi): Grants
       const removed = new Set(toRemove);
       assertSchemeConditionBudget([...current.filter((g) => !removed.has(g)), ...toAdd]);
       if (toAdd.length === 0 && toRemove.length === 0) return { added: [], removed: [] };
-      if (toRemove.length > 0)
-        await repo.grants.deleteMany(
-          ctx,
-          toRemove.map((g) => g.id),
-        );
+      // `removed` = GERÇEKTEN silinenler (E2c): eşzamanlı roles.delete / temizlik bir satırı önce silmiş olabilir
+      const deletedIds = new Set(
+        toRemove.length > 0
+          ? await repo.grants.deleteMany(
+              ctx,
+              toRemove.map((g) => g.id),
+            )
+          : [],
+      );
+      const removedGrants = toRemove.filter((g) => deletedIds.has(g.id));
       const now = deps.clock.now();
       const added: Grant[] = toAdd.map((spec) => materialize(ctx, scheme.id, spec, now));
       await repo.grants.insertMany(ctx, added); // tek statement; yarışta 23505 → 409
-      const result = { added: added.map(toGrantDto), removed: toRemove.map(toGrantDto) };
+      const result = { added: added.map(toGrantDto), removed: removedGrants.map(toGrantDto) };
       await publishAuthzChanged(
         deps,
         ctx,

@@ -1,5 +1,6 @@
 import { FixedClock, uuidv7, type EventEnvelope, type Logger } from '@orbit/core';
-import { createDb, type DbConnection } from '@orbit/db';
+import { createDb, drizzleTx, type DbConnection, type TenantTx } from '@orbit/db';
+import { sql } from 'drizzle-orm';
 import { resolveTestDbUrls, resolveTestRedisUrl } from '@orbit/db/testing';
 import { Redis } from 'ioredis';
 import postgres, { type Sql } from 'postgres';
@@ -66,7 +67,14 @@ export interface Harness {
    * (çalışma anında mutasyon yok). Yeni örneğin L1'i boş başlar; L2 (Redis, aynı keyPrefix) ortaktır.
    */
   withSettings(settings: { l1?: Partial<L1Options>; options?: Partial<AuthzOptions> }): AuthzModule;
+  /** Aynı port/cache/outbox'la, verilen (dekore edilmiş) repository'yle authz örneği (kapılı yarış testleri). */
+  withRepo(repo: AuthzRepository, settings?: { clock?: FixedClock }): AuthzModule;
   consumers: ReturnType<typeof buildTestAuthzConsumers>;
+  /**
+   * Yarış testleri için AYRI havuz (orbit_app, RLS): karşı oturum `db`'nin havuzundan bağlantı beklemez; ilk çağrıda
+   * kurulur, `close`'da kapanır (A7b kapılı testler).
+   */
+  peer(): DbConnection;
   /** Yeni tenant satırı (global tablo; FK için). */
   createTenantRow(id?: string): Promise<string>;
   /**
@@ -125,7 +133,30 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       l1: { ...baseL1, ...settings.l1 },
       options: { ...baseOptions, ...settings.options },
     }).authz;
-  const consumers = buildTestAuthzConsumers({ cache, clock, log, keyPrefix, repo, outbox });
+  const withRepo: Harness['withRepo'] = (decorated, settings = {}) =>
+    createTestAuthz({
+      ...base,
+      clock: settings.clock ?? clock,
+      repo: decorated,
+      outbox,
+      l1: baseL1,
+      options: baseOptions,
+    }).authz;
+  // A7b: cleanup komutu güncel durumu identity port'undan okur (BG-67/68) — worker kompozisyonuyla aynı şekil
+  const consumers = buildTestAuthzConsumers({
+    cache,
+    clock,
+    log,
+    keyPrefix,
+    repo,
+    outbox,
+    identity: base.identity,
+  } as Parameters<typeof buildTestAuthzConsumers>[0]);
+  let peerDb: DbConnection | null = null;
+  const peer = (): DbConnection => {
+    peerDb ??= createDb({ url: urls.app, max: 4, applicationName: 'orbit-authz-int-peer' });
+    return peerDb;
+  };
 
   const createTenantRow = async (id = uuidv7()): Promise<string> => {
     await truth`INSERT INTO tenants (id, slug, name) VALUES (${id}, ${`t${id.slice(-12)}`}, ${'T'})`;
@@ -155,7 +186,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     authz,
     repo,
     withSettings,
+    withRepo,
     consumers,
+    peer,
     createTenantRow,
     async deleteTenant(tenantId) {
       await truth.begin(async (sql) => {
@@ -213,6 +246,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         // Redis kapalı senaryosu
       }
       redis.disconnect();
+      if (peerDb) await peerDb.close();
       await db.close();
       await truth.end({ timeout: 5 });
     },
@@ -226,6 +260,65 @@ export function pgCode(error: unknown): string | null {
     if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
   }
   return null;
+}
+
+// ---------- A7b kapılı yarış yardımcıları (sleep yok: koşul yoklaması) ----------
+
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+export function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Tutamağın backend pid'i (kapıda bekleyen oturumu `pg_blocking_pids` ile tanımak için). */
+export async function backendPid(tx: TenantTx): Promise<number> {
+  const rows = (await drizzleTx(tx).execute(
+    sql`select pg_backend_pid() as pid`,
+  )) as unknown as Array<{
+    pid: number;
+  }>;
+  return Number(rows[0]?.pid);
+}
+
+/** Kapı neden açıldı: karşı oturum `holderPid`'i bekliyor (`blocked`), karşı promise sonuçlandı (`settled`), süre doldu. */
+export type GateOpenedBy = 'blocked' | 'settled' | 'deadline';
+
+/**
+ * İlerleme koşulu (zaman değil): `holderPid`'i bekleyen bir oturum `pg_stat_activity`'de görünene YA DA `other`
+ * sonuçlanana kadar yoklar (hangisi önce). `deadlineMs` yalnızca asılı kalmayı önler; `deadline` sonucu testte
+ * "araya girme kanıtsız" diye kırmızıya çevrilir. `pg_blocking_pids` başka rolün oturumu için de çalışır.
+ */
+export async function untilBlockedOrSettled(
+  truth: Sql,
+  holderPid: number,
+  other: Promise<unknown>,
+  deadlineMs = 10_000,
+): Promise<GateOpenedBy> {
+  let settled = false;
+  other.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  const deadline = performance.now() + deadlineMs;
+  while (performance.now() < deadline) {
+    if (settled) return 'settled';
+    const [row] = await truth<Array<{ n: number }>>`
+      SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`;
+    if ((row?.n ?? 0) > 0) return 'blocked';
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return settled ? 'settled' : 'deadline';
 }
 
 export function percentile(samplesMs: number[], p: number): number {

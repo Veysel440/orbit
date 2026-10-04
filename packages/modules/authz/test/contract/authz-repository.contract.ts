@@ -661,6 +661,45 @@ export const authzRepositoryContract = defineRepositoryContract<AuthzContractEnv
       expect(ids).toEqual([]);
     },
 
+    'roles.findById with a lock option (key_share / update) returns the same role as the plain read':
+      async (env) => {
+        // Arrange
+        const role = makeRole({ name: 'Locked read' });
+        await seed(env, { roles: [role] });
+
+        // Act
+        const found = await run(env, async (ctx) => ({
+          keyShare: await callRepo(env.repo.roles, 'findById', ctx, role.id, { lock: 'key_share' }),
+          update: await callRepo(env.repo.roles, 'findById', ctx, role.id, { lock: 'update' }),
+        }));
+
+        // Assert
+        expect(found).toEqual({ keyShare: role, update: role });
+      },
+
+    'grants.deleteMany returns exactly the ids it deleted; unknown and already-deleted ids are not listed':
+      async (env) => {
+        // Arrange
+        const scheme = makeScheme();
+        const [g1, g2] = [
+          makeGrant(scheme.id, { permission: 'issue.edit' }),
+          makeGrant(scheme.id, { permission: 'project.browse' }),
+        ];
+        await seed(env, { schemes: [scheme], grants: [g1, g2] });
+
+        // Act
+        const first = await run(env, (ctx) =>
+          env.repo.grants.deleteMany(ctx, [g2.id, uuidv7(), g1.id]),
+        );
+        const second = await run(env, (ctx) => env.repo.grants.deleteMany(ctx, [g1.id]));
+
+        // Assert — sıra sözleşme dışı (RETURNING)
+        expect({
+          first: Array.isArray(first) ? [...first].sort() : first,
+          second,
+        }).toEqual({ first: [g1.id, g2.id].sort(), second: [] });
+      },
+
     'grants.insertIfAbsent with an unknown scheme → ValidationError and nothing is written (A2 review)':
       async (env) => {
         // Arrange

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import postgres, { type Sql } from 'postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { MigrationPlanError } from '../../src/migrations/parse.js';
 import {
@@ -14,6 +14,7 @@ import {
   migrationStatus,
 } from '../../src/migrations/runner.js';
 import { MIGRATIONS_DIR } from '../../src/paths.js';
+import { APP_ROLE } from '../../src/rls.js';
 import { createTestDatabase, resolveTestDbUrls } from './env.js';
 
 /**
@@ -155,6 +156,28 @@ describe('real migrations round-trip (up → down(all) → up)', () => {
       WHERE n.nspname = 'public' ORDER BY p.proname`;
     return rows.map((r) => r.proname);
   };
+  /**
+   * orbit_app'in public şemadaki hakları (sıralı): tablo düzeyi `tablo.HAK` (role_table_grants) + YALNIZCA sütun
+   * düzeyinde verilmiş haklar `tablo.sütun.HAK` (column_privileges'tan tablo düzeyi hakkın her sütuna yansıyan kopyası
+   * çıkarılır). Down'ın geride bıraktığı ya da up'ın eksik/fazla verdiği hak (BL-18) bu listede görünür.
+   */
+  const appGrants = async () => {
+    const rows = await sql<{ entry: string }[]>`
+      SELECT (t.table_name::text || '.' || t.privilege_type::text) AS entry
+      FROM information_schema.role_table_grants t
+      WHERE t.grantee = ${APP_ROLE} AND t.table_schema = 'public'
+      UNION ALL
+      SELECT (c.table_name::text || '.' || c.column_name::text || '.' || c.privilege_type::text)
+      FROM information_schema.column_privileges c
+      WHERE c.grantee = ${APP_ROLE} AND c.table_schema = 'public'
+        AND NOT EXISTS (
+          SELECT 1 FROM information_schema.role_table_grants t
+          WHERE t.grantee = c.grantee AND t.table_schema = c.table_schema
+            AND t.table_name = c.table_name AND t.privilege_type = c.privilege_type
+        )`;
+    return rows.map((r) => r.entry).sort();
+  };
+  const ofProcessedEvents = (entry: string) => entry.startsWith('processed_events.');
 
   beforeAll(async () => {
     await createTestDatabase(urls.dbName, { migrate: false });
@@ -162,22 +185,30 @@ describe('real migrations round-trip (up → down(all) → up)', () => {
     versions = (await loadMigrations(dir)).map((m) => m.version);
   });
 
+  /** Her test boş şemadan başlar (`--sequence.shuffle` güvenli): önceki testin uyguladığı migration'lar geri alınır. */
+  beforeEach(async () => {
+    const applied = await appliedVersions(sql);
+    if (applied.length > 0) await migrateDown(sql, { dir, steps: applied.length });
+  });
+
   afterAll(() => sql.end({ timeout: 5 }));
 
   it('every real migration survives up → down(all) → up: same versions, same schema, nothing left behind', async () => {
-    // Arrange (beforeAll: boş DB)
+    // Arrange (beforeEach: boş şema)
     expect(versions.length).toBeGreaterThanOrEqual(3);
 
     // Act 1: up
     const firstUp = await migrateUp(sql, { dir });
     const firstSchema = await schemaSnapshot();
     const tablesAfterUp = await publicTables();
+    const grantsAfterUp = await appGrants();
 
     // Act 2: down (tüm adımlar, yeniden eskiye)
     const reverted = await migrateDown(sql, { dir, steps: versions.length });
     const versionsAfterDown = await appliedVersions(sql);
     const tablesAfterDown = await publicTables();
     const functionsAfterDown = await publicFunctions();
+    const grantsAfterDown = await appGrants();
 
     // Act 3: tekrar up
     const secondUp = await migrateUp(sql, { dir });
@@ -187,23 +218,66 @@ describe('real migrations round-trip (up → down(all) → up)', () => {
       firstUp: firstUp.map((m) => m.version),
       tablesAfterUp:
         tablesAfterUp.includes('permission_grants') && tablesAfterUp.includes('sessions'),
+      // pozitif kontrol: yardımcı sütun düzeyi hakkı (0001: UPDATE (published_at)) görüyor
+      outboxColumnGrantAfterUp: grantsAfterUp.includes('outbox_events.published_at.UPDATE'),
+      // BL-18: idempotency defteri append-only (0007: REVOKE UPDATE, DELETE)
+      processedEventsGrantsAfterUp: grantsAfterUp.filter(ofProcessedEvents),
       reverted: reverted.map((m) => m.version),
       versionsAfterDown,
       tablesAfterDown,
       functionsAfterDown,
+      grantsAfterDown,
       secondUp: secondUp.map((m) => m.version),
       versionsAfterSecondUp: await appliedVersions(sql),
       schemaAfterSecondUp: await schemaSnapshot(),
+      grantsAfterSecondUp: await appGrants(),
     }).toEqual({
       firstUp: versions,
       tablesAfterUp: true,
+      outboxColumnGrantAfterUp: true,
+      processedEventsGrantsAfterUp: ['processed_events.INSERT', 'processed_events.SELECT'],
       reverted: [...versions].reverse(),
       versionsAfterDown: [],
       tablesAfterDown: ['schema_migrations'],
       functionsAfterDown: [],
+      grantsAfterDown: [],
       secondUp: versions,
       versionsAfterSecondUp: versions,
       schemaAfterSecondUp: firstSchema,
+      grantsAfterSecondUp: grantsAfterUp,
+    });
+  });
+
+  it('0007 down restores orbit_app UPDATE/DELETE on processed_events, up revokes them again', async () => {
+    // Arrange — boş şemadan (beforeEach) tüm migration'lar; 0007 yoksa açık mesajla düş (BL-18 migration'ı bekleniyor)
+    await migrateUp(sql, { dir });
+    const applied = await appliedVersions(sql);
+    expect(
+      applied,
+      '0007 migration dosyası yok: BL-18 processed_events append-only (REVOKE UPDATE, DELETE) bekleniyor',
+    ).toContain(7);
+    // 0006'ya inmek için geri alınacak adım = 7 ve üstü uygulanmış versiyon sayısı (0008+ eklense de doğru kalır)
+    const stepsDownTo6 = applied.filter((version) => version >= 7).length;
+
+    // Act 1: 0006'ya in
+    await migrateDown(sql, { dir, steps: stepsDownTo6 });
+    const versionsAt6 = await appliedVersions(sql);
+    const grantsAt6 = (await appGrants()).filter(ofProcessedEvents);
+
+    // Act 2: tekrar up
+    await migrateUp(sql, { dir });
+    const grantsAfterUp = (await appGrants()).filter(ofProcessedEvents);
+
+    // Assert
+    expect({ versionsAt6, grantsAt6, grantsAfterUp }).toEqual({
+      versionsAt6: applied.filter((version) => version <= 6),
+      grantsAt6: [
+        'processed_events.DELETE',
+        'processed_events.INSERT',
+        'processed_events.SELECT',
+        'processed_events.UPDATE',
+      ],
+      grantsAfterUp: ['processed_events.INSERT', 'processed_events.SELECT'],
     });
   });
 });

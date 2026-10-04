@@ -1,6 +1,7 @@
 /**
  * pnpm db:check-rls → public şemasındaki her tenant tablosunun RLS sözleşmesine uyduğunu denetler
- * (tenant_id + ENABLE + FORCE + tenant_isolation policy + orbit_app sahibi değil + SELECT hakkı var).
+ * (tenant_id + ENABLE + FORCE + tenant_isolation policy + orbit_app sahibi değil + SELECT hakkı var;
+ * APPEND_ONLY_TABLES'taki defterlerde orbit_app'in UPDATE/DELETE/TRIGGER'ı ve cascade FK yok — BL-18).
  * İzin listesindeki tablolar (DEFAULT_RLS_ALLOWLIST) ihlal sayılmaz ama SESSİZCE de geçmez:
  * "izinli" satırı olarak gerekçesiyle basılır. İhlal varsa 1 ile çıkar (CI adımı — M7 kabul kriteri).
  * Katalog okuması: uygulama rolüyle çalışır.
@@ -14,14 +15,19 @@ try {
     const reports = await checkRlsCoverage(sql);
     let allowlisted = 0;
     for (const report of reports) {
+      // izinli dalda da basılır (bugün izinli + yalnızca-ekleme tablo yok; A7a review NIT-4)
+      // kural adı; durumu problemler söyler (FAIL satırında "UPDATE yok" yazmasın)
+      const appendOnly = report.appendOnly ? ' — yalnızca-ekleme defteri' : '';
       if (report.allowlisted) {
         allowlisted += 1;
         const status = report.problems.length === 0 ? 'izinli' : 'FAIL  ';
-        cliLogger.info(`${status} ${report.table} (owner: ${report.owner}) — RLS yok, gerekçe:`);
+        cliLogger.info(
+          `${status} ${report.table} (owner: ${report.owner})${appendOnly} — RLS yok, gerekçe:`,
+        );
         cliLogger.info(`         ${report.allowlisted.reason}`);
       } else {
         const status = report.problems.length === 0 ? 'ok    ' : 'FAIL  ';
-        cliLogger.info(`${status} ${report.table} (owner: ${report.owner})`);
+        cliLogger.info(`${status} ${report.table} (owner: ${report.owner})${appendOnly}`);
       }
       for (const problem of report.problems) cliLogger.info(`         - ${problem}`);
     }

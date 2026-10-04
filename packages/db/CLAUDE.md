@@ -27,7 +27,10 @@ Kök CLAUDE.md'ye ek olarak bu klasörde geçerli kurallar. Karar: docs/adr/0002
   `created_at timestamptz NOT NULL DEFAULT now()`, gerekiyorsa `updated_at`.
 - `rls.sql` şablonunu birebir uygula: ENABLE + FORCE RLS, `tenant_isolation` policy, `GRANT ... TO orbit_app`.
   RLS'siz tablo yalnızca gerekçeli istisna: `DEFAULT_RLS_ALLOWLIST`'e (src/rls.ts) tablo→gerekçe ekle ve ADR'de yaz
-  (mevcut: `schema_migrations`, `outbox_events`; ileride global `users`, `tenants`). Gerekçesiz izin yok.
+  (mevcut: `schema_migrations`, `outbox_events`, global `tenants`, `users`, `user_identities`). Gerekçesiz izin yok.
+- **Yalnızca-ekleme defteri** (uygulama yalnızca okur + ekler: `processed_events`, M9 `audit_log`): şablondan sonra aynı
+  migration'da `REVOKE UPDATE, DELETE ON <tablo> FROM orbit_app` + `APPEND_ONLY_TABLES`'e (src/rls.ts) tablo→gerekçe;
+  cascade/set-null FK ve TRIGGER hakkı yok (db:check-rls ihlal sayar). Temizlik orbit_app ile değil (BG-76).
 - Her index'in ilk sütunu `tenant_id`. Index'in gerekçesini yorum satırında yaz.
 - Zaman sütunları `timestamptz`; `timestamp` (tz'siz) yasak.
 - `pnpm db:check-rls` ihlal vermemeli (CI'da çalışır).

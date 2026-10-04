@@ -44,6 +44,11 @@ export interface RlsTableReport {
    * db:check-rls onu "izinli" satırı olarak gerekçesiyle basar. Sahiplik kuralı yine uygulanır.
    */
   allowlisted?: { reason: string };
+  /**
+   * Tablo `APPEND_ONLY_TABLES`'taysa gerekçesi: uygulama rolünde UPDATE (tablo ya da sütun), DELETE ve TRIGGER yok;
+   * tabloda satırı silen/değiştiren cascade FK eylemi yok.
+   */
+  appendOnly?: { reason: string };
   problems: string[];
 }
 
@@ -85,6 +90,33 @@ export const DEFAULT_RLS_ALLOWLIST: RlsAllowlist = {
     '@orbit/identity dokunur.',
 };
 
+/**
+ * Uygulama rolünün yalnızca okuyup ekleyebildiği defter tabloları (BL-18): `orbit_app`'te UPDATE (tablo düzeyinde ya da
+ * herhangi bir sütunda), DELETE ya da TRIGGER varsa ya da tabloda satırı silen/değiştiren cascade FK eylemi varsa
+ * (RI eylemi sahibin haklarıyla, RLS ve hak denetimi dışında koşar) db:check-rls ihlal verir. Satır kilidi
+ * (`FOR KEY SHARE`/`FOR UPDATE`) de UPDATE hakkı ister — listedeki tablo uygulamadan kilitlenmez. Temizlik (retention,
+ * BG-76) uygulama rolüyle değil, ayrı bir rol ya da sahibin (migrator) yaptığı bir işle yapılır; SECURITY DEFINER
+ * fonksiyonu yasak olduğundan o yol yok. Rol üyeliği (`SET ROLE`) `has_*_privilege`'te görünmez — `orbit_app`'in üyeliği
+ * olmadığı roles-and-rls'te pinli (BG-06 kalan kör noktaları: DML'li view, rule).
+ */
+export const APPEND_ONLY_TABLES: Readonly<Record<string, string>> = {
+  processed_events:
+    'idempotent consumer defteri (ADR-0003): tek yazıcı markProcessed (INSERT … ON CONFLICT DO NOTHING); ' +
+    'silinen ya da değişen satır en-az-bir-kez teslimatta yan etkiyi yineler',
+};
+
+/** Tablo adı → gerekçe listeleri; `tableReport`'un kuralları (testte enjekte edilebilir). */
+export interface TableRules {
+  allow: RlsAllowlist;
+  appendOnly: Readonly<Record<string, string>>;
+}
+
+/** Üretim kural seti — tek kaynak: `checkRlsCoverage` (yalnızca izin listesini seçeneklerden değiştirir) ve `tableReport` varsayılanı. */
+export const DEFAULT_TABLE_RULES: TableRules = {
+  allow: DEFAULT_RLS_ALLOWLIST,
+  appendOnly: APPEND_ONLY_TABLES,
+};
+
 export function normalizeAllowlist(
   allow: RlsAllowlist | readonly string[] | undefined,
 ): RlsAllowlist {
@@ -95,7 +127,8 @@ export function normalizeAllowlist(
   return allow as RlsAllowlist;
 }
 
-interface CoverageRow {
+/** `checkRlsCoverage` katalog satırı (yalnızca `tableReport` ve testi için dışa açık; `src/index.ts` export etmez). */
+export interface CoverageRow {
   table: string;
   owner: string;
   has_tenant_column: boolean;
@@ -104,6 +137,11 @@ interface CoverageRow {
   has_tenant_policy: boolean;
   app_can_select: boolean;
   app_can_truncate: boolean;
+  app_can_update_any: boolean;
+  app_can_delete: boolean;
+  app_can_trigger: boolean;
+  /** Tabloda satırı silen/değiştiren ON DELETE/UPDATE CASCADE · SET NULL · SET DEFAULT FK eylemi. */
+  fk_rewrites_rows: boolean;
   policy_cmd: string | null;
   policy_permissive: boolean | null;
   policy_using: string | null;
@@ -119,7 +157,7 @@ export async function checkRlsCoverage(
   sql: Sql,
   options: RlsCoverageOptions = {},
 ): Promise<RlsTableReport[]> {
-  const allow = normalizeAllowlist(options.allow);
+  const rules: TableRules = { ...DEFAULT_TABLE_RULES, allow: normalizeAllowlist(options.allow) };
   const schema = options.schema ?? 'public';
 
   const rows = await sql<CoverageRow[]>`
@@ -135,7 +173,16 @@ export async function checkRlsCoverage(
       tp.polname IS NOT NULL                      AS has_tenant_policy,
       has_table_privilege(${APP_ROLE}, c.oid, 'SELECT') AS app_can_select,
       has_table_privilege(${APP_ROLE}, c.oid, 'TRUNCATE') AS app_can_truncate,
-      tp.polcmd::text                             AS policy_cmd,
+      -- tablo düzeyi UPDATE her sütunu kapsar; sütun düzeyi GRANT yalnızca bu fonksiyonda görünür
+      has_any_column_privilege(${APP_ROLE}, c.oid, 'UPDATE') AS app_can_update_any,
+      has_table_privilege(${APP_ROLE}, c.oid, 'DELETE') AS app_can_delete,
+      has_table_privilege(${APP_ROLE}, c.oid, 'TRIGGER') AS app_can_trigger,
+      EXISTS (
+        SELECT 1 FROM pg_constraint k
+        WHERE k.conrelid = c.oid AND k.contype = 'f'
+          AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
+      )                                           AS fk_rewrites_rows,
+      tp.polcmd::text                           AS policy_cmd,
       tp.polpermissive                            AS policy_permissive,
       pg_get_expr(tp.polqual, tp.polrelid)        AS policy_using,
       pg_get_expr(tp.polwithcheck, tp.polrelid)   AS policy_check,
@@ -151,35 +198,60 @@ export async function checkRlsCoverage(
     ORDER BY c.relname
   `;
 
-  const tables = rows.map((row) => {
-    const reason = allow[row.table];
-    const problems: string[] = [];
-    // Sahiplik kuralı istisnasızdır: uygulama rolü hiçbir tablonun sahibi olamaz
-    if (row.owner === APP_ROLE) problems.push(`owned by application role "${APP_ROLE}"`);
-    // TRUNCATE RLS'e tabi değil: izinli tablolar dahil uygulama rolünde hiç olmamalı (A1 review)
-    if (row.app_can_truncate) problems.push(`"${APP_ROLE}" has TRUNCATE (not subject to RLS)`);
-    if (reason === undefined) {
-      if (!row.has_tenant_column) problems.push('missing tenant_id column');
-      if (!row.row_security) problems.push('row level security not enabled');
-      if (!row.force_row_security) problems.push('row level security not forced');
-      if (!row.has_tenant_policy) problems.push(`missing "${TENANT_POLICY_NAME}" policy`);
-      else problems.push(...policyBodyProblems(row));
-      if (!row.app_can_select) problems.push(`"${APP_ROLE}" has no SELECT grant`);
-    }
-    const report: RlsTableReport = {
-      table: row.table,
-      owner: row.owner,
-      hasTenantColumn: row.has_tenant_column,
-      rowSecurity: row.row_security,
-      forceRowSecurity: row.force_row_security,
-      hasTenantPolicy: row.has_tenant_policy,
-      appCanSelect: row.app_can_select,
-      problems,
-    };
-    if (reason !== undefined) report.allowlisted = { reason };
-    return report;
-  });
-  return [...tables, ...(await bypassPaths(sql, schema))];
+  return [...rows.map((row) => tableReport(row, rules)), ...(await bypassPaths(sql, schema))];
+}
+
+/**
+ * Saf: katalog satırı → rapor (`policyBodyProblems` gibi; DB'siz test edilir). Hak kuralları (sahiplik, TRUNCATE,
+ * yalnızca-ekleme) izin listesindeki tablolara da uygulanır; RLS kuralları yalnızca izinsizlere.
+ */
+export function tableReport(
+  row: CoverageRow,
+  rules: TableRules = DEFAULT_TABLE_RULES,
+): RlsTableReport {
+  const reason = rules.allow[row.table];
+  const appendOnly = rules.appendOnly[row.table];
+  const problems: string[] = [];
+  // Sahiplik kuralı istisnasızdır: uygulama rolü hiçbir tablonun sahibi olamaz
+  if (row.owner === APP_ROLE) problems.push(`owned by application role "${APP_ROLE}"`);
+  // TRUNCATE RLS'e tabi değil: izinli tablolar dahil uygulama rolünde hiç olmamalı (A1 review)
+  if (row.app_can_truncate) problems.push(`"${APP_ROLE}" has TRUNCATE (not subject to RLS)`);
+  if (appendOnly !== undefined) problems.push(...appendOnlyProblems(row));
+  if (reason === undefined) {
+    if (!row.has_tenant_column) problems.push('missing tenant_id column');
+    if (!row.row_security) problems.push('row level security not enabled');
+    if (!row.force_row_security) problems.push('row level security not forced');
+    if (!row.has_tenant_policy) problems.push(`missing "${TENANT_POLICY_NAME}" policy`);
+    else problems.push(...policyBodyProblems(row));
+    if (!row.app_can_select) problems.push(`"${APP_ROLE}" has no SELECT grant`);
+  }
+  const report: RlsTableReport = {
+    table: row.table,
+    owner: row.owner,
+    hasTenantColumn: row.has_tenant_column,
+    rowSecurity: row.row_security,
+    forceRowSecurity: row.force_row_security,
+    hasTenantPolicy: row.has_tenant_policy,
+    appCanSelect: row.app_can_select,
+    problems,
+  };
+  if (reason !== undefined) report.allowlisted = { reason };
+  if (appendOnly !== undefined) report.appendOnly = { reason: appendOnly };
+  return report;
+}
+
+/** Yalnızca-ekleme defteri (BL-18): satırı değiştirebilen/silebilen her yol problemdir. */
+function appendOnlyProblems(row: CoverageRow): string[] {
+  const problems: string[] = [];
+  if (row.app_can_update_any) problems.push(`"${APP_ROLE}" has UPDATE on append-only table`);
+  if (row.app_can_delete) problems.push(`"${APP_ROLE}" has DELETE on append-only table`);
+  if (row.app_can_trigger) problems.push(`"${APP_ROLE}" has TRIGGER on append-only table`);
+  if (row.fk_rewrites_rows) {
+    problems.push(
+      'append-only table has a cascading / set-null foreign key (the RI action runs as the owner, outside RLS and privileges)',
+    );
+  }
+  return problems;
 }
 
 interface BypassRow {

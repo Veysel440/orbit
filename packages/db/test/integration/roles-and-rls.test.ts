@@ -1,4 +1,5 @@
-import postgres, { type Sql } from 'postgres';
+import { uuidv7 } from '@orbit/core';
+import postgres, { type Sql, type TransactionSql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
@@ -146,6 +147,130 @@ describe('database roles and RLS contract', () => {
                has_table_privilege(${APP_ROLE}, ${table}, 'DELETE') AS can_delete`;
       expect(priv, table).toEqual({ can_select: true, can_insert: true, can_delete: false });
     }
+  });
+
+  /**
+   * `db.tenant()`'ın ham SQL karşılığı: `app.tenant_id` tx-yerel ayarlanır, sorgu orbit_app olarak RLS altında koşar.
+   * Her çağrı kendi tx'i — reddedilen bir ifade sonrakini bozmaz.
+   */
+  const asTenant = (tenantId: string, run: (tx: TransactionSql) => Promise<unknown>) =>
+    app.begin(async (tx) => {
+      await tx`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      return run(tx);
+    });
+
+  it('processed_events is append-only for orbit_app: SELECT and INSERT only — no table/column UPDATE, DELETE or TRUNCATE (BL-18)', async () => {
+    // Arrange — tek yazıcı markProcessed (INSERT … ON CONFLICT DO NOTHING); defter satırı silinir/değişirse
+    // en-az-bir-kez teslimat yan etkiyi yineler → UPDATE/DELETE hakkının meşru kullanıcısı yok
+
+    // Act
+    const [priv] = await app<
+      {
+        can_select: boolean;
+        can_insert: boolean;
+        can_update: boolean;
+        can_delete: boolean;
+        can_truncate: boolean;
+        any_column_update: boolean;
+      }[]
+    >`
+      SELECT has_table_privilege(${APP_ROLE}, 'processed_events', 'SELECT')        AS can_select,
+             has_table_privilege(${APP_ROLE}, 'processed_events', 'INSERT')        AS can_insert,
+             has_table_privilege(${APP_ROLE}, 'processed_events', 'UPDATE')        AS can_update,
+             has_table_privilege(${APP_ROLE}, 'processed_events', 'DELETE')        AS can_delete,
+             has_table_privilege(${APP_ROLE}, 'processed_events', 'TRUNCATE')      AS can_truncate,
+             has_any_column_privilege(${APP_ROLE}, 'processed_events', 'UPDATE')   AS any_column_update`;
+
+    // Assert
+    expect(priv).toEqual({
+      can_select: true,
+      can_insert: true,
+      can_update: false,
+      can_delete: false,
+      can_truncate: false,
+      any_column_update: false,
+    });
+  });
+
+  it('orbit_app cannot DELETE or UPDATE processed_events rows even in its own tenant context (42501, BL-18)', async () => {
+    // Arrange
+    const tenantId = uuidv7();
+
+    // Act / Assert — RLS kendi tenant'ının satırlarını gösterir; reddi yapan hak düzeyi (0 satır ≠ red)
+    await expect(
+      asTenant(tenantId, (tx) => tx`DELETE FROM processed_events WHERE tenant_id = ${tenantId}`),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(
+        tenantId,
+        (tx) => tx`UPDATE processed_events SET processed_at = now() WHERE tenant_id = ${tenantId}`,
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('orbit_app cannot row-lock processed_events: SELECT … FOR KEY SHARE needs UPDATE privilege (documents the BL-18 REVOKE side effect)', async () => {
+    // Arrange — PG'de her satır kilidi (FOR KEY SHARE / SHARE / NO KEY UPDATE / UPDATE) tabloda UPDATE hakkı ister;
+    // defteri kilitleyen bir okuma REVOKE sonrası 42501 alır (markProcessed kilit almaz, INSERT ON CONFLICT yeter)
+    const tenantId = uuidv7();
+
+    // Act / Assert
+    await expect(
+      asTenant(
+        tenantId,
+        (tx) => tx`SELECT 1 FROM processed_events WHERE tenant_id = ${tenantId} FOR KEY SHARE`,
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('orbit_app keeps UPDATE (row-lock capability) on tables A7b will lock', async () => {
+    // Arrange — A7b `grants.add`'de FOR KEY SHARE, `roles.delete`'te FOR UPDATE düşünüyor; PG satır kilidi (FOR KEY
+    // SHARE dahil) tabloda UPDATE hakkı ister. processed_events'teki yetki daraltması (BL-18) bu tablolara yayılırsa
+    // kilitli okumalar 42501 ile düşer → daraltma bu tabloları kapsamamalı.
+    const tenantId = uuidv7();
+    const lockable = [
+      'project_roles',
+      'permission_schemes',
+      'tenant_members',
+      'groups',
+      'group_members',
+    ] as const;
+
+    // Act
+    const canUpdate: Record<string, boolean> = {};
+    for (const table of lockable) {
+      const [row] = await app<{ can_update: boolean }[]>`
+        SELECT has_table_privilege(${APP_ROLE}, ${table}, 'UPDATE') AS can_update`;
+      canUpdate[table] = row?.can_update ?? false;
+    }
+    const lockedRows = await asTenant(tenantId, async (tx) => [
+      ...(await tx`SELECT 1 FROM project_roles WHERE tenant_id = ${tenantId} FOR KEY SHARE`),
+      ...(await tx`SELECT 1 FROM project_roles WHERE tenant_id = ${tenantId} FOR UPDATE`),
+    ]);
+
+    // Assert
+    expect({ canUpdate, lockedRows }).toEqual({
+      canUpdate: {
+        project_roles: true,
+        permission_schemes: true,
+        tenant_members: true,
+        groups: true,
+        group_members: true,
+      },
+      lockedRows: [],
+    });
+  });
+
+  it('orbit_app holds no role membership: under NOINHERIT a SET ROLE path is invisible to has_*_privilege (A7a review, sec LOW-1)', async () => {
+    // Arrange — 01-roles.sql orbit_app'i NOINHERIT kurar; ona verilen bir üyelik `SET ROLE x` ile x'in haklarını açar
+    // ama has_table_privilege(orbit_app, …) onları saymaz → append-only ve RLS kapıları kör kalır. Canlı durum pinlenir
+    // (üyelik probe'u CREATEROLE ister; migrator'da yok).
+
+    // Act
+    const [row] = await app<{ memberships: number }[]>`
+      SELECT count(*)::int AS memberships FROM pg_auth_members WHERE member = ${APP_ROLE}::regrole`;
+
+    // Assert
+    expect(row?.memberships).toBe(0);
   });
 
   it('checkRlsCoverage flags a table created without the template', async () => {
@@ -424,6 +549,118 @@ describe('checkRlsCoverage validates the tenant_isolation policy body, not just 
 
       // Assert
       expect(problems).toEqual(expect.arrayContaining([expect.stringMatching(/TRUNCATE/)]));
+    });
+  });
+
+  /**
+   * BL-18 — APPEND_ONLY_TABLES kuralı: listedeki tabloda orbit_app'in tablo düzeyi UPDATE'i, herhangi bir sütunda
+   * UPDATE'i ya da DELETE'i problemdir. Kural tablo ADIYLA anahtarlı → probe tablosu sabit `processed_events` adıyla
+   * YALNIZCA probe şemasında kurulur (`public.processed_events`'in hakları değişmez). Her test tabloyu düşürüp yeniden
+   * kurar: sıra/karıştırma bağımsız. Sıradan tenant tablosunda (UPDATE/DELETE meşru) problem olmadığını
+   * "accepts a table set up with renderRlsTemplate (positive control)" kilitler.
+   */
+  describe('append-only tables: orbit_app may only SELECT and INSERT (BL-18)', () => {
+    const APPEND_ONLY = 'processed_events';
+    const QUALIFIED = `${PROBE_SCHEMA}.${APPEND_ONLY}`;
+    const UPDATE_ON_APPEND_ONLY = /append-only.*UPDATE|UPDATE.*append-only/;
+    const DELETE_ON_APPEND_ONLY = /append-only.*DELETE|DELETE.*append-only/;
+
+    /** Şablonla kurulmuş defter (şablon SELECT, INSERT, UPDATE, DELETE verir) + verilen hak düzeltmesi. */
+    const appendOnlyProbe = async (adjustPrivileges = ''): Promise<void> => {
+      await owner.unsafe(`
+        DROP TABLE IF EXISTS ${QUALIFIED};
+        CREATE TABLE ${QUALIFIED} (
+          id           uuid PRIMARY KEY,
+          tenant_id    uuid NOT NULL,
+          processed_at timestamptz NOT NULL DEFAULT now()
+        );
+        ${renderRlsTemplate(APPEND_ONLY)}
+        ${adjustPrivileges}
+      `);
+    };
+
+    it('flags UPDATE and DELETE granted to orbit_app on an append-only table (processed_events)', async () => {
+      // Arrange — şablonun hakları sıradan tenant tablosu için doğru, idempotency defteri için fazla
+      await appendOnlyProbe();
+
+      // Act
+      const problems = await problemsOf(APPEND_ONLY);
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(UPDATE_ON_APPEND_ONLY),
+          expect.stringMatching(DELETE_ON_APPEND_ONLY),
+        ]),
+      );
+    });
+
+    it('flags column-level UPDATE on an append-only table', async () => {
+      // Arrange — tablo düzeyi UPDATE geri alınsa da sütun hakkı satırı değiştirmeye ve satır kilidine (FOR UPDATE)
+      // yeter; has_table_privilege(…, 'UPDATE') bunu görmez → kural has_any_column_privilege ile bakmalı
+      await appendOnlyProbe(
+        `REVOKE UPDATE, DELETE ON ${QUALIFIED} FROM ${APP_ROLE};
+         GRANT UPDATE (processed_at) ON ${QUALIFIED} TO ${APP_ROLE};`,
+      );
+
+      // Act
+      const problems = await problemsOf(APPEND_ONLY);
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringMatching(UPDATE_ON_APPEND_ONLY)]),
+      );
+    });
+
+    it('accepts an append-only table with only SELECT and INSERT', async () => {
+      // Arrange — pozitif kontrol: 0007'nin hedef hali (REVOKE UPDATE, DELETE)
+      await appendOnlyProbe(`REVOKE UPDATE, DELETE ON ${QUALIFIED} FROM ${APP_ROLE};`);
+
+      // Act
+      const problems = await problemsOf(APPEND_ONLY);
+
+      // Assert
+      expect(problems).toEqual([]);
+    });
+
+    it('flags TRIGGER granted to orbit_app on an append-only table (A7a review, sec LOW-1)', async () => {
+      // Arrange — TRIGGER hakkıyla rol tabloya kendi trigger'ını bağlayabilir; yalnızca SELECT/INSERT kalmalı
+      await appendOnlyProbe(
+        `REVOKE UPDATE, DELETE ON ${QUALIFIED} FROM ${APP_ROLE};
+         GRANT TRIGGER ON ${QUALIFIED} TO ${APP_ROLE};`,
+      );
+
+      // Act
+      const problems = await problemsOf(APPEND_ONLY);
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/append-only.*TRIGGER|TRIGGER.*append-only/),
+        ]),
+      );
+    });
+
+    it('flags a cascading foreign key on an append-only table: the RI action deletes rows as the owner, outside RLS and privileges (A7a review, sec LOW-1)', async () => {
+      // Arrange — ebeveyn satırı silinince defter satırı orbit_app'in hakkı sorulmadan gider
+      await owner.unsafe(`
+        DROP TABLE IF EXISTS ${QUALIFIED};
+        DROP TABLE IF EXISTS ${PROBE_SCHEMA}.append_only_parent;
+        CREATE TABLE ${PROBE_SCHEMA}.append_only_parent (id uuid PRIMARY KEY);
+      `);
+      await appendOnlyProbe(
+        `REVOKE UPDATE, DELETE ON ${QUALIFIED} FROM ${APP_ROLE};
+         ALTER TABLE ${QUALIFIED} ADD COLUMN parent_id uuid
+           REFERENCES ${PROBE_SCHEMA}.append_only_parent (id) ON DELETE CASCADE;`,
+      );
+
+      // Act
+      const problems = await problemsOf(APPEND_ONLY);
+
+      // Assert
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringMatching(/append-only.*foreign key/i)]),
+      );
     });
   });
 

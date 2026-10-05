@@ -36,9 +36,9 @@ Tur dosyalarındaki `durum` sütunları 2026-09-23'te dondu (tarihsel). Yeni tur
 
 ## Özet — 2026-10-04
 
-**203 bulgu** (taban BL-01…157 + düzeltme turları BL-158…203): **kapatıldı 87** · **açık 106** · **ertelendi 9**
+**205 bulgu** (taban BL-01…157 + düzeltme turları BL-158…205): **kapatıldı 89** · **açık 106** · **ertelendi 9**
 (kararla: BL-06/19/73/95/112/114/145/147/149) · **M1 kabul kriteri 1** (BL-108). Açıkların tek ekseni: **Yüksek 0 · Orta 3 ·
-Düşük 103**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 87 (A7b 7: BL-52 + review/plan deneyinden açılıp kapanan BL-197…202; A7a 4: BL-18/51/53/177; A6b 2: BL-91/92; A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
+Düşük 103**. [Karar tablosunun](2026-09/kararlar.md) 49 kalemi de onaylı (2026-09-23). Kapanan 89 (H1 2: BL-113 + plan'da açılıp kapanan BL-204; A7b 7: BL-52 + review/plan deneyinden açılıp kapanan BL-197…202; A7a 4: BL-18/51/53/177; A6b 2: BL-91/92; A6a 4: BL-160/176 + plan K2 ile açılıp kapanan BL-195 + review'dan açılıp kapanan BL-196; A5b 6: BL-132/140/141/159/190 + review'dan açılıp kapanan BL-194; A5a 4: BL-22/139/162 + review'dan açılıp kapanan BL-193; A4 8: BL-55/64/68/69/70/158 + review'dan açılıp kapanan BL-191/192; A3 9: BL-93/106/110/124/144/175 + review'dan açılıp kapanan BL-187…189): BL-17 (protokol, `dbd85ec`) · G1-a 12 (BL-01/04/07/20/21/43/44/67/71/125/142/143) · G2-a 10
 (BL-03/05/26/48/49/50/167/168/169/170) · A1 11 (BL-08/10/11/23/54/72/94 + review'dan açılıp kapanan BL-180…183) · A2 9 (BL-02/45/46/47/115 + yan kazanım BL-118 +
 review'dan açılıp kapanan BL-184…186).
 
@@ -67,9 +67,10 @@ değeri bu kurallarla yeniden hesaplanır.
 listesi (issues) tasarlanırken sıralama anahtarı leakproof karşılaştırmalı sütunlardan seçilir ve EXPLAIN'de `Index Cond`
 doğrulanır (kullanıcı kararı 2026-10-03, A7a).
 
-**M1 öncesi kalan: 24 bulgu** (A7b sonrası; başlangıç 62; A7b: BL-52 kapandı, BL-27 K-14 değişikliğiyle evet, BL-203
-kullanıcı kararıyla evet) — gerekçe (bir bulgu birden çok): güvenlik 1 · Orta 3 · migration/şema 9 · flaky 10 · önkoşul/aynı
-değişiklik 0 · kullanıcı kararı 3. **Kademe A 6 · Kademe B 18.** M1 sonrasına (izci) kalan açık: 82.
+**M1 öncesi kalan: 25 bulgu** (H1 sonrası: BL-204 aynı turda açılıp kapandı, BL-113 M1 öncesi değildi, BL-205 güvenlik
++ kullanıcı kararıyla evet +1; A7b: BL-52 kapandı, BL-27 K-14 değişikliğiyle evet, BL-203 kullanıcı kararıyla evet;
+başlangıç 62) — gerekçe (bir bulgu birden çok): güvenlik 2 · Orta 3 · migration/şema 9 · flaky 10 · önkoşul/aynı
+değişiklik 0 · kullanıcı kararı 4. **Kademe A 7 · Kademe B 18.** M1 sonrasına (izci) kalan açık: 81.
 
 **Kademe** ([`/fix`](../../.claude/skills/fix/SKILL.md)): **A** = tek eksende Orta+, tüm güvenlik bulguları, düzeltmesi
 yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 ajanlı `/review staged` → gerekirse db-specialist
@@ -88,8 +89,10 @@ yeni migration içerenler (bulgu başına kırmızı test → düzeltme → 3 aj
 | A5c | — | commit-guard sertleştirme (mini, A6 öncesi) — **tamamlandı** ([a5 § A5c](2026-09/a5.md)); BL sayıları değişmez | — (izci BG-43 + aynı turda açılıp kapanan BG-58) | — |
 | A6 | A | contracts girdi + event payload'ları — **tamamlandı** ([a6](2026-09/a6.md); A6a: plan K2'den BL-195, review'dan BL-196; A6b: review LOW'ları aynı turda, BG-66…72 backlog) | BL-176, BL-160, BL-92, BL-91 (+ izci, M1 öncesi sec: BG-28, BG-29, BG-30, BG-39; + BG-32; kullanıcı ekledi: BG-37 → A6a, BG-41 → A6b) | K-44 ✓ |
 | A7 | A | DB: hak/migration + identity sayım/toplu port + üyelik/rol silme yarışları ve kalıntılar — iki alt tur ([a7](2026-09/a7.md)): **A7a tamamlandı** (BL-18, BL-177, BL-51, BL-53; review LOW'ları aynı turda, BG-75/76/77 backlog) · **A7b tamamlandı** (BL-52 + BG-66/67/68/77; plan deneyinden BL-197/198, review'dan BL-199/200/201/202; BG-80…84 backlog) | BL-18, BL-177, BL-51, BL-52, BL-53 (+ izci, M1 öncesi, kullanıcı kararı A6b: BG-66, BG-67, BG-68 — modüller arası kilit/port tasarımı; ucuz güvence: yeniden davet/aktivasyonda eski aktör/grant kalıntıları temizlenir) | K-17 ✓ |
+| H1 | A | Süreç ve kapı turu (A7c'den önce) — **tamamlandı** ([h1](2026-09/h1.md)): turbo `test` önbelleği, ölçüm testleri kapısı, bildirim + araç süresi hook'ları, `scripts/gate.sh`, `scripts/verify/lib.sh`, skill/ajan akışları | BL-204 (plan'da açılıp kapandı), BL-113 (kullanıcı ekledi); BG-85 ertelendi (kod değişmedi, geçici çözüm skill'lerde); review'dan BG-86…90 (BG-87 → BL-205, A8) | kullanıcı kararları S1…S8 (2026-10-05) |
+| H2 | — | Ölçüm altyapısı (H1'den çıkarıldı, kullanıcı kararı 2026-10-05): `orbit_test_bench_tpl` şablon DB + `scripts/bench/` (seed / clone / drop; klon `CREATE DATABASE … TEMPLATE`; yalnızca `^orbit_test_bench_[a-z0-9]+$`, reset-guard deseni; orbit_dev'e asla yazılmaz; seed parametreli — tenant, üye, grant, oturum — ve şema sürümüne bağlı) + int süresi (kritik yol authz paketi; vitest import fazı; db paketinin koşu başına `CREATE DATABASE` + tam migration'ı) | önkoşul BG-86 (bakım DB'si `postgres`); BG-89 (test DB ad soneki); BL-114 / K-25 (ölçek seed'i) ile ilişkisi planda | H1 planı kalem 6 · ara kural: db-specialist Bölüm 3 #7 |
 | A7c | A | `removeMember` CASCADE kilit süresi — `sessions` / `api_tokens` FK index'i (mini tur, A7b'den hemen sonra; ölçüm [a7 § A7b](2026-09/a7.md)) | BL-27 — `0008_sessions_by_member` + `0009_api_tokens_by_member`: `CREATE INDEX CONCURRENTLY … (tenant_id, user_id)` (`-- transaction: false`), mevcut kısmi index'lerin YANINA; Drizzle şeması + `migrations/checksums.json` | K-14 değişti (A7c) ✓ |
-| A8 | A | Test kilitleri + log maliyeti (+ A7b'den BL-203: rol silme ↔ temizlik aktör satırı kilit sırası) | BL-31, BL-79, BL-109, BL-165, BL-203 | K-40/47 ✓ |
+| A8 | A | Test kilitleri + log maliyeti (+ A7b'den BL-203: rol silme ↔ temizlik aktör satırı kilit sırası; + H1'den BL-205: commit-guard koşucu kalıbında `..`, BG-85 ile aynı dosya — izci) | BL-31, BL-79, BL-109, BL-165, BL-203, BL-205 | K-40/47 ✓ |
 | KT | — | **Kapanış taraması (M1 kapısı)** — tüm A turları bittikten sonra sistemin bütününe tek geçişlik bakış; turların arasına düşen boşluklar. **Kod yazılmaz**, yalnızca rapor + backlog kaydı; tarama temiz çıkmadan **M1 başlamaz** — küçük bulgular B1'e, büyükler ayrı tura. Kontrol alanları: kapanış/yeniden başlatma (graceful shutdown), readiness, izlenebilirlik ve uyarılar (DLQ dahil), yedekleme ve geri yükleme, bağımlılık güvenliği (`pnpm audit`, sürüm sabitleme), CI hattı, denetim kaydı (audit log), belge–kod tutarlılığı (ADR, README, `docs/api`, `docs/events`), api/worker açılışında bekleyen migration kontrolü (readiness) | — (rapor) | kullanıcı kararı (2026-09-27, A6a) |
 | B1 | B | Flaky/zaman + migration aracı/şema senkronu | BL-36, BL-42, BL-80, BL-90, BL-116, BL-138, BL-153, BL-155, BL-156 · BL-13, BL-24, BL-25, BL-34, BL-40, BL-171, BL-172, BL-178 · authz barrel BL-103 (+ izci: BL-14/15/16/38 aynı `runner`/`outbox`/`parse` dosyaları, BL-100 + BG-01 aynı authz dosya grubu; BG-72 flaky adayı; BG-65 + BG-74 K-34 hata kataloğu) | K-32/35/37/39 ✓ |
 
@@ -219,7 +222,7 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-110 | authz | LOW | sec | kapatıldı 2026-09-24 (A3) | edfbb1d | tur-3 | — | — |
 | BL-111 | authz | Düşük | db | açık | — | tur-3 | hayır | B |
 | BL-112 | authz+db | Düşük [karar gerekli] | db | ertelendi 2026-09-23 (K-24) | — | tur-3 | hayır | — |
-| BL-113 | authz | Düşük | db | açık | — | tur-3 | hayır | B |
+| BL-113 | authz | Düşük | db | kapatıldı 2026-10-05 (H1) | 0a8500f | tur-3 | hayır | B |
 | BL-114 | authz | Düşük [karar gerekli] | db | ertelendi 2026-09-23 (K-25) | — | tur-3 | hayır | — |
 | BL-115 | authz | Orta (test boşluğu, risk Y) | test | kapatıldı 2026-09-24 (A2) | e99cff0 | tur-3 | — | — |
 | BL-116 | authz | Düşük (flaky adayı) | test | açık | — | tur-3 | **evet** (flaky) | B |
@@ -310,3 +313,5 @@ tablonun sonuna yeni `BL-` satırı olarak eklenir.
 | BL-201 | authz | Orta (db E10, ölçüldü = sec LOW-1): uzlaştırma üyelik yokken sınırsız siliyordu — okuma ile silme arasında commit eden yeniden davet + yeni grant/aktör de siliniyor (hata kapalı yön) | db | kapatıldı 2026-10-04 (A7b) | ebaa82c | a7 | **evet** (Orta) | A |
 | BL-202 | authz | Yüksek (db delta, ölçüldü): A7b'nin İ1 düzeltmesindeki tek ifadeli `DELETE … WHERE id IN (SELECT … ORDER BY id FOR UPDATE)` tenant tahmini bayatken Semi Join'de LockRows'u dış satır başına yeniden tarıyordu — 15k grant'ta `replace` N=1000 3,6 s (önce 6–9 ms), ~20k'da 5 s `statement_timeout` | db | kapatıldı 2026-10-04 (A7b) | 6ada8dc | a7 | **evet** (Yüksek) | A |
 | BL-203 | authz | Düşük (sec notu → db; BG-84'ten yükseltildi): `roles.delete` aktör satırlarını rol üzerinden CASCADE, temizlik `deleteByActor` aktör üzerinden siler — aynı kullanıcının aynı rolde birden çok projede satırı varsa sırasız çok satırlı çakışma 40P01; kurban sabit değil (API → 503 RETRY, consumer → retry); 5 ardışık çakışmada teorik DLQ yolu. Düzeltme: iki yol aktör satırlarını PK sırasıyla önceden kilitler; kırmızı yarış testiyle kapanır | db | açık | — | a7 | **evet** (kullanıcı kararı 2026-10-04, A7b) | A |
+| BL-204 | ci (turbo) | Orta (H1 plan, kullanıcı; ölçüldü): turbo `test` görevi önbellekte — hash yalnızca paketin kendi dosyalarını kapsıyor (`--dry=json`: `dependencies: []`, 9 `#test` görevi `cache: true`) → bağımlı paket (core/db/contracts) ya da depo taraması testlerinin okuduğu dosyalar (docs/, `packages/modules/*`) değişince **bayat yeşil**; kırmızı test `scripts/test/turbo-cache.test.mjs` | ana | kapatıldı 2026-10-05 (H1) | 1e33418 | h1 | **evet** (Orta) | A |
+| BL-205 | claude (commit-guard) | LOW (sec; H1 review MEDIUM-1'in kalan yarısı, BG-87'den yükseltildi): izinli koşucu kalıbı `Bash(node .claude/hooks/*)` — `*` `/` ve `..` ile eşleşir → `node .claude/hooks/../../x.mjs` istemsiz koşar (önceden var, `beda204`). Düzeltme: commit-guard'da izinli koşucu yolunda `..` / repo dışı yol reddi + kalıbı daralt; kırmızı test `commit-guard.test.mjs` + `.claude-check.sh` duman satırı | sec | açık | — | h1 | **evet** (sec, kullanıcı kararı 2026-10-05) | A |

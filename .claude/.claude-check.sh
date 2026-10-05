@@ -15,6 +15,7 @@ gate(){ # gate '<komut>' <beklenen exit> [stderr'de aranan regex] [stderr'de OLM
 }
 echo "Dosyalar:"
 for f in .claude/settings.json .claude/hooks/commit-guard.mjs .claude/hooks/commit-guard.config.json .claude/hooks/commit-guard.test.mjs .claude/hooks/format-file.mjs .claude/hooks/stop-gate.mjs \
+         .claude/hooks/tool-timing.mjs .claude/hooks/tool-timing.test.mjs .claude/hooks/notify.mjs .claude/hooks/notify.test.mjs \
          .claude/agents/commit-crafter.md .claude/agents/test-architect.md .claude/agents/architect-reviewer.md .claude/agents/security-auditor.md .claude/agents/db-specialist.md \
          .claude/skills/implement-module/SKILL.md .claude/skills/plan-module/SKILL.md .claude/skills/new-migration/SKILL.md .claude/skills/new-migration/references/pg-ddl-guide.md .claude/skills/review/SKILL.md .claude/skills/review/references/cbm-graph.md \
          .claude/skills/write-tests/SKILL.md .claude/skills/write-tests/references/patterns.md .claude/skills/test-audit/SKILL.md .claude/skills/commit/SKILL.md \
@@ -26,12 +27,23 @@ for f in .claude/agents/test-writer.md .claude/agents/security-reviewer.md .clau
 echo "Eski ajan adı referansı (olmamalı):"
 stale=$(grep -rnE "perf-reviewer|security-reviewer|db-architect|test-writer" .claude/skills .claude/agents --include=*.md 2>/dev/null | grep -v "yerine geçer"); if [ -n "$stale" ]; then echo "$stale"; bad=$((bad+1)); else echo "  ok"; fi
 echo "Hook sözdizimi:"; for h in .claude/hooks/*.mjs; do node --check "$h" && echo "  ok  $h" || bad=$((bad+1)); done
-echo "settings.json hook bağları:"; grep -q "commit-guard.mjs" .claude/settings.json && grep -q "stop-gate.mjs" .claude/settings.json && grep -q "format-file.mjs" .claude/settings.json && echo "  ok" || { echo "  EKSİK"; bad=$((bad+1)); }
+echo "settings.json hook bağları:"; grep -q "commit-guard.mjs" .claude/settings.json && grep -q "stop-gate.mjs" .claude/settings.json && grep -q "format-file.mjs" .claude/settings.json \
+  && grep -q "tool-timing.mjs" .claude/settings.json && grep -q "notify.mjs" .claude/settings.json && grep -q '"PostToolUseFailure"' .claude/settings.json && echo "  ok" || { echo "  EKSİK"; bad=$((bad+1)); }
 echo "gitignore:"; grep -q "settings.local.json" .gitignore 2>/dev/null && echo "  ok  .claude/settings.local.json ignore'da" || { echo "  EKSİK: echo '.claude/settings.local.json' >> .gitignore"; bad=$((bad+1)); }
+git check-ignore -q .claude/logs/tool-timing.jsonl && echo "  ok  .claude/logs/ ignore'da" || { echo "  EKSİK: .claude/logs/ .gitignore'da değil"; bad=$((bad+1)); }
 git ls-files --error-unmatch .claude/settings.local.json >/dev/null 2>&1 && { echo "  UYARI: settings.local.json git'te takipli → git rm --cached .claude/settings.local.json"; bad=$((bad+1)); } || echo "  ok  settings.local.json takipsiz"
 echo "Kimlik:"; e=$(git config user.email); echo "  user.email = $e"; grep -q "\"$e\"" .claude/hooks/commit-guard.config.json && echo "  ok  allowedEmails ile eşleşiyor" || { echo "  UYARI: allowedEmails ile eşleşmiyor"; bad=$((bad+1)); }
-echo "Hook birim testleri (node --test):"
-if node --test .claude/hooks/commit-guard.test.mjs >/tmp/.claude-check-test.log 2>&1; then echo "  ok  $(grep -E '^# pass' /tmp/.claude-check-test.log)"; ok=$((ok+1)); else echo "  HATA:"; grep -E "^not ok|^# (pass|fail)" /tmp/.claude-check-test.log; bad=$((bad+1)); fi
+echo "Hook birim testleri (node --test, TAP; araç testlerinin tamamı: pnpm test:tools):"
+tlog=$(mktemp "${TMPDIR:-/tmp}/claude-check-test.XXXXXX") || tlog=""
+if [ -z "$tlog" ]; then echo "  HATA mktemp"; bad=$((bad+1))
+elif node --test --test-reporter=tap .claude/hooks/*.test.mjs >"$tlog" 2>&1; then echo "  ok  $(grep -E '^# pass' "$tlog") ($(ls .claude/hooks/*.test.mjs | wc -l | tr -d ' ') dosya)"; ok=$((ok+1))
+else echo "  HATA:"; grep -E "^not ok|^# (pass|fail)" "$tlog"; bad=$((bad+1)); fi
+[ -n "$tlog" ] && rm -f "$tlog"
+echo "Gözlem hook'ları fail-open (bozuk JSON → exit 0, stdout boş):"
+for h in tool-timing notify; do
+  out=$(printf '{' | ORBIT_NOTIFY_SILENT=1 node ".claude/hooks/$h.mjs" 2>/dev/null); rc=$?
+  if [ "$rc" = 0 ] && [ -z "$out" ]; then echo "  ok  $h"; ok=$((ok+1)); else echo "  HATA $h exit=$rc stdout='$out'"; bad=$((bad+1)); fi
+done
 echo "Kapı duman testi (gerçek git, stderr içeriğiyle):"
 gate 'git commit -m "Added stuff."'                                  2 "Conventional Commits"
 gate 'git commit -m "chore(claude): x"'                               2 "Stage'de değişiklik yok|Hassas dosya|Olası" "Conventional Commits"

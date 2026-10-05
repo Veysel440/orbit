@@ -45,5 +45,7 @@ Thumbs.db
 
 # claude code local overrides
 .claude/settings.local.json
+# hook günlükleri (notify.log, tool-timing.jsonl) ve deney kayıtları — makineye özgü
+.claude/logs/
 .codebase-memory/
 .mcp.json

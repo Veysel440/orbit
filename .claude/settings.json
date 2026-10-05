@@ -37,6 +37,9 @@
       "Bash(node --test .claude/hooks/*)",
       "Bash(node --check .claude/hooks/*)",
       "Bash(bash .claude/.claude-check.sh)",
+      "Bash(pnpm test:tools)",
+      "Bash(bash scripts/gate.sh)",
+      "Bash(bash scripts/gate.sh *)",
       "Bash(git status)",
       "Bash(git status *)",
       "Bash(git diff)",
@@ -117,12 +120,32 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "node .claude/hooks/commit-guard.mjs" }]
+      },
+      {
+        "matcher": "Bash|PowerShell|Agent|Task",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [{ "type": "command", "command": "node .claude/hooks/format-file.mjs" }]
+      },
+      {
+        "matcher": "Bash|PowerShell|Agent|Task",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell|Agent|Task",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [{ "type": "command", "command": "node .claude/hooks/notify.mjs" }]
       }
     ],
     "Stop": [

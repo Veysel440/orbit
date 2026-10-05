@@ -270,13 +270,37 @@ it("Redis erişilemezken can() DB'den hesaplar, WARN loglar, deny etmez; Redis d
 
 ---
 
+## 11. Yardımcı kataloğu — yeniden yazma, bunları kullan (A7b'den)
+
+| Yardımcı | Yer | Ne zaman |
+|---|---|---|
+| `createRaceDb()` | `packages/modules/identity/test/integration/race-kit.ts` | "karşı oturum" için ayrı havuz (`application_name = RACE_APP`); bekleyen backend bu adla bulunur |
+| `createGate()` + `pauseAfter(repo, 'ns.metot', gate)` | race-kit | gerçek Drizzle repository'nin bir adımından SONRA komutu durdur (tek atım); **kapılı yarış deseni**nin çekirdeği |
+| `untilPaused(gate, run)` | race-kit | komut kapıya varana dek bekle; kapıdan önce biter/patlarsa gerçek hatayı göster (bugünkü kırmızı "kapı gelmedi" değil) |
+| `settledOrLockWait(monitor, promise)` | race-kit | karşı oturum bitti mi yoksa kilitte mi bekliyor (`pg_blocking_pids`) — ilk görülen; sleep yok, üst sınır 10 s |
+| `backendPid(tx)` · `outcomeOf(result)` | race-kit | `pg_blocking_pids` karşılaştırması · `allSettled` sonucunu `'ok'` / hata olarak sınıflama |
+| `bulkUsers` / `bulkMemberships` / `cleanupTenant` | race-kit | büyük-N veri (migrator "truth" ile kurulum) + tenant temizliği |
+| `dbInstantOf(date)` | `@orbit/db/testing` | sahtelerde DB anı (`DbInstant`, µs kanonik UTC) — `toISOString()` ile karşılaştırma yazma |
+| `anyUuid(col, ids)` | `@orbit/db` (`sql-helpers.ts`) | büyük id listesi: `col = ANY($1::uuid[])` (tek bind); `inArray` N bind üretir. Boş liste çağıranın işi |
+| `withCanonicalUuidArgs(repo)` | `@orbit/db/testing` | fake'i PG `uuid` harf semantiğine hizala (sözleşme testlerinde) |
+| `tenantTxStub(tenantId)` · `createInMemoryOutbox({ clock })` | `@orbit/db/testing` | fake repository tutamağı · üretim sözleşmeli outbox fake'i |
+
+**Kapılı yarış deseni** (A7b; sleep yok): A komutu `pauseAfter` ile kilidi aldıktan sonra kapıda → `untilPaused` →
+B komutu `createRaceDb()` havuzunda başlat → `settledOrLockWait` ile B'nin A'nın kilidinde **beklediğini** gör
+(`blockers` ∋ A'nın `backendPid`'i) → `gate.release()` → `Promise.allSettled([A, B])` → `outcomeOf` ile sonuç + DB
+durumu (truth) assert. Kırmızı = B beklemeden bitti (`settled`) ya da yanlış sonuç; yeşil = `waiting` + doğru sonuç.
+`--sequence.shuffle` ile 3 koşu kararlı olmalı. Başka modülde gerekirse race-kit'i o modülün `test/integration/`'ına
+kopyalama — ortak bir `@orbit/db/testing` yardımcısına taşımayı öner (BG adayı).
+
+---
+
 ## Kalıp seçim tablosu
 
 | Hedefte varsa | Kalıp |
 |---|---|
 | Komut handler | 1, 2, 3, 5, 6 |
 | Sorgu handler | 1, 3, 4 |
-| Repository | 4, 5, 7 (version varsa) |
+| Repository | 4, 5, 7 (version varsa), 11 (kilit sırası / kapılı yarış) |
 | Consumer | 6, 10 (bozulma) |
 | Route | 3, 4 (HTTP tarafı) |
 | Saf domain fonksiyonu | 1, 2, 8, 9 |

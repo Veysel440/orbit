@@ -10,7 +10,9 @@ spesifikasyonları: docs/modules/.
 - Geliştirme: `pnpm dev` (api :4000, web :3000, worker)
 - Tip kontrolü: `pnpm typecheck`
 - Lint/format: `pnpm lint` / `pnpm format`
-- Test: `pnpm test` (unit), `pnpm test:int` (gerçek Postgres/Redis — `.env`'deki `DATABASE_URL*`/`REDIS_URL`, docker compose; `orbit_test*` DB'leri drop/create edilir), `pnpm test:e2e` (playwright)
+- Test: `pnpm test` (unit + `pnpm test:tools`; turbo önbelleği yok — BL-204), `pnpm test:int` (gerçek Postgres/Redis — `.env`'deki `DATABASE_URL*`/`REDIS_URL`, docker compose; `orbit_test*` DB'leri drop/create edilir; assert'siz ölçüm testleri yalnızca `ORBIT_MEASURE=1` ile — kanonik kapı
+  `it.skipIf(process.env['ORBIT_MEASURE'] !== '1')`, `scripts/test/measure-gate.test.mjs` tarar), `pnpm test:e2e` (playwright)
+- Kapı: `bash scripts/gate.sh` (typecheck · lint · format:check · test · test:int · db:check-rls, adım süreleri + özet; `--profile docs` yalnızca diff docs/** ve *.md ise). Elle doğrulama: `bash scripts/verify/<tur>.sh` (`scripts/verify/lib.sh`)
 - DB: `pnpm db:generate` (drizzle-kit), `pnpm db:migrate`, `pnpm db:seed` (apps/api, uygulama rolü; dev tenant `acme`), `pnpm db:reset`
 - Tenant: `pnpm tenant:create --slug <slug> --name <ad> --admin-email <e-posta>`, `pnpm tenant:provision --slug <slug>` (HTTP'de tenant yaratma yok)
 - Tek paket: `pnpm --filter @orbit/<paket> test`
@@ -34,13 +36,18 @@ spesifikasyonları: docs/modules/.
 - TypeScript strict, `any` yasak, named export, `import type` kullan.
 - Fonksiyonlar küçük; domain katmanı DB/HTTP bilmez.
 - Test: Vitest. Her use-case için unit; her repository için integration (gerçek Postgres).
-- Test dosyası kaynağın yanında değil, `test/unit` ve `test/integration` altında.
+- Test dosyası kaynağın yanında değil, `test/unit` ve `test/integration` altında. İstisna — araç testleri:
+  `scripts/test/*.test.mjs` ve `.claude/hooks/*.test.mjs` (`node --test`, bağımlılıksız; `pnpm test:tools`, `pnpm test`'e
+  turbo kök görevi `//#test:tools` olarak dahil).
 - Commit mesajı: `feat(issues): ...`, `fix(workflow): ...`, `chore: ...`
 
 ## Çalışma şekli
 - Büyük iş: önce plan yaz, onay iste, sonra uygula.
 - Bir modülü uygularken sıra: migration → domain → repository → application → http → test.
-- Bitirmeden `pnpm typecheck && pnpm lint && pnpm test` yeşil olmalı.
+- Bitirmeden `bash scripts/gate.sh` yeşil olmalı (`pnpm dev` kapalıyken; açıksa süreler yanıltıcı).
+- Araçlar: dosya okuma/arama Read/Grep/Glob ile; Bash'te `cat`/`sed`/`grep`/`head`/`tail`/`find` yok. Bash yalnızca
+  `pnpm`, `docker`, `git`, `node` ve `bash scripts/{gate,verify/*}.sh` / `bash .claude/.claude-check.sh` yürütmek için
+  (`.claude/logs/tool-timing.jsonl`'da komutun ilk kelimesi düzeyinde gözlenir).
 - Emin olmadığın tasarım kararını sorma yerine docs/adr/ oku; yoksa 2-3 seçenek sun, birini öner.
 - Yeni domain event eklediysen docs/events.md'yi güncelle.
 

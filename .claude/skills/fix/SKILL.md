@@ -26,17 +26,24 @@ kararlar `docs/audits/2026-09/kararlar.md`; bulgunun ayrıntısı (dosya:satır,
 Sıra kullanıcının verdiği gibi; **her bulgu için**:
 1. `test-architect` **KIRMIZI** testi yazar — kaynak koda dokunmaz; tur dosyasındaki payload/sink/sınır sayılarını
    brief'e taşı; testin bugün neden kırmızı olduğunu çıktıyla göster.
+   - **Bölme:** kırmızı test işi tahmini yüke (vaka sayısı × katman: unit < int < kapılı yarış) göre birden çok
+     test-architect'e **dengeli** bölünür; **tek ajana en fazla 2 aile**; aynı dosyaya yazan iki ajan olmaz.
+   - **Brief'e yardımcı kataloğu girer:** `write-tests/references/patterns.md` §11 (race-kit `createGate`/`pauseAfter`/
+     `untilPaused`/`settledOrLockWait`, `dbInstantOf`, `anyUuid`, `withCanonicalUuidArgs`, kapılı yarış deseni) —
+     ajan bunları yeniden yazmaz; yeni ortak yardımcı doğarsa §11'e eklenir.
 2. Düzelt (CLAUDE.md sırası: migration → domain → repository → application → http). Migration → `/new-migration`
    akışı (commit'lenmiş migration düzenlenmez).
 3. Test yeşil → sonraki bulgu. Test sözleşmeyi yanlış sıkılaştırdıysa testi düzelt ve nedenini raporla.
 
 Tur sonu:
-4. `/review staged` — üç ajan paralel (architect-reviewer, security-auditor, db-specialist), CBM graf yolu.
-   `KAPI: DURDU` → bulguyu düzelt, ilgili ajanı yeniden çağır.
-5. **Ölçüm gerekiyorsa** (index, sorgu planı, RTT, bellek, log maliyeti) `db-specialist` önce/sonra ölçer;
-   eşik assert edilmez, sayı raporlanır.
-6. Doğrulama: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm test:int` (Docker kapalıysa
-   "int koşulmadı" — yeşil sayılmaz). Migration varsa `pnpm db:check-rls` + round-trip.
+4. `/review staged` — ilk tur üç ajan paralel (architect-reviewer, security-auditor, db-specialist **statik**), CBM
+   graf yolu. `KAPI: DURDU` → bulguyu düzelt, **delta review** (`/review` adım 3b: bulgu açan ajan + delta'nın
+   dokunduğu alanın ajanı; güvenlik yolu değiştiyse security her zaman).
+5. **Ölçüm yalnızca tetikleyiciyle** (`/review` 3a listesi) `db-specialist` önce/sonra ölçer — ölçüm DB'si ve deney
+   kaydı kuralları tek yerde: db-specialist Bölüm 3 #7–8. Eşik assert edilmez, sayı raporlanır.
+6. Doğrulama: `bash scripts/gate.sh` (`pnpm dev` kapalı; typecheck · lint · format:check · test · test:int ·
+   db:check-rls, adım süreleri). Docker kapalıysa int kırmızı — yeşil sayılmaz; orbit_dev'de bekleyen migration varsa
+   kapı durur ("elle doğrulamadan önce pnpm db:migrate"). Migration varsa ayrıca round-trip.
 7. Audit güncellemesi (aşağıda) → **aile başına commit** (`fix(identity): …`, `feat(db): …`; audit kaydı ayrı
    `docs(audit): …`).
 
@@ -48,11 +55,18 @@ Tur sonu:
 3. Review **yalnızca bulgunun ajanıyla**: `kaynak` sütunu `arch` → architect-reviewer, `sec` → security-auditor,
    `db` → db-specialist; `test`/`ana` → değişen dosya DB/integration ise db-specialist, değilse architect-reviewer.
    Birden çok ajana düşüyorsa paralel çağır, her ajana **yalnızca kendi bulgularının diff'ini** ver. `/review`
-   SKILL.md adım 1–2 (diff + graf ön haritası) aynen uygulanır; adım 3 bu seçimle daralır.
-4. Doğrulama: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm test` (+ integration testine dokunulduysa
-   `pnpm test:int`).
+   SKILL.md adım 1–2 (diff + graf ön haritası) aynen uygulanır; adım 3 bu seçimle daralır — **ama** diff `/review`
+   3b'deki güvenlik yollarından birine dokunuyorsa (liste orada) security-auditor B turunda da koşar.
+4. Doğrulama: `bash scripts/gate.sh` (yalnızca docs/** ve *.md değiştiyse `--profile docs` — betik diff'i denetler).
 5. Audit güncellemesi → **tek commit** (`chore(<kapsam>): …` / `test(<kapsam>): …` / `refactor(<kapsam>): …`;
    audit kaydı aynı commit'e girer).
+
+## Kapsam freni
+
+- **Turun kendi diff'inden doğan bulgu** (bu turda yazılan/değişen satır) turda kapanır — ertelenmez.
+- **Önceden var olan** (HEAD'de de olan) yeni bulgu: Düşük → BG (izci). **Orta+ sayısı 2'yi geçerse DUR ve sor**
+  (tura alma / BL açıp sonraki tura bırakma kararı kullanıcının).
+- Sonraki turun ölçümü / deneyi bu turda yapılmaz (yalnızca "sonraki tur için not").
 
 ## Review'dan çıkan yeni bulgu
 
@@ -72,7 +86,9 @@ Tur sonu:
   bunları `git log -1 --format=%h -- docs/audits/2026-09/<tur>.md` ile gerçek hash'e çevirir.
 - Tur kaydı **ayrı dosya**: `docs/audits/2026-09/<tur>.md` (ör. `a1.md`): kapsam · akış · bulgu → düzeltme →
   kanıt (test) → ölçüm tablosu · review kapıları (ajan, sayılar, karar) · review'da aynı turda kapatılanlar ·
-  açılan BL / BG kalemleri · commit'ler. Eski tur dosyaları düzenlenmez (tarihsel).
+  açılan BL / BG kalemleri · **Zaman çizelgesi** (faz başı/sonu: plan, ölçüm, kırmızı testler, düzeltme, review,
+  kapı, doğrulama — saat ve süre; `.claude/logs/tool-timing.jsonl` en yavaş araç çağrıları) · commit'ler. Eski tur
+  dosyaları düzenlenmez (tarihsel).
 - Karar uygulandıysa `kararlar.md`'de ilgili satıra "uygulandı (<tur>)" notu.
 - Commit öncesi bayt taraması: `packages/core/test/unit/source-hygiene.test.ts` docs'u da tarar — `pnpm test` yeşil
   olmadan belge commit'lenmez.
@@ -81,16 +97,41 @@ Tur sonu:
 
 - Worktree **her zaman repo dışında** açılır (Temp / scratchpad: `git worktree add <temp>/<tur> <dal>`); repo içinde
   (`.wt/` vb.) açılmaz — `.gitignore`'daki `.wt/` yalnızca eski kalıntıyı gizler.
-- `.env` gerekiyorsa **dosya kopyalanmaz**: değerler komutun ortam değişkenleriyle verilir
-  (`DATABASE_URL=… REDIS_URL=… pnpm test:int`); worktree'ye sır dosyası yazılmaz.
+- `.env` **kopyalanmaz** ve kabukta source edilmez: worktree'de `cd "<wt>" && bash scripts/gate.sh` — kapı `.env`'i
+  olmayan worktree'de ana ağacın `.env`'inden yalnızca test:int anahtarlarını (`DATABASE_URL`, `DATABASE_URL_MIGRATOR`,
+  `REDIS_URL`) kendisi okur, değerleri basmaz; worktree'ye sır dosyası yazılmaz. Worktree'de
+  `test:int` **yalnızca `bash scripts/gate.sh` ile** koşulur — kapılar arası kilit (`orbit-gate-int.lock`) iki ağacın aynı
+  `orbit_test_*` DB'lerini FORCE düşürmesini önler; doğrudan `pnpm test:int` / `pnpm --filter … test:int` kilidi tanımaz
+  (BG-89). Bu sırada ana ağaçta da int koşturma.
 - commit-crafter worktree commit'ini `git -C <worktree> commit` ile atar; commit-guard hedef index'i hook girdisindeki
   `cwd` + `-C` yollarından çözer (BG-43) — ana index'i stage'leme ya da ayrı secret taraması gerekmez. `cd <wt> &&
   git commit`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_INDEX_FILE` kapıda engelli.
+- **Yol biçimi (BG-85 geçici çözümü):** `git -C` yolu `C:/…` biçiminde (MSYS `/c/…` kapıda çözülmez → fail-closed
+  engel); `--pathspec-from-file` dosyası **ayrı bir Bash adımında** oluşturulur (aynı komutta oluşturulursa dry-run
+  dosyayı bulamaz). Ara durumların kapısı worktree'de `bash scripts/gate.sh` (orbit_dev denetimleri otomatik ATLANDI).
+
+## Rapor kartı (her aşamanın sonu)
+
+Her aşama (plan, ölçüm, kırmızı testler, düzeltme, review/delta, kapı, commit) kullanıcıya **≤ 25 satırlık kartla** biter;
+ayrıntı tur kaydında, kartta yalnızca:
+
+```
+H1 · <aşama> — <tamam | DURDU: neden>
+Durum: kapanan <ID'ler> · açık kalan <ID'ler> · M1 öncesi kalan N (Δ)
+Kapılar: typecheck ✓ · lint ✓ · format ✓ · test ✓ (N) · int ✓ (N + k skip) · rls ✓ · review <ajan: karar> …
+Ölçüm: <tek satır sayı; yoksa "—">
+Kararlar: S<n> <soru> → öneri <x> (güvenlik etkisi: gevşeme yok | <ne, nasıl kanıtlanır>)
+Sıradaki: <tek adım> — <senden beklenen: onay / komut / yok>
+```
+
+Kart kararsız aşamada da yazılır (`Kararlar: —`); kart 25 satırı aşıyorsa ayrıntı tur kaydına taşınır.
 
 ## Durma noktaları
 
 - Commit'i ana ajan atmaz: `commit-crafter` (`/commit`). **Commit'ten önce dur**: özet (kapanan ID'ler, test
-  sayıları, review kapıları, ölçümler, açılan BL/BG) + HTTP yüzeyine dokunan bulgular için `pnpm dev`'e karşı curl
-  komutları (her biri ayrı ```bash bloğunda, beklenen çıktı yorumla); açık "commit at" bekle.
+  sayıları, review kapıları, ölçümler, açılan BL/BG, zaman çizelgesi) + elle doğrulama betiği
+  `scripts/verify/<tur>.sh` (`lib.sh` ile: `req`/`reqb`/`login`/`js`/`PG`/`check`; temizlik `cleanup` ile kayıtlı;
+  `pnpm dev`'e karşı, tek komut `bash scripts/verify/<tur>.sh` ayrı ```bash bloğunda; sonda `N ✅ · M ❌`); açık
+  "commit at" bekle.
 - Tur bitince bir sonraki tura kendiliğinden geçme; önerilen sıradaki sonraki turu söyle ve dur.
 - Sorun 2 denemede çözülmezse dur ve sor. Emin olunmayan tasarım kararı: önce `docs/adr/`, yoksa 2–3 seçenek + öneri.

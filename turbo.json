@@ -16,11 +16,20 @@
       "outputs": []
     },
     "test": {
-      "outputs": []
+      "cache": false
+    },
+    "//#test:tools": {
+      "cache": false
     },
     "test:int": {
       "cache": false,
-      "env": ["DATABASE_URL", "DATABASE_URL_MIGRATOR", "TEST_DATABASE_NAME", "REDIS_URL"]
+      "env": [
+        "DATABASE_URL",
+        "DATABASE_URL_MIGRATOR",
+        "TEST_DATABASE_NAME",
+        "REDIS_URL",
+        "ORBIT_MEASURE"
+      ]
     },
     "test:e2e": {
       "cache": false

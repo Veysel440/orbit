@@ -283,45 +283,50 @@ describe('redis rate limiter (GCRA Lua, real Redis)', () => {
     }
   });
 
-  it('(g) measurement only — p50/p95/p99 of 2000 sequential checks (single key and actor+tenant)', async () => {
-    const measure = async (n: number, fn: () => Promise<unknown>) => {
-      const samples: number[] = [];
-      for (let i = 0; i < n; i += 1) {
-        const t0 = performance.now();
-        await fn();
-        samples.push(performance.now() - t0);
-      }
-      return {
-        p50: percentile(samples, 50),
-        p95: percentile(samples, 95),
-        p99: percentile(samples, 99),
-        max: Math.max(...samples),
+  // BL-113 ailesi: ölçüm (assert yok) yalnızca `ORBIT_MEASURE=1` ile koşar
+  it.skipIf(process.env['ORBIT_MEASURE'] !== '1')(
+    '(g) measurement only — p50/p95/p99 of 2000 sequential checks (single key and actor+tenant)',
+    async () => {
+      const measure = async (n: number, fn: () => Promise<unknown>) => {
+        const samples: number[] = [];
+        for (let i = 0; i < n; i += 1) {
+          const t0 = performance.now();
+          await fn();
+          samples.push(performance.now() - t0);
+        }
+        return {
+          p50: percentile(samples, 50),
+          p95: percentile(samples, 95),
+          p99: percentile(samples, 99),
+          max: Math.max(...samples),
+        };
       };
-    };
-    const wide = gcraPolicy({ rate: 600, periodMs: 60_000, burst: 5000 });
-    const single = await measure(2000, () =>
-      limiter.check([{ key: key('g:single'), policy: wide }], now()),
-    );
-    const pair = await measure(2000, () =>
-      limiter.check(
+      const wide = gcraPolicy({ rate: 600, periodMs: 60_000, burst: 5000 });
+      const single = await measure(2000, () =>
+        limiter.check([{ key: key('g:single'), policy: wide }], now()),
+      );
+      const pair = await measure(2000, () =>
+        limiter.check(
+          [
+            { key: key('g:actor'), policy: wide },
+            { key: key('g:tenant'), policy: wide },
+          ],
+          now(),
+        ),
+      );
+      const fmt = (r: { p50: number; p95: number; p99: number; max: number }) =>
+        `p50 ${r.p50.toFixed(3)} ms · p95 ${r.p95.toFixed(3)} ms · p99 ${r.p99.toFixed(3)} ms · max ${r.max.toFixed(3)} ms`;
+      // eslint-disable-next-line no-console -- ölçüm raporu (eşik yok; kullanıcı kararı)
+      console.log(
         [
-          { key: key('g:actor'), policy: wide },
-          { key: key('g:tenant'), policy: wide },
-        ],
-        now(),
-      ),
-    );
-    const fmt = (r: { p50: number; p95: number; p99: number; max: number }) =>
-      `p50 ${r.p50.toFixed(3)} ms · p95 ${r.p95.toFixed(3)} ms · p99 ${r.p99.toFixed(3)} ms · max ${r.max.toFixed(3)} ms`;
-    // eslint-disable-next-line no-console -- ölçüm raporu (eşik yok; kullanıcı kararı)
-    console.log(
-      [
-        '[rate-limit perf] (Windows dev, Docker Redis; ölçüm — eşik yok)',
-        `  GCRA Lua, 1 key  (2000): ${fmt(single)}`,
-        `  GCRA Lua, 2 keys (2000): ${fmt(pair)}`,
-      ].join('\n'),
-    );
-    expect(single.p99).toBeGreaterThanOrEqual(0);
-    expect(pair.p99).toBeGreaterThanOrEqual(0);
-  }, 60_000);
+          '[rate-limit perf] (Windows dev, Docker Redis; ölçüm — eşik yok)',
+          `  GCRA Lua, 1 key  (2000): ${fmt(single)}`,
+          `  GCRA Lua, 2 keys (2000): ${fmt(pair)}`,
+        ].join('\n'),
+      );
+      expect(single.p99).toBeGreaterThanOrEqual(0);
+      expect(pair.p99).toBeGreaterThanOrEqual(0);
+    },
+    60_000,
+  );
 });

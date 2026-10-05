@@ -485,74 +485,78 @@ describe('#9 provisionTenantDefaults', () => {
   });
 });
 
+// BL-113: ölçüm (assert yok, ~7 s) yalnızca `ORBIT_MEASURE=1` ile koşar — davranış kapsamı diğer testlerde
 describe('#10 performance (measurement only — thresholds to be decided; no assert)', () => {
-  it('reports p50/p95/p99 for L1-hot, L2-only and cold can()', async () => {
-    const bob = { userId: world.users.bob, kind: 'user' as const };
-    const scope = { projectId: world.projects.P1.id };
-    const measure = async (n: number, fn: () => Promise<unknown>) => {
-      const samples: number[] = [];
-      for (let i = 0; i < n; i += 1) {
-        const t0 = performance.now();
-        await fn();
-        samples.push(performance.now() - t0);
-      }
-      return {
-        p50: percentile(samples, 50),
-        p95: percentile(samples, 95),
-        p99: percentile(samples, 99),
-        max: Math.max(...samples),
+  it.skipIf(process.env['ORBIT_MEASURE'] !== '1')(
+    'reports p50/p95/p99 for L1-hot, L2-only and cold can()',
+    async () => {
+      const bob = { userId: world.users.bob, kind: 'user' as const };
+      const scope = { projectId: world.projects.P1.id };
+      const measure = async (n: number, fn: () => Promise<unknown>) => {
+        const samples: number[] = [];
+        for (let i = 0; i < n; i += 1) {
+          const t0 = performance.now();
+          await fn();
+          samples.push(performance.now() - t0);
+        }
+        return {
+          p50: percentile(samples, 50),
+          p95: percentile(samples, 95),
+          p99: percentile(samples, 99),
+          max: Math.max(...samples),
+        };
       };
-    };
-    const inTx = (fn: (ctx: { tx: never; tenantId: string }) => Promise<unknown>) =>
-      h.db.tenant(world.tenantId, (tx) => fn({ tx: tx as never, tenantId: world.tenantId }));
+      const inTx = (fn: (ctx: { tx: never; tenantId: string }) => Promise<unknown>) =>
+        h.db.tenant(world.tenantId, (tx) => fn({ tx: tx as never, tenantId: world.tenantId }));
 
-    // L1 sıcak: tx açmadan (sözleşme tx ister ama hit yolunda kullanılmaz) → saf loader/evaluate maliyeti
-    await inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope));
-    const l1 = await measure(10_000, () =>
-      h.authz.can(
-        { tx: fakeTx(world.tenantId), tenantId: world.tenantId },
-        bob,
-        'project.browse',
-        scope,
-      ),
-    );
-    // L1 sıcak + gerçek tenant tx (istek yolu gibi)
-    const l1Tx = await measure(2_000, () =>
-      inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope)),
-    );
-    // L2-only (L1 kapalı): her çağrı Redis pipeline (1 RTT) — aynı cache/repo, L1 ttl 0 olan ayrı örnek
-    const l2Only = h.withSettings({ l1: { ttlMs: 0 } });
-    // A3 (K-20): L2'yi tembel okuma bağlamı doldurur (AuthzCtx yalnızca L1)
-    await l2Only.loader.load(readCtxOf(world.tenantId), bob.userId, scope.projectId);
-    const l2 = await measure(2_000, () =>
-      l2Only.can(
-        { tx: fakeTx(world.tenantId), tenantId: world.tenantId },
-        bob,
-        'project.browse',
-        scope,
-      ),
-    );
-    // soğuk miss: gen bump → DB hesabı (identity fake port + 3 sorgu)
-    const keys = cacheKeys(h.keyPrefix);
-    const cold = await measure(200, async () => {
-      await h.redis.set(keys.genProject(world.tenantId, scope.projectId), uuidv7());
-      h.authz.loader.clearL1();
+      // L1 sıcak: tx açmadan (sözleşme tx ister ama hit yolunda kullanılmaz) → saf loader/evaluate maliyeti
       await inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope));
-    });
-    const fmt = (r: { p50: number; p95: number; p99: number; max: number }) =>
-      `p50 ${r.p50.toFixed(3)} ms · p95 ${r.p95.toFixed(3)} ms · p99 ${r.p99.toFixed(3)} ms · max ${r.max.toFixed(3)} ms`;
-    // eslint-disable-next-line no-console -- ölçüm raporu (eşik yok; kullanıcı kararı)
-    console.log(
-      [
-        '[authz perf] (Windows dev, Docker Postgres/Redis; ölçüm — eşik yok)',
-        `  L1 hot, no tx (10k):     ${fmt(l1)}`,
-        `  L1 hot, real tx (2k):    ${fmt(l1Tx)}`,
-        `  L2-only, no tx (2k):     ${fmt(l2)}`,
-        `  cold miss → DB (200):    ${fmt(cold)}`,
-      ].join('\n'),
-    );
-    expect(l1.p99).toBeGreaterThanOrEqual(0);
-  });
+      const l1 = await measure(10_000, () =>
+        h.authz.can(
+          { tx: fakeTx(world.tenantId), tenantId: world.tenantId },
+          bob,
+          'project.browse',
+          scope,
+        ),
+      );
+      // L1 sıcak + gerçek tenant tx (istek yolu gibi)
+      const l1Tx = await measure(2_000, () =>
+        inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope)),
+      );
+      // L2-only (L1 kapalı): her çağrı Redis pipeline (1 RTT) — aynı cache/repo, L1 ttl 0 olan ayrı örnek
+      const l2Only = h.withSettings({ l1: { ttlMs: 0 } });
+      // A3 (K-20): L2'yi tembel okuma bağlamı doldurur (AuthzCtx yalnızca L1)
+      await l2Only.loader.load(readCtxOf(world.tenantId), bob.userId, scope.projectId);
+      const l2 = await measure(2_000, () =>
+        l2Only.can(
+          { tx: fakeTx(world.tenantId), tenantId: world.tenantId },
+          bob,
+          'project.browse',
+          scope,
+        ),
+      );
+      // soğuk miss: gen bump → DB hesabı (identity fake port + 3 sorgu)
+      const keys = cacheKeys(h.keyPrefix);
+      const cold = await measure(200, async () => {
+        await h.redis.set(keys.genProject(world.tenantId, scope.projectId), uuidv7());
+        h.authz.loader.clearL1();
+        await inTx((ctx) => h.authz.can(ctx, bob, 'project.browse', scope));
+      });
+      const fmt = (r: { p50: number; p95: number; p99: number; max: number }) =>
+        `p50 ${r.p50.toFixed(3)} ms · p95 ${r.p95.toFixed(3)} ms · p99 ${r.p99.toFixed(3)} ms · max ${r.max.toFixed(3)} ms`;
+      // eslint-disable-next-line no-console -- ölçüm raporu (eşik yok; kullanıcı kararı)
+      console.log(
+        [
+          '[authz perf] (Windows dev, Docker Postgres/Redis; ölçüm — eşik yok)',
+          `  L1 hot, no tx (10k):     ${fmt(l1)}`,
+          `  L1 hot, real tx (2k):    ${fmt(l1Tx)}`,
+          `  L2-only, no tx (2k):     ${fmt(l2)}`,
+          `  cold miss → DB (200):    ${fmt(cold)}`,
+        ].join('\n'),
+      );
+      expect(l1.p99).toBeGreaterThanOrEqual(0);
+    },
+  );
 });
 
 describe('#11 Redis unavailable → fail-safe (DB fallback + WARN), recovers when back', () => {

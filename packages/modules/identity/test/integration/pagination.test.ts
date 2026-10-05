@@ -294,7 +294,7 @@ describe('identity — keyset pagination (real Postgres, ADR-0007)', () => {
     expect(walked.items.every((m) => m.user.kind === 'service')).toBe(true);
   });
 
-  it.skipIf(!process.env['ORBIT_MEASURE'])(
+  it.skipIf(process.env['ORBIT_MEASURE'] !== '1')(
     '(m) measurement only — 50k members in one tenant: 500th page keyset vs OFFSET (warm-up + 100 runs, SELECT 1 baseline, EXPLAIN COSTS ON)',
     async () => {
       const t = await h.createTenant();

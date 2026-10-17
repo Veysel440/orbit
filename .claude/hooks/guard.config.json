@@ -1,0 +1,111 @@
+{
+  "_doc": {
+    "okuyanlar": "file-guard, db-guard, bash-nudge, content-lint, session-start, stop-gate (_lib.mjs → loadGuardConfig)",
+    "yollar": "Repo köküne göre, '/' ayırıcılı; file-guard kökü ve hedefi kanonik yolla (8.3 kısa ad ↔ uzun ad) karşılaştırır.",
+    "migrations": "dir: migration klasörü; manifest: checksums.json; lockedRef: 'kilitli' = bu ref'teki manifestte olan dosyalar (push'lanmış). Ref okunamazsa HEAD, o da olmazsa çalışma kopyası.",
+    "protectedAsk": "Bu öneklere yazma kullanıcı onayı ister (permissionDecision: ask) — kapının kendini gevşetmesini önler (.git/: hook ve config; .mcp.json: sunucu komutu; gate.sh/lib.sh: kapı betikleri).",
+    "outsideRootAllow": "Repo dışında onaysız yazılabilen kökler; {tmp} = os.tmpdir(), {home} = kullanıcı dizini.",
+    "readDenied/readAllowed": "Dosya ADINA (basename) uygulanır, harf duyarsız; Read/Grep ve kabuk okumaları için.",
+    "content-lint": "ignoreMarker içeren satır kural dışı tutulur (bilinçli istisna; gerekçesiyle yaz).",
+    "db-guard": "psql hedefi literal testDatabasePatterns adı değilse oturum sunucu tarafında salt okuma ister (PGOPTIONS / conninfo options, son değer); maintenanceDatabases'te salt okumasız yalnızca DROP/CREATE DATABASE <test>; superUsers (ve -U'suz çağrı) test dışı oturumda yasak.",
+    "gates": "Fail-closed kapılar — tek kaynak (K1 arch Y4): hooks = settings.json'da `|| exit 2` ile bağlanan hook adları (k1-hooks --bindings, hooks.contract testi okur); files = session-start'ın varlık/içerik denetlediği dosyalar (yardımcı modüller dahil).",
+    "stopGate": "lint: değişen TS dosyalarında eslint; maxLintFiles: üstünde eslint atlanır; timeoutMs: typecheck + eslint TOPLAM bütçe (aşılırsa fail-open; settings Stop timeout ≥ 180 s).",
+    "session": "containers: compose container'ları (kalıntı tespiti için); devPorts: açık pnpm dev; probeTimeoutMs: her sonda; dbContainer/dbUser: bekleyen migration sondası (salt okuma oturumu); auditDir: compact sonrası tur dosyası araması.",
+    "nudge": "enabled=false bash-nudge'ı kapatır (yalnızca geçici; tur kaydına yazılır).",
+    "testDatabasePatterns": "DROP/CREATE DATABASE ve dropdb/createdb'nin izinli hedefleri: orbit_test ve '_[a-z0-9]+' segmentli tüm alt adlar (globalSetup orbit_test_<paket>, fikstür orbit_test_runner_checksum, ölçüm orbit_test_m_<tur>_<ad>, H2 orbit_test_bench_<x>); orbit_dev asla eşleşmez. K-10 reset guard'ı (tek segment) ayrı amaçtır, değişmez."
+  },
+  "migrations": {
+    "dir": "packages/db/migrations",
+    "manifest": "packages/db/migrations/checksums.json",
+    "namePattern": "^(\\d{4})_[a-z0-9_]+\\.sql$",
+    "lockedRef": "origin/main"
+  },
+  "protectedAsk": [
+    ".claude/hooks/",
+    ".claude/settings.json",
+    ".claude/.claude-check.sh",
+    ".git/",
+    ".mcp.json",
+    "scripts/gate.sh",
+    "scripts/verify/lib.sh"
+  ],
+  "outsideRootAllow": [
+    "{tmp}",
+    "{home}/.claude/projects/"
+  ],
+  "readDenied": [
+    "^\\.env(\\..*)?$",
+    "\\.(pem|key|p12|pfx|jks|p8|ppk|keystore|tfstate|tfvars)$",
+    "^id_(rsa|dsa|ecdsa|ed25519)(\\..*)?$",
+    "\\.secret$",
+    "^\\.(npmrc|pypirc|netrc|pgpass|git-credentials|htpasswd)$",
+    "^_netrc$",
+    "^credentials\\.json$",
+    "^service-account.*\\.json$"
+  ],
+  "readAllowed": [
+    "^\\.env\\.(example|sample|template)$"
+  ],
+  "devDatabase": "orbit_dev",
+  "maintenanceDatabases": [
+    "postgres",
+    "template0",
+    "template1"
+  ],
+  "superUsers": [
+    "orbit",
+    "postgres"
+  ],
+  "testDatabasePatterns": [
+    "^orbit_test(_[a-z0-9]+)*$"
+  ],
+  "modules": {
+    "dir": "packages/modules",
+    "scope": "@orbit/"
+  },
+  "measureGate": "ORBIT_MEASURE",
+  "concurrencyTestPattern": "(\\.concurrency\\.test|races?\\.test)\\.[cm]?tsx?$",
+  "ignoreMarker": "content-lint-ignore",
+  "nudge": {
+    "enabled": true
+  },
+  "stopGate": {
+    "lint": true,
+    "maxLintFiles": 50,
+    "timeoutMs": 170000
+  },
+  "session": {
+    "containers": [
+      "orbit-postgres",
+      "orbit-redis"
+    ],
+    "devPorts": [
+      4000,
+      3000
+    ],
+    "probeTimeoutMs": 2500,
+    "dbContainer": "orbit-postgres",
+    "dbUser": "orbit_migrator",
+    "auditDir": "docs/audits"
+  },
+  "gates": {
+    "hooks": [
+      "commit-guard",
+      "file-guard",
+      "db-guard"
+    ],
+    "files": [
+      "commit-guard.mjs",
+      "file-guard.mjs",
+      "db-guard.mjs",
+      "_lib.mjs",
+      "_shell.mjs",
+      "_policy.mjs",
+      "_targets.mjs",
+      "_indirect.mjs",
+      "_psql.mjs",
+      "_paths.mjs",
+      "_manifest.mjs"
+    ]
+  }
+}

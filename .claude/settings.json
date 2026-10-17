@@ -116,41 +116,80 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.mjs\"", "timeout": 20 }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/commit-guard.mjs" }]
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/commit-guard.mjs\" || exit 2",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/db-guard.mjs\" || exit 2",
+            "timeout": 10
+          },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash-nudge.mjs\"", "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/file-guard.mjs\" || exit 2",
+            "timeout": 15
+          }
+        ]
       },
       {
         "matcher": "Bash|PowerShell|Agent|Task",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool-timing.mjs\"", "timeout": 10 }
+        ]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/format-file.mjs" }]
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/format-file.mjs\"", "timeout": 30 },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/content-lint.mjs\"", "timeout": 15 }
+        ]
       },
       {
         "matcher": "Bash|PowerShell|Agent|Task",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool-timing.mjs\"", "timeout": 10 }
+        ]
       }
     ],
     "PostToolUseFailure": [
       {
         "matcher": "Bash|PowerShell|Agent|Task",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/tool-timing.mjs" }]
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool-timing.mjs\"", "timeout": 10 }
+        ]
       }
     ],
     "Notification": [
       {
         "matcher": "permission_prompt|idle_prompt",
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/notify.mjs" }]
+        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs\"", "timeout": 10 }]
       }
     ],
     "Stop": [
       {
-        "hooks": [{ "type": "command", "command": "node .claude/hooks/stop-gate.mjs" }]
+        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-gate.mjs\"", "timeout": 180 }]
       }
     ]
   }

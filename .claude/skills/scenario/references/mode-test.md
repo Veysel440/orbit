@@ -56,7 +56,7 @@ Bu bölüm Orbit için en değerli olan. Her hedef için şu üç kalıbı mutla
 
 ## Çıktı 2: `docs/scenarios/<hedef>/matrix.csv`
 
-Mevcut matris CSV'sinin sütunlarını **aynen** kullan (`references/anchoring.md` → matris yeri; başlık satırını oku). Sütunları bilmeden CSV yazma. Yeni satırlar mevcut runner'a `cat >>` ile eklenebilmeli. Mevcut matriste zaten olan kombinasyonu tekrar yazma; matrise `Grep` at.
+Mevcut matris CSV'sinin sütunlarını **aynen** kullan (`references/anchoring.md` → matris yeri; başlık satırını oku). Sütunları bilmeden CSV yazma. Yeni satırlar mevcut runner'a Edit aracıyla (dosya sonuna) eklenebilmeli — kabukla (`cat >>`) yazma bash-nudge'da engelli. Mevcut matriste zaten olan kombinasyonu tekrar yazma; matrise `Grep` at.
 
 Matris satırı ile `test.md` senaryosu birbirine `SCN-...` ID'siyle bağlanır: CSV'de bir `scenario_id` sütunu yoksa ekleme, onun yerine `test.md`'de "matrix satır N" referansı ver.
 

@@ -34,13 +34,13 @@ git stash list
 **Kimlik kararı:**
 | Durum | Davranış |
 |---|---|
-| `user.name` ya da `user.email` boş | DUR. `SORU: Git kimliği tanımlı değil. Şu komutları çalıştırayım mı? git config user.name "<ad>" · git config user.email "<config'teki allowedEmails[0]>"` |
-| E-posta `blockedDomains`'te (kurum adresi) | DUR. `SORU: Commit kimliği kurum adresi (<e-posta>). Bu repo şahsi hesapla çalışır. git config user.email <allowed> çalıştırayım mı?` |
+| `user.name` ya da `user.email` boş | DUR. `SORU: Git kimliği tanımlı değil. Kendi terminalinde çalıştır: git config user.name "<ad>" · git config user.email "<config'teki allowedEmails[0]>"` (K1: `git config` yazımı commit-guard'da engelli — kimliği kullanıcı ayarlar) |
+| E-posta `blockedDomains`'te (kurum adresi) | DUR. `SORU: Commit kimliği kurum adresi (<e-posta>). Bu repo şahsi hesapla çalışır. Kendi terminalinde: git config user.email <allowed>` |
 | E-posta `allowedEmails`'te değil | DUR. Aynı soru, mevcut ve beklenen adresi göster. |
 | `noreply`, `bot`, `ci`, `github-actions`, `claude`, `anthropic` içeren adres | DUR. Aynı soru. |
 | İzinli adres | Devam. Raporda `Kimlik: Veysel Tülü <veysel.tulu20@gmail.com>` satırı. |
 
-Asla `git config --global` çalıştırma (settings.json zaten yasaklar); yalnızca repo-yerel `git config user.*`, o da kullanıcı onayından sonra.
+`git config` ile hiçbir şey YAZMA (yerel ya da global; K1 commit-guard engeller) — yalnızca okuma (`git config user.email`, `--get`). Kimlik değişikliği kullanıcıya aittir.
 
 **Dal kararı:**
 - `requireBranchConfirmOnMain: true` ise ve dal `main`/`master`/`production` ise DUR: `SORU: Doğrudan korumalı 'main' dalındasın. Bu commit'i yeni bir feature branch'e mi taşıyayım (git switch -c <ad>), yoksa bilinçli olarak main'e mi atıyorsun?`
@@ -64,7 +64,7 @@ config'teki `forbiddenPaths` (dosya adına uygulanır; `.env`, anahtar/sertifika
 **Satır içeriği — eklenen (`+`) satırlarda:**
 - `-----BEGIN … PRIVATE KEY-----`
 - `ghp_`, `github_pat_`, `sk_live_`, `sk_test_`, `AKIA…`, `xox[baprs]-…`
-- `*_SECRET` / `*_PASSWORD` / `*_TOKEN` / `*_API_KEY` = ya da : ardında 16+ karakterlik, rakam+harf içeren gerçek görünen değer (config `secretPatterns`; `placeholderValues` — `change-me`, `xxx`, `<…>`, `${…}` — güvenli)
+- `*_SECRET` / `*_PASSWORD` / `*_TOKEN` / `*_API_KEY` = ya da : ardında ≥ 8 karakterlik, rakam+harf içeren gerçek görünen değer (config `secretPatterns`; `placeholderValues` — `change-me`, `xxx`, `<…>`, `${…}` — güvenli)
 - `postgres://user:pass@<uzak-host>` / `redis://:pass@<uzak-host>` — `localhost`, `127.0.0.1`, docker servis adları (`postgres`, `redis`, `db`) güvenlidir; `orbit_app:orbit_app@localhost:5433` dev sabiti olduğu için geçer
 - Kişisel veri: gerçek e-posta alan adları (`@gmail.com`, `@ethis.tr` vb.) test fixture'ında — evren `*.test`/`*.example` kullanmalı
 - `console.log(token)`, `logger.*(…secret…)`, `Authorization:` başlığını basan log
@@ -205,9 +205,9 @@ git log -1 --format=%B
 git status --short
 ```
 `git add` ve `git commit` **ayrı Bash çağrılarında** olmalı; aynı çağrıda zincirlenirse kapı engeller (stage'i commit anında doğrular).
-Worktree'de `git -C C:/…/wt …` — yol `C:/` biçiminde ve açık yazılır (MSYS `/c/…` ve `$DEĞİŞKEN`'li yol kapıda
-çözülmez → fail-closed engel, BG-85). `git add --pathspec-from-file=<dosya>` kullanacaksan dosyayı **önceki ayrı bir
-Bash çağrısında** oluştur (aynı komutta oluşturulursa kapının dry-run'ı dosyayı bulamaz).
+Worktree'de `git -C "C:/…/wt" …` — yol açık yazılır; `C:/` biçimi tercih edilir (MSYS `/c/…` K1'den beri çevrilir,
+BG-85; `$DEĞİŞKEN`'li yol çözülmez → fail-closed engel). `git add --pathspec-from-file=<dosya>` kullanacaksan dosyayı
+**önceki ayrı bir Bash çağrısında** oluştur (hook komuttan önce koşar; dosya yoksa engeller, `-` stdin yasak).
 
 Kapı engellerse: stderr'i oku, sebebi düzelt (mesaj/dosya), tekrar dene. Kimlik ya da secret sebebiyle engellendiyse düzeltmeyi kendin yapma, Adım 1/2 protokolüne dön.
 
@@ -234,7 +234,7 @@ biri `packages/db/migrations/` içeriyorsa: "Push senin: `git push` — ardında
 |---|---|---|
 | 1 Karışık diff | ≥2 amaç | Grupla, `SORU:` ile öner, onayda zincirle |
 | 2 Secret sızıntısı | Adım 2 bulgusu | ABORT, unstage, dosya:satır raporu |
-| 3 Kimlik eksik/yanlış | boş, kurum, bot adresi | Commit yok, `SORU:` ile `git config user.*` onayı |
+| 3 Kimlik eksik/yanlış | boş, kurum, bot adresi | Commit yok, `SORU:` ile kullanıcının kendi terminalinde `git config user.*` |
 | 4 Breaking change | public API/sütun kaldırma, uyumsuz değişiklik | `tip(kapsam)!:` + `BREAKING CHANGE:` + göç talimatı |
 | 5 Kırmızı kapı | `scripts/gate.sh` exit 1 (typecheck/lint/format/test/int/rls) | Commit yok, kırmızı adımın son 30 satırı |
 | 6 Korumalı dal | `main` + `requireBranchConfirmOnMain: true` | `SORU:` ile feature branch / bilinçli main teyidi |

@@ -10,7 +10,13 @@ Not: $ARGUMENTS (isteğe bağlı: kapsam ipucu, "böl", ya da plan/ADR referans�
 3. Kapılar tek betikle: bu turda `bash scripts/gate.sh` koştuysa özetini (adım süreleri, unit/int sayıları) not et;
    koşmadıysa çalıştır (`pnpm dev` kapalı; yalnızca docs/** ve *.md değiştiyse `--profile docs` — betik diff'i denetler).
    Kırmızıysa commit yok. Worktree'de orbit_dev denetimleri otomatik ATLANDI (ana ağaçta koşar).
-   Git yolu `git -C C:/…` biçiminde (MSYS `/c/…` kapıda fail-closed — BG-85); `--pathspec-from-file` dosyası ayrı adımda.
+   Git yolu `git -C "C:/…"` biçiminde (K1: MSYS `/c/…` de çözülür — BG-85); `--pathspec-from-file` dosyası ayrı adımda
+   (aynı komutta oluşturulursa kapı net mesajla engeller; `=-` stdin yasak).
+   **Git kuralları (K1 commit-guard'da mekanik):** `git stash` yok (yalnızca `list`/`show`) · `git merge` yalnızca
+   `--ff-only` · `reset --soft`, `reset <rev>`, `branch -f/-m/-M`, `checkout -B`, `switch -C`, `commit-tree`, `update-ref`,
+   `cherry-pick`, `revert`, `am`, `pull`, `reflog expire`/`gc --prune` yok · `git config` yazma yok (kimlik kullanıcıda) ·
+   `git -c` yalnızca izinli anahtarlarla (`color.*`, `core.quotepath`, `core.autocrlf`, `core.longpaths`, `advice.*`,
+   `log.*`, `i18n.*`) · komut adı düz yazılır (tırnaklı/değişkenli komut adı, `eval`, `env -S`, `| bash` yok).
 4. `commit-crafter` alt-ajanını çağır. Ona ver: diff kapsamı, test sonuçları, bu turdaki review KAPI kararları,
    plan/ADR referansları ve ölçümler (p99, süre), `$ARGUMENTS`.
 5. Ajan `SORU:` ile dönerse soruyu bana aynen ilet; cevabımla ajanı tekrar çağır. Kendin karar verme.

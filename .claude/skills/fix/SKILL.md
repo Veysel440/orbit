@@ -106,9 +106,9 @@ Tur sonu:
 - commit-crafter worktree commit'ini `git -C <worktree> commit` ile atar; commit-guard hedef index'i hook girdisindeki
   `cwd` + `-C` yollarından çözer (BG-43) — ana index'i stage'leme ya da ayrı secret taraması gerekmez. `cd <wt> &&
   git commit`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_INDEX_FILE` kapıda engelli.
-- **Yol biçimi (BG-85 geçici çözümü):** `git -C` yolu `C:/…` biçiminde (MSYS `/c/…` kapıda çözülmez → fail-closed
-  engel); `--pathspec-from-file` dosyası **ayrı bir Bash adımında** oluşturulur (aynı komutta oluşturulursa dry-run
-  dosyayı bulamaz). Ara durumların kapısı worktree'de `bash scripts/gate.sh` (orbit_dev denetimleri otomatik ATLANDI).
+- **Yol biçimi (BG-85, K1'de kapandı):** `git -C` yolu `C:/…` biçiminde tercih edilir (MSYS `/c/…` artık çevrilir;
+  `$DEĞİŞKEN`'li yol çözülmez → fail-closed engel); `--pathspec-from-file` dosyası **ayrı bir Bash adımında**
+  oluşturulur (hook komuttan önce koşar; dosya yoksa engeller). Ara durumların kapısı worktree'de `bash scripts/gate.sh` (orbit_dev denetimleri otomatik ATLANDI).
 
 ## Rapor kartı (her aşamanın sonu)
 

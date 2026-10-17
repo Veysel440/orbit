@@ -16,6 +16,14 @@ gate(){ # gate '<komut>' <beklenen exit> [stderr'de aranan regex] [stderr'de OLM
 echo "Dosyalar:"
 for f in .claude/settings.json .claude/hooks/commit-guard.mjs .claude/hooks/commit-guard.config.json .claude/hooks/commit-guard.test.mjs .claude/hooks/format-file.mjs .claude/hooks/stop-gate.mjs \
          .claude/hooks/tool-timing.mjs .claude/hooks/tool-timing.test.mjs .claude/hooks/notify.mjs .claude/hooks/notify.test.mjs \
+         .claude/hooks/_lib.mjs .claude/hooks/_lib.test.mjs .claude/hooks/guard.config.json .claude/hooks/HOOKS.md \
+         .claude/hooks/file-guard.mjs .claude/hooks/file-guard.test.mjs .claude/hooks/db-guard.mjs .claude/hooks/db-guard.test.mjs \
+         .claude/hooks/bash-nudge.mjs .claude/hooks/bash-nudge.test.mjs .claude/hooks/content-lint.mjs .claude/hooks/content-lint.test.mjs \
+         .claude/hooks/session-start.mjs .claude/hooks/session-start.test.mjs .claude/hooks/commit-guard.hardening.test.mjs \
+         .claude/hooks/_shell.mjs .claude/hooks/_policy.mjs .claude/hooks/commit-guard.short-options.test.mjs \
+         .claude/hooks/file-guard.paths.test.mjs .claude/hooks/stop-gate.test.mjs .claude/hooks/hooks.contract.test.mjs \
+         .claude/hooks/_targets.mjs .claude/hooks/_indirect.mjs .claude/hooks/_psql.mjs .claude/hooks/_paths.mjs .claude/hooks/_manifest.mjs \
+         .claude/hooks/_shell.test.mjs .claude/hooks/_psql.test.mjs .claude/hooks/_indirect.test.mjs \
          .claude/agents/commit-crafter.md .claude/agents/test-architect.md .claude/agents/architect-reviewer.md .claude/agents/security-auditor.md .claude/agents/db-specialist.md \
          .claude/skills/implement-module/SKILL.md .claude/skills/plan-module/SKILL.md .claude/skills/new-migration/SKILL.md .claude/skills/new-migration/references/pg-ddl-guide.md .claude/skills/review/SKILL.md .claude/skills/review/references/cbm-graph.md \
          .claude/skills/write-tests/SKILL.md .claude/skills/write-tests/references/patterns.md .claude/skills/test-audit/SKILL.md .claude/skills/commit/SKILL.md \
@@ -29,6 +37,9 @@ stale=$(grep -rnE "perf-reviewer|security-reviewer|db-architect|test-writer" .cl
 echo "Hook sözdizimi:"; for h in .claude/hooks/*.mjs; do node --check "$h" && echo "  ok  $h" || bad=$((bad+1)); done
 echo "settings.json hook bağları:"; grep -q "commit-guard.mjs" .claude/settings.json && grep -q "stop-gate.mjs" .claude/settings.json && grep -q "format-file.mjs" .claude/settings.json \
   && grep -q "tool-timing.mjs" .claude/settings.json && grep -q "notify.mjs" .claude/settings.json && grep -q '"PostToolUseFailure"' .claude/settings.json && echo "  ok" || { echo "  EKSİK"; bad=$((bad+1)); }
+echo "K1 hook bağları:"; for h in file-guard db-guard bash-nudge content-lint session-start; do grep -q "hooks/$h.mjs" .claude/settings.json && echo "  ok  $h" || { echo "  EKSİK  $h"; bad=$((bad+1)); }; done
+# K1 M5 / BL-210: kapılar mutlak yolla ve `|| exit 2` ile (göreli yol alt dizin cwd'de bulunamaz → exit 1 → sessiz atlama)
+echo "Kapı bağları (mutlak yol + || exit 2):"; for g in commit-guard file-guard db-guard; do grep -qF "\$CLAUDE_PROJECT_DIR/.claude/hooks/$g.mjs\\\" || exit 2" .claude/settings.json && echo "  ok  $g" || { echo "  EKSİK  $g"; bad=$((bad+1)); }; done
 echo "gitignore:"; grep -q "settings.local.json" .gitignore 2>/dev/null && echo "  ok  .claude/settings.local.json ignore'da" || { echo "  EKSİK: echo '.claude/settings.local.json' >> .gitignore"; bad=$((bad+1)); }
 git check-ignore -q .claude/logs/tool-timing.jsonl && echo "  ok  .claude/logs/ ignore'da" || { echo "  EKSİK: .claude/logs/ .gitignore'da değil"; bad=$((bad+1)); }
 git ls-files --error-unmatch .claude/settings.local.json >/dev/null 2>&1 && { echo "  UYARI: settings.local.json git'te takipli → git rm --cached .claude/settings.local.json"; bad=$((bad+1)); } || echo "  ok  settings.local.json takipsiz"
@@ -39,10 +50,15 @@ if [ -z "$tlog" ]; then echo "  HATA mktemp"; bad=$((bad+1))
 elif node --test --test-reporter=tap .claude/hooks/*.test.mjs >"$tlog" 2>&1; then echo "  ok  $(grep -E '^# pass' "$tlog") ($(ls .claude/hooks/*.test.mjs | wc -l | tr -d ' ') dosya)"; ok=$((ok+1))
 else echo "  HATA:"; grep -E "^not ok|^# (pass|fail)" "$tlog"; bad=$((bad+1)); fi
 [ -n "$tlog" ] && rm -f "$tlog"
-echo "Gözlem hook'ları fail-open (bozuk JSON → exit 0, stdout boş):"
-for h in tool-timing notify; do
+echo "Gözlem/UX hook'ları fail-open (bozuk JSON → exit 0, stdout boş):"
+for h in tool-timing notify bash-nudge content-lint session-start stop-gate; do
   out=$(printf '{' | ORBIT_NOTIFY_SILENT=1 node ".claude/hooks/$h.mjs" 2>/dev/null); rc=$?
   if [ "$rc" = 0 ] && [ -z "$out" ]; then echo "  ok  $h"; ok=$((ok+1)); else echo "  HATA $h exit=$rc stdout='$out'"; bad=$((bad+1)); fi
+done
+echo "Kapı hook'ları fail-closed (bozuk JSON → exit 2):"
+for h in commit-guard file-guard; do
+  printf '{' | node ".claude/hooks/$h.mjs" >/dev/null 2>&1; rc=$?
+  if [ "$rc" = 2 ]; then echo "  ok  $h"; ok=$((ok+1)); else echo "  HATA $h exit=$rc (beklenen 2)"; bad=$((bad+1)); fi
 done
 echo "Kapı duman testi (gerçek git, stderr içeriğiyle):"
 gate 'git commit -m "Added stuff."'                                  2 "Conventional Commits"

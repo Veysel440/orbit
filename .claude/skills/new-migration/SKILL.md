@@ -39,8 +39,10 @@ reddeder (BL-177); tek istisna `packages/db/migrations/README.md` "Uygulanmış 
    **ayrı dosya**, ilk satır `-- transaction: false`, **tek ifade**, `IF NOT EXISTS`/`IF EXISTS` ile yeniden
    çalıştırılabilir. Tx içindeki `SET LOCAL` burada geçersiz; dosyaya not düş.
 5. **Checksum kilidi:** her yeni dosya için `packages/db/migrations/checksums.json`'a `"NNNN_<slug>.sql": "<sha256>"`
-   satırı (değer: `pnpm --filter @orbit/db test migration-checksum-lock` kırmızı çıktısındaki dosya tarafı). Kilitli
-   (uygulanmış) bir satırı DEĞİŞTİRME — test bunu ayrı mesajla reddeder.
+   satırı **Edit aracıyla** eklenir (değer: `pnpm --filter @orbit/db test migration-checksum-lock` kırmızı çıktısındaki
+   dosya tarafı). Kilitli (uygulanmış) bir satırı DEĞİŞTİRME — test bunu ayrı mesajla reddeder. K1 file-guard: `origin/main`'deki
+   manifestte olan migration dosyası ve satırı düzenlenemez/silinemez; manifest kabukla yazılamaz; yeni numara kilitlilerin en
+   büyüğünden büyük olmalı.
 
 ## 2. Yeni tablo
 - `id uuid PRIMARY KEY` (UUIDv7 uygulamada), `tenant_id uuid NOT NULL REFERENCES tenants(id)`,

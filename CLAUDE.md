@@ -48,6 +48,8 @@ spesifikasyonları: docs/modules/.
 - Araçlar: dosya okuma/arama Read/Grep/Glob ile; Bash'te `cat`/`sed`/`grep`/`head`/`tail`/`find` yok. Bash yalnızca
   `pnpm`, `docker`, `git`, `node` ve `bash scripts/{gate,verify/*}.sh` / `bash .claude/.claude-check.sh` yürütmek için
   (`.claude/logs/tool-timing.jsonl`'da komutun ilk kelimesi düzeyinde gözlenir).
+- Hook'lar (kapılar, dosya/DB kapısı, yönlendirme, lint, oturum başı): [`.claude/hooks/HOOKS.md`](.claude/hooks/HOOKS.md) — tablo,
+  tehdit modeli, istisnalar. Engel gerekçesini oku, atlatma yolu arama; kapı dosyalarına yazma kullanıcı onayı ister.
 - Emin olmadığın tasarım kararını sorma yerine docs/adr/ oku; yoksa 2-3 seçenek sun, birini öner.
 - Yeni domain event eklediysen docs/events.md'yi güncelle.
 

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { GUARD_CONFIG_URL } from "./_lib.mjs";
 import { handle } from "./db-guard.mjs";
+import { hookEnv } from "./_testenv.mjs";
 
 const gc = JSON.parse(readFileSync(GUARD_CONFIG_URL, "utf8"));
 const run = (command) => handle({ tool_name: "Bash", tool_input: { command } }, gc);
@@ -613,7 +614,7 @@ test("çıkış sözleşmesi: iç hata — ön süzgeç eşleşirse exit 2, eşl
     spawnSync(process.execPath, [hook], {
       input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }),
       encoding: "utf8",
-      env: { ...process.env, ORBIT_HOOK_TEST_FAULT: "throw" },
+      env: hookEnv({ ORBIT_HOOK_TEST_FAULT: "throw" }),
     });
   assert.equal(spawn(`${DEV_RO} "SELECT 1"`).status, 2);
   assert.equal(spawn("echo merhaba").status, 0);

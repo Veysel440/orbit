@@ -113,6 +113,17 @@
       "Read(./**/*.pem)",
       "Read(./**/*.key)",
       "Read(./.claude/settings.local.json)"
+    ],
+    "ask": [
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/.claude/.claude-check.sh)",
+      "Edit(/.git/**)",
+      "Edit(/.mcp.json)",
+      "Edit(/scripts/gate.sh)",
+      "Edit(/scripts/verify/lib.sh)",
+      "Edit(/scripts/gate-unlock.mjs)"
     ]
   },
   "hooks": {

@@ -18,12 +18,13 @@ import { invocation } from "./_psql.mjs";
 import { gitCommand, tokenize } from "./_shell.mjs";
 import { bashTargets } from "./_targets.mjs";
 import { pipelineHeads } from "./bash-nudge.mjs";
+import { hookEnv } from "./_testenv.mjs";
 
 const HOOKS_DIR = fileURLToPath(new URL(".", import.meta.url));
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 
 function runHookProc(file, stdin, fault) {
-  const env = { ...process.env, CLAUDE_PROJECT_DIR: REPO };
+  const env = hookEnv({ CLAUDE_PROJECT_DIR: REPO });
   delete env.ORBIT_HOOK_TEST_FAULT;
   if (fault) env.ORBIT_HOOK_TEST_FAULT = fault;
   const r = spawnSync(process.execPath, [fileURLToPath(new URL(file, import.meta.url))], {
@@ -93,6 +94,34 @@ test("config sözleşmesi: okuma engeli ⊆ yazma engeli; okuma istisnası = yaz
   assert.deepEqual(gc.readAllowed, cgRaw.exemptPaths);
 });
 
+test("korunan yollar settings permissions.ask'te: `Edit(/<yol>)` (K1.1 BL-243 — hook ask moda/oturum onayına bağlı)", () => {
+  // Arrange — tek kaynak guard.config.json protectedAsk; dizin öneki → `/**`; `/` = settings kaynağına göre (proje kökü)
+  const gc = loadGuardConfig();
+  const settings = JSON.parse(readFileSync(new URL("../settings.json", import.meta.url), "utf8"));
+  // asgari küme sabit (K1.1 sec K11-4): iki listeden BİRLİKTE çıkarılan yol da yakalanır; bu dosya korunan yolda
+  const MIN = [
+    ".claude/hooks/",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/.claude-check.sh",
+    ".git/",
+    ".mcp.json",
+    "scripts/gate.sh",
+    "scripts/verify/lib.sh",
+  ];
+  // Act — çift yönlü (K1.1 arch A1 / sec K11-4): settings'teki her `Edit(` ask kuralı protectedAsk ∪ gateLock.alwaysDeny'dan
+  // türemeli (B: kilit betiği her zaman deny; ask ikinci katman)
+  const repoPaths = [...(gc.protectedAsk ?? []), ...(gc.gateLock?.alwaysDeny ?? [])];
+  const derived = repoPaths.map((p) => `Edit(/${p.endsWith("/") ? `${p}**` : p})`).sort();
+  const editAsk = (settings.permissions?.ask ?? []).filter((r) => r.startsWith("Edit(")).sort();
+  // Assert
+  assert.deepEqual(MIN.filter((p) => !(gc.protectedAsk ?? []).includes(p)), [], "asgari korunan yol protectedAsk'ten çıkmış");
+  assert.ok((gc.gateLock?.alwaysDeny ?? []).includes("scripts/gate-unlock.mjs"), "kilit betiği her zaman deny listesinde");
+  assert.match(gc.gateLock?.marker ?? "", /^\{home\}\//, "işaret repo/Temp dışında, kullanıcı dizininde");
+  assert.ok((gc.gateLock?.maxMinutes ?? 99) <= 15, "kilit en fazla 15 dk");
+  assert.deepEqual(editAsk, derived, "permissions.ask Edit kuralları ↔ korunan yollar eşit değil (eksik ya da bayat kural)");
+});
+
 test("önek eşdeğerliği: beş tüketici aynı öneklerden aynı komuta ulaşır (K1 arch delta 5 MAJOR-E)", () => {
   // Arrange — tek kaynak `_shell.skipPrefix`; bir tüketici ayrışırsa o kapı komutu başka görür
   const PREFIXES = [
@@ -125,6 +154,21 @@ test("kaynak taraması: saf modüller (_shell, _psql, _indirect, _paths, _target
   // Assert
   assert.ok(FORBIDDEN.test(readFileSync(HOOKS_DIR + "_lib.mjs", "utf8")), "pozitif kontrol: _lib.mjs node:fs import eder");
   assert.ok(FORBIDDEN.test(readFileSync(HOOKS_DIR + "file-guard.mjs", "utf8")), "pozitif kontrol: file-guard _lib import eder");
+  assert.deepEqual(offenders, []);
+});
+
+test("kaynak taraması: hook'u alt süreçte koşan her test sahte ev kullanır (K1.1 D2-A2 — gerçek kilit işareti okunmaz)", () => {
+  // Arrange — alt süreç = `spawnSync(process.execPath` / `execFileSync(process.execPath`; ortam `hookEnv(`'den gelmeli
+  const tests = readdirSync(HOOKS_DIR).filter((f) => f.endsWith(".test.mjs"));
+  const spawning = tests.filter((f) => /(spawnSync|execFileSync)\(\s*process\.execPath/.test(readFileSync(HOOKS_DIR + f, "utf8")));
+  // Act — her `env:` ataması hookEnv(…) ile başlamalı; hookEnv'i hiç çağırmayan dosya da ihlal
+  const offenders = spawning.filter((f) => {
+    const src = readFileSync(HOOKS_DIR + f, "utf8");
+    const envs = [...src.matchAll(/\benv\s*[:=]\s*([^,\n]+)/g)].map((m) => m[1].trim());
+    return !src.includes("hookEnv(") || envs.some((e) => /^\{\s*\.\.\.process\.env/.test(e));
+  });
+  // Assert — pozitif kontrol: tarama alt süreç koşan testleri görüyor
+  assert.ok(spawning.includes("file-guard.test.mjs") && spawning.includes("commit-guard.test.mjs"), spawning.join(","));
   assert.deepEqual(offenders, []);
 });
 

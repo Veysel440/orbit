@@ -7,6 +7,8 @@
 //   · kalıntı container (compose dışı redis/postgres) · 4000/3000 dinleniyor (açık kalmış pnpm dev)
 //   · orbit_dev'de bekleyen migration (0007 olayı)
 // `compact` sonrası: tur dosyasının yolu + değişmez kurallar (sıkıştırma sonrası bağlam kaybını telafi eder).
+// K1.1 tespit katmanı: kapı kilidi AÇIK → bitiş saatli satır; KAPALI + korunan yolda git değişikliği → yüksek sesli uyarı
+// (bağlam + kullanıcıya systemMessage + notify sesi); kilitli migration'da git değişikliği → kilitten bağımsız uyarı (S13).
 // FAIL-OPEN, her sonda zaman sınırı (guard.config.json session.probeTimeoutMs). Yazma yapmaz; DB'ye yalnızca SELECT.
 // Testler: session-start.test.mjs (collect/render saf, io sahte).
 import { execFileSync } from "node:child_process";
@@ -15,7 +17,19 @@ import { connect } from "node:net";
 import { join, relative, resolve } from "node:path";
 
 import { loadConfig as loadCommitGuardConfig } from "./_policy.mjs";
-import { isMain, loadGuardConfig, projectRoot, runHook, toPosix } from "./_lib.mjs";
+import {
+  gateLockState,
+  gateWatch,
+  isMain,
+  loadGuardConfig,
+  lockedMigrationPaths,
+  porcelainPaths,
+  projectRoot,
+  protectedStatusArgs,
+  runHook,
+  toPosix,
+} from "./_lib.mjs";
+import { handle as notify } from "./notify.mjs";
 
 /**
  * Config yoksa/eksikse varsayılanlar — tek yerde (K1 arch Y4/m4); değerlerin kaynağı guard.config.json. Kapı dosyası
@@ -40,9 +54,11 @@ export const settingsOf = (gc = {}) => ({
   s: { ...DEFAULTS.session, ...(gc.session ?? {}) },
 });
 
-export function realIo(root, timeoutMs = DEFAULTS.session.probeTimeoutMs) {
+export function realIo(root, timeoutMs = DEFAULTS.session.probeTimeoutMs, gc = {}) {
   return {
     root,
+    lockState: () => gateLockState(gc),
+    notify: (type) => notify({ notification_type: type }, Date.now()),
     run(cmd, args) {
       try {
         return execFileSync(cmd, args, {
@@ -175,6 +191,15 @@ export async function collect(input, io, gc, cg) {
   }
   if (f.source === "compact") f.turnFile = io.latestAudit(resolve(io.root, s.auditDir));
   f.allowedEmails = (cg?.allowedEmails ?? []).map((e) => e.toLowerCase());
+  // K1.1 S13: kilitli migration'lar file-guard'la aynı manifest kaynağından (lockedRef → HEAD → çalışma kopyası)
+  const locked =
+    lockedMigrationPaths(gc, {
+      gitShow: (ref, rel) => io.run("git", ["show", `${ref}:${rel}`]),
+      readFile: (p) => io.read(p),
+      root: io.root,
+    }) ?? [];
+  const changed = io.run("git", protectedStatusArgs(gc, locked));
+  f.gate = gateWatch(io.lockState(), changed === null ? null : porcelainPaths(changed), locked);
   return f;
 }
 
@@ -195,6 +220,7 @@ export function render(f, gc) {
   if (f.email && f.allowedEmails?.length && !f.allowedEmails.includes(f.email))
     warn(`git kimliği izinli değil: ${f.email} — commit atma, kullanıcıya bildir`);
 
+  for (const l of f.gate?.notice?.split("\n") ?? []) warn(l.replace(/^⚠ /, "")); // warn işareti kendisi koyar
   if (f.brokenGates?.length)
     warn(
       `kapı dosyası yok/boş: ${f.brokenGates.join(", ")} — güvenlik kapısı devre dışı olabilir; kullanıcıya bildir, işe başlama`,
@@ -241,8 +267,11 @@ export async function handle(input, deps = {}) {
     }
   }
   const root = projectRoot(input, deps.env);
-  const io = deps.io ?? realIo(root, settingsOf(gc).s.probeTimeoutMs);
-  return { action: "context", text: render(await collect(input, io, gc, cg), gc) };
+  const io = deps.io ?? realIo(root, settingsOf(gc).s.probeTimeoutMs, gc);
+  const f = await collect(input, io, gc, cg);
+  if (f.gate.alarm) io.notify("gate_lock_alarm");
+  const text = render(f, gc);
+  return f.gate.notice ? { action: "context", text, notice: f.gate.notice } : { action: "context", text };
 }
 
 if (isMain(import.meta.url)) runHook("session-start", (input) => handle(input));

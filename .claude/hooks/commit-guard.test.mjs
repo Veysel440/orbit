@@ -3,11 +3,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandDir as resolveRoot } from "./_lib.mjs";
+import { hookEnv } from "./_testenv.mjs";
 import { CONFIG_URL, compileConfig, isForbiddenPath, scanAddedLines } from "./_policy.mjs";
 import { gitCommand, splitSegments, stripHeredocs, tokenize } from "./_shell.mjs";
 import { checkDangerous } from "./_indirect.mjs";
@@ -59,6 +60,8 @@ function fakeIo(over = {}) {
     readFile(abs) {
       return over.files?.[abs] ?? null;
     },
+    // K1.1 (b): kapı kilidi durumu + korunan yollar (sahte; gerçek işaret okunmaz). Verilmezse denetim yok (eski io)
+    ...(over.gate ? { gate: () => over.gate } : {}),
   };
 }
 
@@ -562,7 +565,7 @@ test("BG-43 (gerçek git): worktree'de stage'lenmiş sır hook'tan geçmez", (t)
   const runHook = (command, cwd) =>
     spawnSync(process.execPath, [hook], {
       input: JSON.stringify({ tool_input: { command }, cwd }),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: main },
+      env: hookEnv({ CLAUDE_PROJECT_DIR: main }),
       encoding: "utf8",
     });
   for (const [label, command, cwd] of [
@@ -576,6 +579,62 @@ test("BG-43 (gerçek git): worktree'de stage'lenmiş sır hook'tan geçmez", (t)
   // pozitif kontrol: aynı hook ana repo'nun (temiz) index'ini okuyup geçiriyor
   const clean = runHook('git commit -m "chore(x): y"', main);
   assert.equal(clean.status, 0, clean.stderr);
+});
+
+test("K1.1 (b) (gerçek git, alt süreç, sahte ev = kilit kapalı): stage'de korunan yol → exit 2; korunan yol yok → exit 0", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "cg-k11-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const g = (...a) => execFileSync("git", a, { cwd: tmp, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  g("init", "-q");
+  g("config", "user.name", "cg");
+  g("config", "user.email", cfg.allowedEmails[0]);
+  mkdirSync(join(tmp, ".claude", "hooks"), { recursive: true });
+  writeFileSync(join(tmp, ".claude", "hooks", "x.mjs"), "export const x = 1;\n");
+  writeFileSync(join(tmp, "a.txt"), "a\n");
+  const hook = fileURLToPath(new URL("./commit-guard.mjs", import.meta.url));
+  const commit = () =>
+    spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ tool_input: { command: 'git commit -m "chore(x): y"' }, cwd: tmp }),
+      env: hookEnv({ CLAUDE_PROJECT_DIR: tmp }),
+      encoding: "utf8",
+    });
+  g("add", "a.txt");
+  const ok = commit();
+  assert.equal(ok.status, 0, ok.stderr);
+  g("add", ".claude/hooks/x.mjs");
+  const r = commit();
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /kilit kapalı.*korunan yol.*\.claude\/hooks\/x\.mjs/i);
+});
+
+// K1.1 delta 3 (b) — tespit katmanı: kilit KAPALIYKEN stage'de korunan yol varsa commit engellenir (yalnızca dosya adı)
+test("K1.1 (b): kilit kapalıyken stage'de korunan yol → commit deny; kilit açıkken ya da korunan yol yokken geçer", () => {
+  const PATHS = [".claude/hooks/", ".claude/settings.json", "scripts/gate.sh"];
+  const staged = (names, open) => ({
+    git: { "diff --cached --name-only -z": `${names.join("\0")}\0` },
+    gate: { open, paths: PATHS },
+  });
+  const commit = 'git commit -m "fix(claude): kapıyı sıkılaştır"';
+  for (const names of [[".claude/hooks/file-guard.mjs"], ["apps/api/src/x.ts", ".claude/settings.json"], ["scripts/gate.sh"]])
+    assertBlocked(run(commit, staged(names, false)), /kilit kapalı.*korunan yol/i, names.join(","));
+  // Windows: git yolu büyük/küçük harf farklı verebilir (core.ignorecase)
+  if (process.platform === "win32") assertBlocked(run(commit, staged([".Claude/Hooks/x.mjs"], false)), /korunan yol/i);
+  assertClean(run(commit, staged([".claude/hooks/file-guard.mjs"], true)));
+  assertClean(run(commit, staged(["apps/api/src/x.ts", "docs/audits/a.md", ".claude/hooksx/y"], false)));
+  // `git add` bu denetimi tetiklemez (stage commit anında doğrulanır)
+  assertClean(run("git add .claude/hooks/file-guard.mjs", { gate: { open: false, paths: PATHS } }));
+});
+
+test("K1.1 S13 (b): stage'de kilitli migration → commit deny, kilit AÇIK ya da KAPALI; yeni migration geçer", () => {
+  const LOCKED = ["packages/db/migrations/0001_outbox.sql"];
+  const commit = 'git commit -m "fix(db): migration düzelt"';
+  const staged = (names, open) => ({
+    git: { "diff --cached --name-only -z": `${names.join("\0")}\0` },
+    gate: { open, paths: [".claude/hooks/"], locked: LOCKED },
+  });
+  for (const open of [false, true])
+    assertBlocked(run(commit, staged(["packages/db/migrations/0001_outbox.sql"], open)), /kilitli migration/i, `kilit ${open}`);
+  assertClean(run(commit, staged(["packages/db/migrations/0009_new.sql", "packages/db/migrations/checksums.json"], false)));
 });
 
 // ---------------------------------------------------------------------------

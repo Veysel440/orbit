@@ -38,6 +38,7 @@ const realCtx = (input, tmp) =>
     platform: process.platform,
     env: { CLAUDE_PROJECT_DIR: REPO },
     gitShow: (ref) => (ref === "origin/main" ? MANIFEST_PUSHED : null),
+    lockState: { open: true }, // K1.1: kanonik yol sözleşmesi kilit açıkken (ask); kilitli davranış file-guard.test.mjs
   });
 const decideReal = (tool_name, tool_input, tmp = shortTmp) => {
   const input = { tool_name, tool_input, cwd: REPO };
@@ -152,6 +153,7 @@ const fakeCtx = (input, platform = process.platform) =>
     gitShow: (ref) => (ref === "origin/main" ? MANIFEST_PUSHED : null),
     readFile: () => MANIFEST_PUSHED,
     readdir: fakeReaddir,
+    lockState: { open: true }, // K1.1: eski `ask` sözleşmesi = kapı kilidi açık (kilitli davranış file-guard.test.mjs)
   });
 const decide = (tool_name, tool_input, { cwd = ROOT, platform } = {}) => {
   const input = { tool_name, tool_input, cwd };
@@ -180,13 +182,17 @@ test("komut dizini: göreli kabuk yolu hook girdisi cwd'sine göre çözülür (
   );
 });
 
-test("komut dizini: aynı komutta `cd` sonrası göreli yazma çözülemez → ad kuralları + onay", () => {
+test("komut dizini: `cd` sonrası göreli yazma — eski kural (ad + benzerlik + onay) ve literal cd çözümlerinin en katısı (K1.1 S13)", () => {
   expect([
     [`cd ${MIG} && rm 0001_outbox.sql`, "deny", /kilitli migration/],
-    ["cd .claude && echo x > hooks/a.mjs", "ask", /cd. sonrası/],
+    ["cd .claude && echo x > hooks/a.mjs", "ask", /kapı\/ayar dosyası değişiyor \(\.claude\/hooks\/a\.mjs\)|korunan yola benziyor/],
     ["cd apps/api && cat .env", "deny", /sır dosyası/],
     [`cd ${T} && echo x > ${T}/y.txt`, "allow"],
+    [`cd ${T} && echo x > y.txt`, "ask", /cd. sonrası/],
     ["cd apps/api && cat package.json", "allow"],
+    // çözümlerden biri repo dışı (cd yok), biri kapı dosyası (cd apps/api) — ikisi de onay (kilit açık bağlam)
+    ["cd apps/api && echo x > ../../.claude/settings.json", "ask", /repo dışına|kapı\/ayar|korunan/],
+    ["cd $D && echo x > hooks/a.mjs", "ask", /cd. sonrası/],
   ]);
 });
 

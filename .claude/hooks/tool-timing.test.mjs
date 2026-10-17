@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { firstWord } from "./tool-timing.mjs";
+import { hookEnv } from "./_testenv.mjs";
 
 const SRC = fileURLToPath(new URL("./tool-timing.mjs", import.meta.url));
 
@@ -34,7 +35,7 @@ function sandbox(t) {
     const r = spawnSync(process.execPath, [hook], {
       input: typeof stdin === "string" ? stdin : JSON.stringify(stdin),
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      env: hookEnv(env),
     });
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   };

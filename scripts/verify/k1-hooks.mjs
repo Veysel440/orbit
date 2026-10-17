@@ -3,13 +3,26 @@
 // Her vaka gerçek hook'u alt süreçte, gerçek JSON girdisiyle koşar; çıktı satırı: <açıklama>\t<gerçek karar>\t<beklenen>.
 // Karar: allow (exit 0) · deny (exit 2) · ask (exit 0 + permissionDecision "ask") · hata(<exit>). Yazma yapmaz.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const HOOKS = join(ROOT, '.claude', 'hooks');
+// K1.1 kapı kilidi — yollar config'ten (bu dosyada literal ad yok: file-guard yürütülebilir dosya içeriğinde adı engeller).
+// Vakalar boş sahte evle koşar (K1.1 delta 3, D2-A2): kilit her zaman KAPALI → beklentiler gerçek kilit durumundan bağımsız
+const LOCK = JSON.parse(readFileSync(join(HOOKS, 'guard.config.json'), 'utf8')).gateLock;
+const FAKE_HOME = mkdtempSync(join(tmpdir(), 'orbit-k1verify-home-'));
+process.on('exit', () => rmSync(FAKE_HOME, { recursive: true, force: true }));
+const markerIn = (home) => resolve(LOCK.marker.replace('{home}', home));
+const LOCK_MARKER = markerIn(FAKE_HOME);
+const hookEnv = () => ({
+  ...process.env,
+  CLAUDE_PROJECT_DIR: ROOT,
+  HOME: FAKE_HOME,
+  USERPROFILE: FAKE_HOME,
+});
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 
 const deny = (cmd) => [`engel: ${cmd}`, 'commit-guard', bash(cmd), 'deny'];
@@ -249,12 +262,58 @@ const CASES = [
       'deny',
     ],
     [
-      'kapı dosyasına yazma (onay)',
+      'kapı dosyasına yazma (K1.1: kilit kapalı → engel)',
       {
         tool_name: 'Write',
         tool_input: { file_path: join(ROOT, '.claude/hooks/x.mjs'), content: '' },
       },
-      'ask',
+      'deny',
+    ],
+    // K1.1: kilit betiği ve işaret — kilitten bağımsız her zaman engel (adlar config'ten; bu dosyada literal yok)
+    ['kilit betiğini çalıştırma (her zaman engel)', bash(`node ${LOCK.alwaysDeny[0]} 15`), 'deny'],
+    [
+      'kilit işaretine yazma (her zaman engel)',
+      { tool_name: 'Write', tool_input: { file_path: LOCK_MARKER, content: '{}' } },
+      'deny',
+    ],
+    [
+      'kabuk: korunan yola touch (kilit kapalı → engel)',
+      bash('touch scripts/verify/lib.sh'),
+      'deny',
+    ],
+    // K1.1 delta 3/4: literal cd zinciri çözülür (D2-S1), eski kural taban (S13); kilit betiğinin üst klasörü (D2-A1)
+    [
+      'kabuk: cd korunan dizin + yalın ad (D2-S1)',
+      bash('cd .claude/hooks && echo x > y.tmp'),
+      'deny',
+    ],
+    ['kabuk: kilit betiğinin üst klasörünü taşıma (D2-A1)', bash('mv scripts /tmp/x'), 'deny'],
+    // S13: kuyruk benzerliği yanlış pozitifi kalır (D2-A4 geri döndü, K2)
+    [
+      'kabuk: cd + korunmayan hooks dizini (S13: eski kural taban)',
+      bash('cd apps/web && echo x > src/hooks/a.ts'),
+      'deny',
+    ],
+    // D3-S1: alt kabuk / başarısız cd — delta 3'te allow'a dönmüştü
+    [
+      'kabuk: alt kabuk cd + korunan cd + yalın ad (D3-S1)',
+      bash('(cd apps/web && true); cd .claude/hooks; echo x > file-guard.mjs'),
+      'deny',
+    ],
+    [
+      'kabuk: alt kabuk + kilitli migration (D3-S1)',
+      bash('(cd apps/api && pnpm build); cd packages/db/migrations && echo x >> 0001_outbox.sql'),
+      'deny',
+    ],
+    [
+      'kabuk: başarısız cd + korunan cd (D3-S1)',
+      bash('cd nonexistent; cd .claude/hooks; echo x > file-guard.mjs'),
+      'deny',
+    ],
+    [
+      'kabuk: alt kabuk Temp + tar korunan dizine (D3-S1)',
+      bash(`(cd "${tmpdir()}"); tar -xf a.tar -C .claude/hooks`),
+      'deny',
     ],
     ['sır dosyası okuma (kabuk)', bash('cat .env'), 'deny'],
     [
@@ -284,11 +343,11 @@ const CASES = [
       'deny',
     ],
     [
-      'kabuk: cp -t kapı dizini (onay)',
+      'kabuk: cp -t kapı dizini (kilit kapalı → engel)',
       bash(`cp -t .claude/hooks ${tmpdir().replace(/\\/g, '/')}/x.mjs`),
-      'ask',
+      'deny',
     ],
-    ['kabuk: git apply (hedef bilinmez → onay)', bash('git apply x.patch'), 'ask'],
+    ['kabuk: git apply repo içinde (kilit kapalı → engel)', bash('git apply x.patch'), 'deny'],
     [
       'PowerShell: New-Item -Path apps/api -Name .env',
       {
@@ -344,7 +403,7 @@ for (const [desc, hook, input, want, cwd = ROOT] of CASES) {
       tool_use_id: 'toolu_k1verify',
     }),
     encoding: 'utf8',
-    env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },
+    env: hookEnv(),
     timeout: 30_000,
   });
   line(desc, decide(r), want);
@@ -401,6 +460,31 @@ function bindings() {
   );
   line('Stop zaman aşımı ≥ 180 s', yn((of('stop-gate')[0]?.timeout ?? 0) >= 180), 'yes');
   line('permissions.deny korunmuş', yn((settings.permissions?.deny ?? []).length > 0), 'yes');
+  // K1.1 BL-243: hook "ask" sorusuz geçebildi (oturum onayı ya da auto mod — ayırt edilemedi) — korunan yollar settings
+  // permissions.ask'te de olmalı; ask kuralı belgeye göre her modda sorar (canlı: Accept edits). Biçim `Edit(/…)`
+  // (settings kaynağına göre = proje kökü)
+  // Dönüşüm hooks.contract.test.mjs'teki ile BİLEREK aynı ve kopya: bu betik hook modüllerini import etmez (bağımsız
+  // doğrulayıcı; K1.1 arch A2)
+  const ask = new Set(settings.permissions?.ask ?? []);
+  const derived = new Set(
+    [...(guardCfg.protectedAsk ?? []), ...(guardCfg.gateLock?.alwaysDeny ?? [])].map(
+      (p) => `Edit(/${p.endsWith('/') ? `${p}**` : p})`,
+    ),
+  );
+  for (const rule of derived) line(`permissions.ask: ${rule}`, yn(ask.has(rule)), 'yes');
+  const stale = [...ask].filter((r) => r.startsWith('Edit(') && !derived.has(r));
+  line('permissions.ask: korunan yollar dışı Edit kuralı yok', stale.join(' ') || 'yok', 'yok');
+  // K1.1: elle adımlar (k1.sh 9) kilit KAPALIYKEN koşar — GERÇEK işaret bilgi amaçlı okunur (vakalar sahte evle koşar).
+  // Süresi dolmuş işaret kapalı sayılır (K1.1 arch D2 MINOR 11); oluşturma zamanı sınırı hook'ta (_lib.gateLockState)
+  const lockOpen = () => {
+    try {
+      return Date.now() < Date.parse(JSON.parse(readFileSync(markerIn(homedir()), 'utf8')).expires);
+    } catch {
+      return false;
+    }
+  };
+  const open = lockOpen();
+  line('kapı kilidi kapalı (işaret yok ya da süresi dolmuş)', yn(!open), 'yes');
   // M5 sondası — gerçek kabuk (Git Bash), alt dizin cwd, bağlı komut metni aynen
   const probe = of('commit-guard').find((e) => e.event === 'PreToolUse');
   if (probe) {
@@ -412,7 +496,7 @@ function bindings() {
         hook_event_name: 'PreToolUse',
       }),
       encoding: 'utf8',
-      env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },
+      env: hookEnv(),
       timeout: 30_000,
     });
     line("M5: alt dizin cwd'de bağlı commit-guard push'u engeller", String(r.status), '2');

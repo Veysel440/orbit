@@ -7,7 +7,8 @@
 //      biçimler: `pnpm exec git push`, `git -C . push`, `docker compose -f x down -v`).
 //   2. `git add`   — hassas dosya (basename regex'i), etkileşimli bayrak; adaylar `git add --dry-run`'dan.
 //   3. `git commit` — yasak bayraklar (-a/-i/-o/pathspec/--amend/--no-verify/--author/-C/--fixup/--trailer…),
-//      kimlik (git var GIT_AUTHOR_IDENT), stage'de hassas dosya, eklenen satırlarda secret,
+//      kimlik (git var GIT_AUTHOR_IDENT), stage'de hassas dosya, eklenen satırlarda secret, kapı kilidi kapalıyken
+//      stage'de korunan yol (K1.1 delta 3 tespit katmanı; yalnızca dosya adı),
 //      Conventional Commits mesaj lint'i (heredoc, -F, -m varyantları).
 //   4. `git add` + `git commit` aynı çağrıda → engelle (iki ayrı çağrı).
 //   5. Hedef repo (BG-43): hook girdisi `cwd` + sırayla `git -C` yolları; add/commit ile aynı çağrıda `cd` ya da
@@ -31,7 +32,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { indirectProblems, KNOWN_GIT, PLAIN_SUB } from "./_indirect.mjs";
-import { commandDir, isInside, isMain, runHook } from "./_lib.mjs";
+import {
+  commandDir,
+  gateLockState,
+  isInside,
+  isMain,
+  loadGuardConfig,
+  lockedMigrationPaths,
+  protectedPaths,
+  runHook,
+} from "./_lib.mjs";
 import { escapeRe, isForbiddenPath, loadConfig, lower, scanAddedLines } from "./_policy.mjs";
 import {
   gitCommand,
@@ -330,6 +340,7 @@ export function checkStage(cfg, io, dir) {
     for (const p of staged)
       if (isForbiddenPath(p, cfg))
         problems.push(`Hassas dosya stage'de: ${p} → git reset HEAD -- ${p}`);
+    problems.push(...checkGateLock(staged, io, dir));
   }
   const diff = io.git(
     ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--no-textconv"],
@@ -349,6 +360,37 @@ export function checkStage(cfg, io, dir) {
       ),
     );
   return problems;
+}
+
+/**
+ * K1.1 delta 3 (b) — tespit katmanı: kapı kilidi KAPALIYKEN stage'de kilit kapsamındaki yol (protectedAsk ∪ alwaysDeny)
+ * varsa commit engellenir; yalnızca dosya adına bakar (kabuk ayrıştırmaz — hangi yoldan yazıldığı fark etmez). `io.gate`
+ * yoksa (birim testlerin eski sahte io'su) denetim yok; gerçek io her zaman verir. K1.1 S13: stage'de KİLİTLİ migration
+ * (lockedRef manifesti) → kilit durumundan BAĞIMSIZ engel.
+ */
+function checkGateLock(staged, io, dir) {
+  const gate = io.gate?.(dir);
+  if (!gate) return [];
+  const out = [];
+  const lockedSet = new Set((gate.locked ?? []).map((p) => p.toLowerCase()));
+  const migHits = staged.filter((s) => lockedSet.has(s.toLowerCase()));
+  if (migHits.length)
+    out.push(
+      `Kilitli migration stage'de (${migHits.join(", ")}) — push'lanmış migration düzenlenmez/silinmez: ` +
+        "git reset HEAD -- <dosya>, değişikliği geri al, yeni migration yaz.",
+    );
+  if (gate.open) return out;
+  const prefixes = gate.paths.map((p) => p.toLowerCase());
+  const hits = staged.filter((s) => {
+    const f = s.toLowerCase();
+    return prefixes.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p));
+  });
+  if (hits.length)
+    out.push(
+      `Kapı kilidi: kilit kapalı, stage'de korunan yol (${hits.join(", ")}) — kapı dosyası commit'i kullanıcı kilidi kendi ` +
+        "terminalinden açtıktan sonra atılır; açmadıysan bu değişikliği incele (git diff --cached).",
+    );
+  return out;
 }
 
 /** `stdinBody`: commit segmentinin KENDİ heredoc gövdesi (`-F -`; K1 sec3 S7 — önceki komutun gövdesi değil). */
@@ -510,6 +552,17 @@ export function realIo(root) {
       }
     },
     exists: (abs) => existsSync(abs),
+    // K1.1 (b): okunamazsa (config yok) iç hata → fail-closed (runHook). Kilitli migration listesi hedef repo'dan
+    // (worktree dahil); manifest okunamazsa boş (birincil engel file-guard)
+    gate(dir = root) {
+      const gc = loadGuardConfig();
+      const locked = lockedMigrationPaths(gc, {
+        gitShow: (ref, rel) => this.git(["show", `${ref}:${rel}`], dir),
+        readFile: (p) => this.readFile(p),
+        root: dir,
+      });
+      return { open: gateLockState(gc).open, paths: protectedPaths(gc), locked: locked ?? [] };
+    },
   };
 }
 

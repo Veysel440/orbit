@@ -7,12 +7,26 @@
 // Zaman: guard.config.json stopGate.timeoutMs TOPLAM bütçedir (typecheck + eslint; K1 sec L6) — aşılırsa fail-open
 // (Stop'u kilitlemez); settings.json'da hook timeout ≥ 180 s olmalı (bütçe + süreç açılışı). Değişen dosyalarda eslint
 // (stopGate.lint, en fazla maxLintFiles; eslint bulunamazsa atlanır). İç hata / JSON olmayan girdi: fail-open.
+// K1.1 tespit katmanı (her Stop'ta, stop_hook_active dahil): kapı kilidi AÇIK → bitiş saatli satır (systemMessage);
+// KAPALI + korunan yolda git değişikliği → yüksek sesli uyarı (satır + notify sesi); kilitli migration'da git değişikliği →
+// kilitten bağımsız yüksek sesli uyarı (K1.1 S13). Kırmızı kapıda uyarı block metnine eklenir.
 import { execFileSync, execSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { isMain, loadGuardConfig, projectRoot, runHook } from "./_lib.mjs";
+import {
+  gateLockState,
+  gateWatch,
+  isMain,
+  loadGuardConfig,
+  lockedMigrationPaths,
+  porcelainPaths,
+  projectRoot,
+  protectedStatusArgs,
+  runHook,
+} from "./_lib.mjs";
+import { handle as notify } from "./notify.mjs";
 
 export const STOP_DEFAULTS = { lint: true, maxLintFiles: 50, timeoutMs: 170_000 };
 const MAX_BUFFER = 16 * 1024 * 1024;
@@ -48,9 +62,41 @@ function eslintBin(root) {
   }
 }
 
+const git = (root, args) => {
+  try {
+    return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return null;
+  }
+};
+
+/** Kilit kapsamındaki yollarda (+ kilitli migration'lar) git değişikliği; git okunamazsa null. */
+function protectedChanges(root, gc, locked = []) {
+  const out = git(root, protectedStatusArgs(gc, locked));
+  return out === null ? null : porcelainPaths(out);
+}
+
+/** Kilitli migration yolları (file-guard'la aynı manifest kaynağı); okunamazsa null. */
+const lockedMigrations = (root, gc) =>
+  lockedMigrationPaths(gc, {
+    gitShow: (ref, rel) => git(root, ["show", `${ref}:${rel}`]),
+    readFile: (p) => {
+      try {
+        return readFileSync(p, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    root,
+  });
+
 export const realDeps = () => ({
   changedTs,
   eslintBin,
+  lockState: (gc) => gateLockState(gc),
+  protectedChanges,
+  lockedMigrations,
+  notify: (type) => notify({ notification_type: type }, Date.now()),
   exists: existsSync,
   now: () => Date.now(),
   typecheck: (root, timeout) =>
@@ -67,9 +113,19 @@ export const realDeps = () => ({
 });
 
 export function handle(input, deps = realDeps(), gc = loadGuardConfig()) {
+  const root = projectRoot(input, deps.env);
+  const locked = deps.lockedMigrations(root, gc) ?? [];
+  const watch = gateWatch(deps.lockState(gc), deps.protectedChanges(root, gc, locked), locked);
+  if (watch.alarm) deps.notify("gate_lock_alarm");
+  const result = typecheckGate(input, deps, gc, root);
+  if (!watch.notice) return result;
+  if (result.action === "block") return { ...result, text: `${watch.notice}\n${result.text}` };
+  return { action: "notice", text: watch.notice };
+}
+
+function typecheckGate(input, deps, gc, root) {
   if (input?.stop_hook_active) return { action: "allow" };
   const cfg = { ...STOP_DEFAULTS, ...(gc?.stopGate ?? {}) };
-  const root = projectRoot(input, deps.env);
   const changed = deps.changedTs(root);
   if (changed !== null && changed.length === 0) return { action: "allow" };
 

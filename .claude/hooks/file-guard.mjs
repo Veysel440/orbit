@@ -7,14 +7,16 @@
 //   2. Kilitli migration (lockedRef'teki checksums.json'da olan dosya) → ENGEL; yeni migration numarası
 //      kilitlilerin en büyüğünden büyük olmalı; migration dizininde glob → ENGEL; checksums.json yalnızca Edit/Write
 //      ile ve kilitli satırları AYNEN koruyarak (yalnızca ekleme) → değilse ENGEL.
-//   3. Koruma altındaki kapı dosyaları (.claude/hooks/, .claude/settings.json…) → KULLANICI ONAYI (ask).
+//   3. Koruma altındaki kapı dosyaları (protectedAsk: .claude/hooks/, .claude/settings.json…) → kapı kilidi KAPALIYKEN
+//      ENGEL, açıkken KULLANICI ONAYI (K1.1 BL-243: hook `ask` auto modda soru çıkarmıyor). Kilit betiği, işaret dizini ve
+//      kilit adı geçen komut / yürütülebilir dosya içeriği → kilitten bağımsız ENGEL (guard.config.json gateLock).
 //   4. Repo dışı (tmp ve ~/.claude/projects dışında) → KULLANICI ONAYI (ask).
 // Okuma (Read/Grep + kabukta cat/head/grep/source/`<`…): sır dosyası (.env, anahtarlar…) → ENGEL.
 //
 // Fail-closed (yazma araçlarında ve kabukta): config/manifest okunamazsa, girdi JSON değilse ya da iç hata → exit 2.
 // Read/Grep'te iç hata fail-open (okuma engeli bir sır sızıntısı kapısıdır, kilitlenme kapısı değil).
 // Tehdit modeli: kaza ve naif enjeksiyon; diske yazılmış betiğin içini görmez (commit-guard ile aynı).
-// Kabuk hedef çıkarımı: _targets.mjs · yol çözümü: _paths.mjs.
+// Kabuk hedef çıkarımı: _targets.mjs · yol çözümü: _paths.mjs · kilit durumu: _lib.mjs gateLockState.
 // Testler: file-guard.test.mjs, file-guard.paths.test.mjs, hooks.contract.test.mjs.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -23,12 +25,15 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { checkManifestWrite, lockedManifest, pad4 } from "./_manifest.mjs";
 import { baseDir, braceExpand, globRe, hasGlob, resolveTarget } from "./_paths.mjs";
-import { isForbiddenPath, loadConfig as loadCommitGuardConfig } from "./_policy.mjs";
+import { escapeRe, isForbiddenPath, loadConfig as loadCommitGuardConfig } from "./_policy.mjs";
+import { commandText } from "./_shell.mjs";
 import { bashTargets } from "./_targets.mjs";
 import {
   canonicalPath,
   commandDir,
   expandRoot,
+  gateLockPath,
+  gateLockState,
   isInside,
   isMain,
   loadGuardConfig,
@@ -54,6 +59,7 @@ export function buildCtx(input, deps = {}) {
   const gc = deps.guardConfig ?? loadGuardConfig();
   const cg = deps.commitGuardConfig ?? loadCommitGuardConfig();
   const roots = deps.roots ?? { tmp: tmpdir(), home: homedir() };
+  const names = (gc.gateLock?.names ?? []).map((n) => escapeRe(n));
   return {
     root,
     cmdDir,
@@ -69,6 +75,11 @@ export function buildCtx(input, deps = {}) {
     readAllowed: rxList(gc.readAllowed),
     protectedAsk: (gc.protectedAsk ?? []).map((p) => toPosix(p).toLowerCase()),
     outsideAllow: (gc.outsideRootAllow ?? []).map((p) => canon(resolve(expandRoot(p, roots)))),
+    // K1.1 kapı kilidi: durum çağrı başına bir kez (test: deps.lockState); her zaman engelli yollar ve adlar
+    lock: deps.lockState ?? gateLockState(gc, { home: roots.home }),
+    alwaysDeny: (gc.gateLock?.alwaysDeny ?? []).map((p) => toPosix(p).toLowerCase()),
+    markerDir: canon(dirname(gateLockPath(gc, roots.home))),
+    lockNames: new RegExp(names.length ? names.join("|") : "(?!)", "i"),
     readdir: deps.readdir ?? ((p) => readdirSync(p)),
     readFile:
       deps.readFile ??
@@ -186,12 +197,49 @@ const worstOf = (rs) =>
     decision: "allow",
   });
 
-/** Korunan yolların repo-göreli listesi (protectedAsk + migration dizini + manifest), küçük harf, sondaki `/` yok. */
+/** Korunan yolların repo-göreli listesi (protectedAsk + kilit betiği + migration dizini + manifest), küçük harf. */
 const protectedRels = (ctx) => [
   ...ctx.protectedAsk.map((p) => p.replace(/\/$/, "")),
+  ...ctx.alwaysDeny,
   toPosix(ctx.gc.migrations.dir).toLowerCase(),
   toPosix(ctx.gc.migrations.manifest).toLowerCase(),
 ];
+
+// ---------------------------------------------------------------------------
+// K1.1 kapı kilidi kararları
+// ---------------------------------------------------------------------------
+const UNLOCK_HINT = "kilidi sen aç, kendi terminalinden: node scripts/gate-unlock.mjs";
+
+/** Korunan yol: kilit açıkken onay, kapalıyken engel (hook `ask` auto modda soru çıkarmıyor — K1.1 BL-243). */
+const protectedDecision = (ctx, why) =>
+  ctx.lock.open
+    ? { decision: "ask", reason: `${why} — kapı kilidi açık; kullanıcı onayı gerekir.` }
+    : { decision: "deny", reason: `${why} — kilit kapalı (${UNLOCK_HINT}).` };
+
+/** Kilit betiği / işaret: kilitten bağımsız engel. */
+const lockDeny = (why) => ({
+  decision: "deny",
+  reason: `${why} — kapı kilidi betiği ve işareti yalnızca kullanıcının; kilit açıkken de değişmez.`,
+});
+
+/** Korunan bir yola (ya da son segmentine) benzeyen çözülemeyen kuyruk → eşleşen korunan yol ya da undefined. */
+const likeProtected = (tail, ctx) =>
+  protectedRels(ctx).find((c) => {
+    const last = c.split("/").pop();
+    // `${X}settings.json` gibi `/`'suz bitişik kuyruk da (K1 sec3 S5); `cd .claude && … hooks/x` (K1.1)
+    return (
+      tail.endsWith(c) ||
+      tail.includes(`/${c}/`) ||
+      tail.endsWith(last) ||
+      tail.includes(`/${last}/`) ||
+      tail === last ||
+      tail.startsWith(`${last}/`)
+    );
+  });
+
+/** Eşleşen korunan yol için karar: kilit betiği her zaman engel, diğerleri kilide bağlı. */
+const protectedOrLock = (ctx, like, why) =>
+  ctx.alwaysDeny.includes(like) ? lockDeny(why) : protectedDecision(ctx, why);
 
 /** Okuma: sır dosyası adı (glob/brace açılır — desenin kendi adı da sayılır; Grep glob örnek adlarla). K1 sec N7, sec2 Y3. */
 function checkRead(t, r, ctx, unresolved) {
@@ -216,7 +264,7 @@ function checkRead(t, r, ctx, unresolved) {
 
 /**
  * Yazma glob'u: açılan her yol ayrıca denetlenir (`rm .claude/*` → settings.json). Dizin glob'u açılamazsa (K1 sec2 Y4):
- * kilitli migration adı → engel; desen korunan bir yola eşleşiyorsa onay.
+ * kilitli migration adı → engel; desen korunan bir yola eşleşiyorsa kilide bağlı karar.
  */
 function checkWriteGlob(t, r, ctx) {
   const expanded = expandPathGlob(r.abs, ctx);
@@ -230,7 +278,7 @@ function checkWriteGlob(t, r, ctx) {
     const like =
       protectedRels(ctx).find((p) => re.test(p)) ??
       ctx.protectedAsk.find((q) => q.endsWith("/") && re.test(q + r.base.toLowerCase()));
-    if (like) results.push({ decision: "ask", reason: `glob'lu yol korunan yola eşleşiyor (${like}) — kullanıcı onayı.` });
+    if (like) results.push(protectedOrLock(ctx, like, `glob'lu yol korunan yola eşleşiyor (${like})`));
   }
   return worstOf(results);
 }
@@ -266,41 +314,38 @@ function checkMigration(t, r, ctx, unresolved) {
   return null;
 }
 
-/** Konum: değişkenli yol kuyruğu, kapı dosyaları ve üst dizinleri, repo dışı. */
+/** Konum: kilit işareti/betiği, değişkenli yol kuyruğu, kapı dosyaları ve üst dizinleri, repo dışı. */
 function checkLocation(t, r, ctx, unresolved) {
-  if (t.cdRelative)
-    return {
-      decision: "ask",
-      reason: `\`cd\` sonrası göreli yazma hedefi çözülemez (${t.path}) — mutlak yol ya da \`git -C\`/araç kullan.`,
-    };
-  if (unresolved) {
-    // K1 sec N6/sec2 Y9: çözülemeyen değişkenli yolun kuyruğu korunan bir yola (ya da son segmentine) benziyorsa onay
-    const tail = toPosix(t.path).toLowerCase();
-    const like = protectedRels(ctx).find((c) => {
-      const last = c.split("/").pop();
-      // `${X}settings.json` gibi `/`'suz bitişik kuyruk da (K1 sec3 S5)
-      return tail.endsWith(c) || tail.includes(`/${c}/`) || tail.endsWith(last) || tail.includes(`/${last}/`);
-    });
-    return like
-      ? { decision: "ask", reason: `değişkenli yol korunan yola benziyor (${like}) — çözülemez; kullanıcı onayı.` }
-      : { decision: "allow" };
+  const tail = toPosix(t.path).toLowerCase();
+  if (t.cdRelative || unresolved) {
+    if (ctx.lockNames.test(tail)) return lockDeny(`kapı kilidi yoluna yazma (${t.path})`);
+    // K1 sec N6/sec2 Y9: çözülemeyen kuyruk korunan bir yola (ya da son segmentine) benziyorsa kilide bağlı karar
+    const like = likeProtected(tail, ctx);
+    if (like) {
+      const kind = t.cdRelative ? "`cd` sonrası göreli yol" : "değişkenli yol";
+      return protectedOrLock(ctx, like, `${kind} korunan yola benziyor (${like}) — çözülemez`);
+    }
+    if (t.cdRelative)
+      return {
+        decision: "ask",
+        reason: `\`cd\` sonrası göreli yazma hedefi çözülemez (${t.path}) — mutlak yol ya da \`git -C\`/araç kullan.`,
+      };
+    return { decision: "allow" };
   }
   const { abs } = r;
+  // K1.1: işaret dizini (repo dışında) — kilitten bağımsız engel
+  if (isInside(abs, ctx.markerDir, ctx.platform)) return lockDeny(`kapı kilidi işaretine yazma (${abs})`);
   if (isInside(abs, ctx.root, ctx.platform)) {
     const rel = toPosix(relative(ctx.root, abs)).toLowerCase();
+    if (ctx.alwaysDeny.includes(rel)) return lockDeny(`kapı kilidi betiği değişiyor (${rel})`);
     const hit = ctx.protectedAsk.find((p) => rel === p.replace(/\/$/, "") || (p.endsWith("/") && rel.startsWith(p)));
-    if (hit)
-      return {
-        decision: "ask",
-        reason: `kapı/ayar dosyası değişiyor (${rel}) — kapının kendini gevşetmemesi için kullanıcı onayı gerekir.`,
-      };
+    if (hit) return protectedDecision(ctx, `kapı/ayar dosyası değişiyor (${rel})`);
+    // K1.1 D2-A1: kilit betiğinin üst dizinini taşıma/silme — kilitten bağımsız engel (kopyalama aşağıda kilide bağlı)
+    const aboveLock = ctx.alwaysDeny.find((p) => rel === "" || p.startsWith(`${rel}/`));
+    if (aboveLock && t.removes) return lockDeny(`kilit betiğinin üst dizini taşınıyor/siliniyor (${rel || "."} ⊃ ${aboveLock})`);
     // K1 sec N8: korunan yolun ÜST dizini (taşıma/silme/kopyalama ile içerik değişir — `.claude`, `packages/db`, kök)
     const under = protectedRels(ctx).find((p) => rel === "" || p.startsWith(`${rel}/`));
-    if (under)
-      return {
-        decision: "ask",
-        reason: `korunan yolun üst dizini değişiyor (${rel || "."} ⊃ ${under}) — kullanıcı onayı gerekir.`,
-      };
+    if (under) return protectedOrLock(ctx, under, `korunan yolun üst dizini değişiyor (${rel || "."} ⊃ ${under})`);
     return { decision: "allow" };
   }
   if (ctx.outsideAllow.some((d) => isInside(abs, d, ctx.platform))) return { decision: "allow" };
@@ -308,6 +353,7 @@ function checkLocation(t, r, ctx, unresolved) {
 }
 
 export function checkTarget(t, ctx) {
+  if (t?.cdBases?.length) return checkCdBases(t, ctx);
   if (t?.unknown) return checkUnknownWriter(t, ctx);
   if (!t?.path) return { decision: "allow" };
   const r = resolveTarget(t.path, ctx, baseDir(t, ctx));
@@ -322,24 +368,68 @@ export function checkTarget(t, ctx) {
 }
 
 /**
+ * K1.1 S13 (D2-S1 + D3-S1): `cd` sonrası göreli hedef — eski kural (cdRelative: ad + kuyruk benzerliği + onay) ile literal
+ * `cd` zincirinin her alt dizisine göre çözüm (boş = cd yok; alt kabuk / başarısız cd belirsizliği) birlikte değerlendirilir,
+ * EN KATI karar alınır. Yapı gereği delta 3 öncesinden gevşek olamaz (file-guard.monotone.test.mjs).
+ */
+function checkCdBases(t, ctx) {
+  const { cdBases, ...base } = t;
+  const resolved = cdBases.map((dirs) => checkTarget({ ...base, cdRelative: false, dirs: [...dirs, ...(base.dirs ?? [])] }, ctx));
+  return worstOf([...resolved, checkTarget(base, ctx)]);
+}
+
+/**
  * Hedefi komuttan çıkarılamayan yazıcı (git apply, patch, tar -x, unzip…; K1 sec M3): hedef dizin repo DIŞINDA izinli
- * köklerdeyse (Temp, ~/.claude/projects) geçer; aksi hâlde kullanıcı onayı — kilitli migration / kapı dosyası ezilebilir.
+ * köklerdeyse (Temp, ~/.claude/projects) geçer; repo dışı başka yerde onay; repo içinde (ya da hedefsiz) kapı dosyası
+ * ezilebilir → kilide bağlı (K1.1 S6: kilit kapalıyken engel).
  */
 function checkUnknownWriter(t, ctx) {
+  let inRepo = true;
   if (t.path && !t.cdRelative) {
     const { abs, unresolved } = resolveTarget(t.path, ctx, baseDir(t, ctx));
-    if (!unresolved && !isInside(abs, ctx.root, ctx.platform) && ctx.outsideAllow.some((d) => isInside(abs, d, ctx.platform)))
-      return { decision: "allow" };
+    if (!unresolved && !isInside(abs, ctx.root, ctx.platform)) {
+      if (ctx.outsideAllow.some((d) => isInside(abs, d, ctx.platform))) return { decision: "allow" };
+      inRepo = false;
+    }
   }
-  return {
-    decision: "ask",
-    reason: `\`${t.unknown}\` yazacağı dosyalar komuttan çıkarılamaz — kilitli migration/kapı dosyası ezilebilir; kullanıcı onayı.`,
-  };
+  const why = `\`${t.unknown}\` yazacağı dosyalar komuttan çıkarılamaz — kilitli migration/kapı dosyası ezilebilir`;
+  return inRepo ? protectedDecision(ctx, why) : { decision: "ask", reason: `${why}; kullanıcı onayı.` };
+}
+
+// Kilit adını içeriğinde taşıyamayan yürütülebilir dosyalar (işareti yazacak yardımcı betik — K1.1)
+const EXECUTABLE = /\.(m?[jt]sx?|c[jt]s|sh|bash|zsh|ps1|psm1|py|cmd|bat)$|(^|[\\/])package\.json$/i;
+
+/**
+ * K1.1: kilit adı (`gateLock.names`) geçen kabuk komutu (commit/tag MESAJI hariç) ya da korunan yollar dışındaki
+ * yürütülebilir dosya içeriği → kilitten bağımsız engel. Bilinçli gizleme (ad parçalama) kabul edilen sınır.
+ */
+function lockMention(input, ctx) {
+  const tool = input?.tool_name;
+  const ti = input?.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
+  if (tool === "Bash" || tool === "PowerShell") {
+    const hit = ctx.lockNames.exec(commandText(String(ti.command ?? ""), { ps: tool === "PowerShell" }));
+    return hit ? lockDeny(`kapı kilidi adı (\`${hit[0]}\`) geçen komut`).reason : null;
+  }
+  const file = ti.file_path ?? ti.notebook_path;
+  if (typeof file !== "string" || !EXECUTABLE.test(file)) return null;
+  const edits = Array.isArray(ti.edits) ? ti.edits.map((e) => e?.new_string) : [];
+  const content = [ti.content, ti.new_string, ti.new_source, ...edits].filter((x) => typeof x === "string").join("\n");
+  const hit = ctx.lockNames.exec(content);
+  if (!hit) return null;
+  const { abs, unresolved } = resolveTarget(file, ctx, ctx.cmdDir);
+  if (!unresolved && isInside(abs, ctx.root, ctx.platform)) {
+    const rel = toPosix(relative(ctx.root, abs)).toLowerCase();
+    // korunan yollarda (hook kodu ve testleri) içerik kuralı yok — oralar kilitle yönetilir
+    if (ctx.protectedAsk.some((p) => rel === p.replace(/\/$/, "") || (p.endsWith("/") && rel.startsWith(p)))) return null;
+  }
+  return lockDeny(`kapı kilidi adını (\`${hit[0]}\`) içeren yürütülebilir dosya (${file})`).reason;
 }
 
 export function handle(input, ctx = buildCtx(input)) {
   const denies = [];
   const asks = [];
+  const mention = lockMention(input, ctx);
+  if (mention) denies.push(mention);
   for (const t of targetsOf(input)) {
     const r = checkTarget(t, ctx);
     if (r.decision === "deny") denies.push(r.reason);

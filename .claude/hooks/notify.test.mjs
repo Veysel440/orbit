@@ -10,6 +10,7 @@ import { isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beepCommand } from "./notify.mjs";
+import { hookEnv } from "./_testenv.mjs";
 
 const SRC = fileURLToPath(new URL("./notify.mjs", import.meta.url));
 
@@ -34,7 +35,7 @@ function sandbox(t) {
     const r = spawnSync(process.execPath, [hook], {
       input: typeof stdin === "string" ? stdin : JSON.stringify(stdin),
       encoding: "utf8",
-      env: { ...process.env, ORBIT_NOTIFY_SILENT: "1", ...env },
+      env: hookEnv({ ORBIT_NOTIFY_SILENT: "1", ...env }),
     });
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   };

@@ -2,7 +2,9 @@
 // Saf (I/O yok), karar vermez. Hedef: { path, mode: "read" | "write", unknown?, cdRelative?, dirs?, removes? }
 //   removes    — hedef silinir/taşınır (rm, mv kaynağı, Remove-Item, git rm/mv): dizinin kendisi korunuyorsa engel (K1 N8)
 //   unknown    — yazacağı dosyalar komuttan çıkarılamayan yazıcı (git apply, tar -x…); path varsa hedef dizin
-//   cdRelative — aynı komutta `cd` sonrası göreli yol (komut dizinine göre çözülemez)
+//   cdRelative — aynı komutta herhangi bir `cd` sonrası göreli yol (eski kural: ad + kuyruk benzerliği + onay)
+//   cdBases    — K1.1 S13: literal `cd` hedeflerinin TÜM alt dizileri (boş = cd yok dahil; alt kabuk / başarısız cd hangi
+//                `cd`'lerin etkili olduğunu belirsiz kılar); file-guard her birini çözer, eski kuralla birlikte en katıyı alır
 //   dirs       — `git -C` yolları (göreli hedef bunlara göre çözülür)
 // Yeni yazıcı: EXTRACTORS tablosuna satır. Tüketen: file-guard. Testler: file-guard.test.mjs, file-guard.paths.test.mjs.
 import { basename, dirname } from "node:path";
@@ -257,6 +259,25 @@ export const EXTRACTORS = {
   ...table("invoke-webrequest iwr invoke-restmethod irm", psWebOut),
 };
 
+const LITERAL_CD = /^(cd|chdir|pushd|set-location|sl|push-location)$/;
+
+/**
+ * K1.1 D2-S1: literal dizin değiştirme hedefi — `cd x`, `cd -P x`, `pushd x`, `Set-Location [-Path|-LiteralPath] x`.
+ * Tek konumsal argüman; değişkenli/glob'lu, `~`, `-`, argümansız, popd/Pop-Location → null (çözülemez).
+ */
+export function literalCdTarget(toks) {
+  const argv = stripPrefix(toks);
+  if (!LITERAL_CD.test(cmdName(argv[0]))) return null;
+  const pos = [];
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (/^-(path|literalpath|lp)$/i.test(a)) pos.push(argv[++i]);
+    else if (a !== "--" && !/^-[PLe@]+$/.test(a)) pos.push(a);
+  }
+  const p = pos.length === 1 ? pos[0] : null;
+  return p && p !== "-" && !p.startsWith("-") && !p.startsWith("~") && !/[$`%*?[{]/.test(p) ? p : null;
+}
+
 /** Kabuk komutunun yazdığı / okuduğu yollar (en iyi çaba; tırnaklar çözülür, değişkenli yollar ham kalır). */
 export function bashTargets(command, { powershell = false } = {}) {
   const out = [];
@@ -265,11 +286,14 @@ export function bashTargets(command, { powershell = false } = {}) {
   const { text, bodies } = prepareCommand(command, { ps: powershell });
   for (const body of commandBodies(text, bodies)) out.push(...bashTargets(body));
   if (DOTNET_WRITE.test(text)) out.push({ path: null, mode: "write", unknown: "[IO.File]::…" });
-  let afterCd = false;
+  let afterCd = false; // herhangi bir dizin değişikliği oldu → eski kural (K1 arch M2)
+  let cds = []; // literal `cd` hedefleri, sırayla; çözülemeyen `cd` sonrası null (yalnızca eski kural)
   for (const seg of withSubstitutions(splitSegments(text, { ps: powershell }), { ps: powershell })) {
     const toks = tokenize(seg.raw, { ps: powershell });
     if (isChdir(toks)) {
       afterCd = true; // sonraki göreli yollar komutun cwd'sine göre çözülemez (K1 arch M2)
+      const lit = chdirPrefix(toks) ? null : literalCdTarget(toks);
+      cds = lit !== null && cds !== null ? [...cds, lit] : null;
       // `env -C x tee y` segmentin kendi hedefi de dizin değişikliğinden sonra (K1 sec5 R5); düz `cd` hedef üretmez
       if (!chdirPrefix(toks)) continue;
     }
@@ -309,8 +333,17 @@ export function bashTargets(command, { powershell = false } = {}) {
     }
     EXTRACTORS[cmd]?.(c);
     if (afterCd)
-      for (const t of out.slice(segStart))
-        if (t.path && !ABS_OR_HOME.test(t.path) && !/[$`%]/.test(t.path)) t.cdRelative = true;
+      for (const t of out.slice(segStart)) {
+        if (!t.path || ABS_OR_HOME.test(t.path) || /[$`%]/.test(t.path)) continue;
+        t.cdRelative = true;
+        if (cds !== null && cds.length <= MAX_CD_CHAIN) t.cdBases = subsequences(cds);
+      }
   }
   return out;
 }
+
+const MAX_CD_CHAIN = 4; // 2^4 = 16 çözüm; üstünde yalnızca eski kural (cdRelative)
+
+/** Dizinin tüm alt dizileri, sıra korunarak (boş dahil). */
+const subsequences = (xs) =>
+  xs.reduce((acc, x) => [...acc, ...acc.map((s) => [...s, x])], [[]]);

@@ -441,6 +441,21 @@ export function quotedSubstitutions(text, { ps = false } = {}) {
 }
 
 /**
+ * Komutun ÇALIŞAN metni (K1.1): hazırlanmış metnin segmentleri (yorumsuz) + mesaj dışı heredoc gövdeleri; commit/tag/notes
+ * MESAJI komut değildir → yalnızca içindeki `"$(…)"` ikameleri. Ad taraması içindir (`.orbit-gate` geçen komut) — commit
+ * mesajında adı geçmek komutu engellemez.
+ */
+export function commandText(command, { ps = false } = {}) {
+  const { text, bodies } = prepareCommand(command, { ps });
+  const parts = [];
+  for (const s of splitSegments(text, { ps })) {
+    const g = gitCommand(tokenize(s.raw, { ps }));
+    parts.push(...(g && MESSAGE_GIT_SUBS.has(g.sub) ? quotedSubstitutions(s.raw, { ps }) : [s.raw]));
+  }
+  return [...parts, ...commandBodies(text, bodies)].join("\n");
+}
+
+/**
  * Segmentler + çift tırnaklı ikamelerin (`"$(…)"`) iç segmentleri, iç içe 4 düzeye kadar (K1 sec6 S6-2: `echo "$(cat .env)"`,
  * `"$(git -C . commit …)"` file-guard ve commit-guard'dan gizleniyordu; db-guard kendi yinelemesini yapar).
  */

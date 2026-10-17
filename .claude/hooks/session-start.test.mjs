@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { GUARD_CONFIG_URL } from "./_lib.mjs";
+import { GUARD_CONFIG_URL, protectedStatusArgs } from "./_lib.mjs";
 import { collect, handle, render } from "./session-start.mjs";
 
 const gc = JSON.parse(readFileSync(GUARD_CONFIG_URL, "utf8"));
@@ -37,8 +37,16 @@ function fakeIo(over = {}) {
     latestAudit: () => over.audit ?? null,
     // kapı dosyası içeriği: yorum/boşluktan ibaret (N20) ya da yok → uyarı; normal modül → sessiz
     read: (p) => (over.brokenGate && p.endsWith(over.brokenGate) ? "// boş\n\n" : over.missingGate && p.endsWith(over.missingGate) ? null : 'import x from "./y.mjs";\n'),
+    // K1.1 tespit katmanı: kilit durumu sahte (gerçek işaret okunmaz); sesli uyarı kaydedilir
+    lockState: () => over.lock ?? { open: false },
+    notify(type) {
+      this.calls.push(`notify ${type}`);
+    },
   };
 }
+const STATUS_KEY = ["git", ...protectedStatusArgs(gc)].join(" ");
+const UNTIL = new Date(2026, 9, 17, 14, 35); // yerel saat
+const ctx = (io) => ({ guardConfig: gc, commitGuardConfig: cg, io, env: { CLAUDE_PROJECT_DIR: ROOT } });
 const text = async (over, source = "startup") => render(await collect({ source }, fakeIo(over), gc, cg), gc);
 
 test("sağlıklı ortam: tek durum satırı, uyarı yok", async () => {
@@ -94,4 +102,38 @@ test("compact: tur dosyası ve değişmez kurallar bağlama eklenir", async () =
 test("handle: context sonucu döner", async () => {
   const r = await handle({ source: "startup" }, { guardConfig: gc, commitGuardConfig: cg, io: fakeIo({}), env: { CLAUDE_PROJECT_DIR: ROOT } });
   assert.equal(r.action, "context");
+  assert.equal(r.notice, undefined, "kilit kapalı + korunan yol temiz → kullanıcıya ek satır yok");
+});
+
+// K1.1 delta 3 — tespit katmanı (kabuk ayrıştırmaz)
+test("K1.1 tespit: kilit AÇIK → bağlamda ve kullanıcıya bitiş saatli satır; alarm değil", async () => {
+  const io = fakeIo({ lock: { open: true, until: UNTIL } });
+  const r = await handle({ source: "startup" }, ctx(io));
+  assert.equal(r.action, "context");
+  assert.match(r.text, /kapı kilidi AÇIK — bitiş 14:35/);
+  assert.match(r.notice, /kapı kilidi AÇIK — bitiş 14:35/);
+  assert.ok(!io.calls.includes("notify gate_lock_alarm"));
+});
+
+test("K1.1 tespit: kilit KAPALI + korunan yolda git değişikliği → yüksek sesli uyarı (bağlam + kullanıcı + notify)", async () => {
+  const io = fakeIo({ runs: { [STATUS_KEY]: "?? .claude/hooks/x.tmp\n M scripts/gate.sh\n" } });
+  const r = await handle({ source: "resume" }, ctx(io));
+  assert.match(r.text, /KAPI KİLİDİ KAPALI.*\.claude\/hooks\/x\.tmp.*scripts\/gate\.sh/);
+  assert.match(r.notice, /KAPI KİLİDİ KAPALI/);
+  assert.doesNotMatch(r.text, /⚠ ⚠/, "uyarı işareti tek");
+  assert.ok(io.calls.includes("notify gate_lock_alarm"), io.calls.join("\n"));
+});
+
+test("K1.1 S13 tespit: kilitli migration değişikliği (lockedRef manifesti) kilit açıkken de uyarı + notify", async () => {
+  const mig = gc.migrations;
+  const SHOW_KEY = `git show ${mig.lockedRef ?? "origin/main"}:${mig.manifest}`;
+  const M = `${mig.dir}/0001_outbox.sql`;
+  const key = ["git", ...protectedStatusArgs(gc, [M])].join(" ");
+  for (const lock of [{ open: false }, { open: true, until: UNTIL }]) {
+    const io = fakeIo({ lock, runs: { [SHOW_KEY]: JSON.stringify({ "0001_outbox.sql": "aa" }), [key]: ` M ${M}\n` } });
+    const r = await handle({ source: "startup" }, ctx(io));
+    assert.match(r.text, /KİLİTLİ MIGRATION değişti: .*0001_outbox\.sql/, r.text);
+    assert.match(r.notice, /KİLİTLİ MIGRATION/);
+    assert.ok(io.calls.includes("notify gate_lock_alarm"), io.calls.join("\n"));
+  }
 });

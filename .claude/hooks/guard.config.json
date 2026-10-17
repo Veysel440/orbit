@@ -1,9 +1,10 @@
 {
   "_doc": {
-    "okuyanlar": "file-guard, db-guard, bash-nudge, content-lint, session-start, stop-gate (_lib.mjs → loadGuardConfig)",
+    "okuyanlar": "file-guard, db-guard, bash-nudge, content-lint, session-start, stop-gate, commit-guard (yalnızca protectedAsk + gateLock; _lib.mjs → loadGuardConfig)",
     "yollar": "Repo köküne göre, '/' ayırıcılı; file-guard kökü ve hedefi kanonik yolla (8.3 kısa ad ↔ uzun ad) karşılaştırır.",
     "migrations": "dir: migration klasörü; manifest: checksums.json; lockedRef: 'kilitli' = bu ref'teki manifestte olan dosyalar (push'lanmış). Ref okunamazsa HEAD, o da olmazsa çalışma kopyası.",
-    "protectedAsk": "Bu öneklere yazma kullanıcı onayı ister (permissionDecision: ask) — kapının kendini gevşetmesini önler (.git/: hook ve config; .mcp.json: sunucu komutu; gate.sh/lib.sh: kapı betikleri).",
+    "protectedAsk": "Kapının kendini gevşetmesini önleyen yollar (.git/: hook ve config; .mcp.json: sunucu komutu; gate.sh/lib.sh: kapı betikleri). Ad tarihsel (K1.1 S9): yazma kapı kilidi KAPALIYKEN deny, AÇIKKEN kullanıcı onayı (ask) — hook ask ve permissions.ask auto modda soru çıkarmıyor (K1.1 canlı testi). settings.json permissions.ask'teki `Edit(/<yol>)` (dizin → `/**`) kuralları bu listenin (∪ gateLock.alwaysDeny) aynasıdır — hooks.contract testi (çift yönlü + asgari küme) ve k1-hooks --bindings denetler.",
+    "gateLock": "K1.1 BL-243 kapı kilidi: protectedAsk yollarına yazma kilit KAPALIYKEN deny, AÇIKKEN ask. Kilidi yalnızca kullanıcı kendi terminalinden açar: `node scripts/gate-unlock.mjs [dk]` (TTY + elle onay; 1–15 dk). marker: işaret (repo/Temp dışı, {home}); açık = düzenli dosya + şimdi < expires + expires − birthtime ≤ min(maxMinutes, 15) (+5 sn saat kayması). alwaysDeny (kilit betiği), onun üst klasörünü taşıma/silme ve işaret dizini kilit durumundan BAĞIMSIZ her zaman deny; names geçen kabuk komutu (commit/tag mesajı hariç) ve korunan yol dışındaki yürütülebilir dosya içeriği de deny (S7: .md serbest). Tespit katmanı (protectedAsk ∪ alwaysDeny): stop-gate/session-start kilit açıkken bitiş satırı, kapalıyken korunan yolda git değişikliği → sesli uyarı; commit-guard kapalıyken stage'de korunan yol → engel; kilitli migration (lockedRef manifesti) değişikliği kilitten BAĞIMSIZ uyarı + stage'de commit engeli (S13). file-guard `cd` sonrası: eski kural taban + literal cd alt dizi çözümlerinin en katısı (S13; file-guard.monotone.test). Kör nokta: .git/ ve gitignore'daki .mcp.json, .claude/settings.local.json git'e görünmez → tespit dışı (yalnızca file-guard deny; K2). Bilinçli gizleme (aynı komutta değişken ataması, adı anmayan arşiv, ad parçalama) kabul edilen sınır.",
     "outsideRootAllow": "Repo dışında onaysız yazılabilen kökler; {tmp} = os.tmpdir(), {home} = kullanıcı dizini.",
     "readDenied/readAllowed": "Dosya ADINA (basename) uygulanır, harf duyarsız; Read/Grep ve kabuk okumaları için.",
     "content-lint": "ignoreMarker içeren satır kural dışı tutulur (bilinçli istisna; gerekçesiyle yaz).",
@@ -23,12 +24,19 @@
   "protectedAsk": [
     ".claude/hooks/",
     ".claude/settings.json",
+    ".claude/settings.local.json",
     ".claude/.claude-check.sh",
     ".git/",
     ".mcp.json",
     "scripts/gate.sh",
     "scripts/verify/lib.sh"
   ],
+  "gateLock": {
+    "marker": "{home}/.orbit-gate/unlock",
+    "maxMinutes": 15,
+    "alwaysDeny": ["scripts/gate-unlock.mjs"],
+    "names": [".orbit-gate", "gate-unlock"]
+  },
   "outsideRootAllow": [
     "{tmp}",
     "{home}/.claude/projects/"

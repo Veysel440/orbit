@@ -12,358 +12,43 @@
 //   4. `git add` + `git commit` aynı çağrıda → engelle (iki ayrı çağrı).
 //   5. Hedef repo (BG-43): hook girdisi `cwd` + sırayla `git -C` yolları; add/commit ile aynı çağrıda `cd` ya da
 //      `--git-dir`/`--work-tree`/`GIT_DIR`/`GIT_INDEX_FILE` → engelle (index çözülemez; `git -C <dizin>` kullan).
+//   6. Dolaylı çalıştırma (K1): tırnaklı/kaçışlı tek kelime (`"git" push`, `reset "--hard"`) çözülmüş hâliyle yeniden
+//      DANGEROUS'tan geçer; değişken / ikame / glob komut adı ya da git alt komutu (`$G push`, `git $(…)`) ve çözülemeyen
+//      alt komut engellenir; bilinmeyen alt komut alias ise engellenir; global `git -c` yalnızca izin listesiyle;
+//      PowerShell: tırnak dışı backtick soyulur, çağrı operatörü yalnızca literal ile, Start-Process/Invoke-Command yok.
+//   7. MSYS yolu (BG-85): Windows'ta `/c/...` → `C:/...` (yalnızca tek harfli sürücü deseni); `-C`, `-F` ve
+//      `--pathspec-from-file` değerlerine uygulanır, ardından tüm denetimler aynen koşar.
 //
-// Fail-closed: config yoksa, hook girdisi JSON değilse, git çıktısı okunamazsa (maxBuffer dahil)
+// Tehdit modeli: kaza ve naif enjeksiyon. Diske yazılmış bir betiğin (`bash x.sh`, `node x.mjs`) İÇİNİ göremez —
+// bu bir emniyet kemeri, kum havuzu değil; asıl sınır settings.json izinleri + push'un kullanıcıda olması.
+//
+// Fail-closed (runHook failClosed): config yoksa, hook girdisi JSON değilse, git çıktısı okunamazsa (maxBuffer dahil)
 // ya da beklenmeyen iç hata olursa exit 2. exit 0 = geç, exit 2 = engelle (stderr ana ajana gösterilir).
-// Kural listeleri: .claude/hooks/commit-guard.config.json · Testler: commit-guard.test.mjs (node --test)
+// Kural listeleri: commit-guard.config.json · Ayrıştırıcı: _shell.mjs · Politika: _policy.mjs
+// Testler: commit-guard.test.mjs, commit-guard.hardening.test.mjs, commit-guard.short-options.test.mjs, hooks.contract.test.mjs
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
-export const CONFIG_URL = new URL(
-  "./commit-guard.config.json",
-  import.meta.url,
-);
+import { indirectProblems, KNOWN_GIT, PLAIN_SUB } from "./_indirect.mjs";
+import { commandDir, isInside, isMain, runHook } from "./_lib.mjs";
+import { escapeRe, isForbiddenPath, loadConfig, lower, scanAddedLines } from "./_policy.mjs";
+import {
+  gitCommand,
+  HD_RE,
+  hdIndexes,
+  MESSAGE_GIT_SUBS,
+  isChdir,
+  normPath,
+  prepareCommand,
+  splitSegments,
+  tokenize,
+  toNativePath,
+  withSubstitutions,
+} from "./_shell.mjs";
+
 const MAX_BUFFER = 64 * 1024 * 1024;
-const HD_MARK = "␟"; // ␟ — heredoc gövdesi işaretçisi (komut metninde geçmesi beklenmeyen, kontrol dışı karakter)
-const HD = (n) => `${HD_MARK}HD${n}${HD_MARK}`;
-const HD_RE = new RegExp(`${HD_MARK}HD(\\d+)${HD_MARK}`);
-const HD_ONLY_RE = new RegExp(`^${HD_MARK}HD\\d+${HD_MARK}$`);
-const IS_WIN = process.platform === "win32";
-
-// ---------------------------------------------------------------------------
-// Config
-// ---------------------------------------------------------------------------
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const lower = (s) => String(s).toLowerCase();
-
-export function compileConfig(j) {
-  const rx = (p, f) => new RegExp(p, f ?? "");
-  return {
-    allowedEmails: (j.allowedEmails ?? []).map(lower),
-    blockedDomains: (j.blockedDomains ?? []).map(lower),
-    botAddress: j.botAddressPattern ? rx(j.botAddressPattern, "i") : null,
-    subjectMax: j.subjectMax ?? 60,
-    bodyMax: j.bodyMax ?? 72,
-    types: j.types ?? [
-      "feat",
-      "fix",
-      "refactor",
-      "perf",
-      "test",
-      "docs",
-      "chore",
-      "build",
-      "ci",
-    ],
-    forbiddenPaths: (j.forbiddenPaths ?? []).map((p) => rx(p, "i")),
-    exemptPaths: (j.exemptPaths ?? []).map((p) => rx(p, "i")),
-    placeholderValues: (j.placeholderValues ?? []).map(lower),
-    exemptValuePrefixes: (j.exemptValuePrefixes ?? []).map(lower),
-    secretPatterns: (j.secretPatterns ?? []).map((s) => ({
-      re: rx(s.pattern, (s.flags ?? "").replace("g", "") + "g"), // satırdaki TÜM eşleşmeler (matchAll)
-      label: s.label,
-      valueGroup: s.valueGroup ?? 0,
-    })),
-    dangerousCommands: (j.dangerousCommands ?? []).map((d) => ({
-      re: rx(d.pattern, d.flags),
-      label: d.label,
-    })),
-  };
-}
-
-export function loadConfig(url = CONFIG_URL) {
-  if (!existsSync(url)) throw new Error(`config yok: ${fileURLToPath(url)}`);
-  return compileConfig(JSON.parse(readFileSync(url, "utf8")));
-}
-
-// ---------------------------------------------------------------------------
-// Komut ayrıştırma (shell'e yakın, tam shell değil)
-// ---------------------------------------------------------------------------
-/** Heredoc gövdelerini komuttan çıkarır; yerine tek satırlık HD işaretçisi koyar. */
-export function stripHeredocs(cmd) {
-  const bodies = [];
-  const re =
-    /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|\)|;|&|\||$)/g;
-  const text = cmd.replace(re, (_m, q, delim, rest, body) => {
-    bodies.push(body);
-    return `<<${q}${delim}${q} ${HD(bodies.length - 1)}${rest}`;
-  });
-  return { text, bodies };
-}
-
-/**
- * Komutu tırnak bilinciyle segmentlere böler (\n ; && || | & ( ) ` $( ayırıcı).
- * `code`: tırnak içi metin boşaltılmış hâli — komut ikamesi ($( ya da `) içeren tırnaklı
- * metin ise kod sayılıp korunur. DANGEROUS regex'leri `code` üzerinde çalışır.
- */
-export function splitSegments(text) {
-  const segs = [];
-  let raw = "";
-  let code = "";
-  let quoted = "";
-  let q = null;
-  const flushQuoted = () => {
-    const keep = /\$\(|`/.test(quoted) ? quoted : "";
-    quoted = "";
-    return keep;
-  };
-  const push = () => {
-    if (raw.trim()) segs.push({ raw, code });
-    raw = "";
-    code = "";
-  };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (q) {
-      if (q === '"' && ch === "\\" && i + 1 < text.length) {
-        raw += ch + text[i + 1];
-        quoted += ch + text[i + 1];
-        i++;
-        continue;
-      }
-      raw += ch;
-      if (ch === q) {
-        q = null;
-        code += flushQuoted() + ch;
-      } else quoted += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      q = ch;
-      raw += ch;
-      code += ch;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < text.length) {
-      raw += ch + text[i + 1];
-      code += ch + text[i + 1];
-      i++;
-      continue;
-    }
-    if (ch === "$" && text[i + 1] === "(") {
-      push();
-      i++;
-      continue;
-    }
-    if (ch === "&" && (text[i - 1] === ">" || text[i + 1] === ">")) {
-      raw += ch; // yönlendirme: 2>&1, &>
-      code += ch;
-      continue;
-    }
-    if ("\n;|&()`".includes(ch)) {
-      push();
-      continue;
-    }
-    raw += ch;
-    code += ch;
-  }
-  if (q) code += flushQuoted(); // kapanmamış tırnak
-  push();
-  return segs;
-}
-
-/** Tek segmenti argv'ye çevirir (tırnaklar çözülür). */
-export function tokenize(raw) {
-  const out = [];
-  let cur = null;
-  const add = (s) => {
-    cur = (cur ?? "") + s;
-  };
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === "'") {
-      let j = raw.indexOf("'", i + 1);
-      if (j < 0) j = raw.length;
-      add(raw.slice(i + 1, j));
-      i = j;
-      continue;
-    }
-    if (ch === '"') {
-      let s = "";
-      i++;
-      while (i < raw.length && raw[i] !== '"') {
-        if (
-          raw[i] === "\\" &&
-          i + 1 < raw.length &&
-          '"\\$`'.includes(raw[i + 1])
-        ) {
-          s += raw[i + 1];
-          i += 2;
-        } else s += raw[i++];
-      }
-      add(s);
-      continue;
-    }
-    if (ch === "\\" && i + 1 < raw.length) {
-      // Shell'e özel karakter kaçışı çözülür; `apps\api\.env` gibi Windows yolu ise ters bölü korunur
-      // (bash'te böyle bir yol zaten çalışmaz; kapı için fail-closed yorum).
-      const n = raw[i + 1];
-      add(/[\s"'$`\\;&|()<>*?[\]#~=%{}!^]/.test(n) ? n : "\\" + n);
-      i++;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (cur !== null) out.push(cur);
-      cur = null;
-      continue;
-    }
-    add(ch);
-  }
-  if (cur !== null) out.push(cur);
-  return out;
-}
-
-const WRAPPERS = new Set([
-  "command",
-  "builtin",
-  "exec",
-  "env",
-  "nice",
-  "time",
-  "nohup",
-  "sudo",
-  "doas",
-  "noglob",
-]);
-const GIT_GLOBAL_WITH_VALUE = new Set([
-  "-C",
-  "-c",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--exec-path",
-  "--super-prefix",
-  "--config-env",
-]);
-
-/** Env atamalarını ve sarmalayıcıları soyar. */
-export function stripPrefix(tokens) {
-  const t = [...tokens];
-  for (;;) {
-    if (!t.length) break;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) {
-      t.shift();
-      continue;
-    }
-    if (WRAPPERS.has(t[0])) {
-      t.shift();
-      if (t[0] === "--") t.shift();
-      continue;
-    }
-    if (t[0] === "timeout") {
-      t.shift();
-      if (/^-/.test(t[0] ?? "")) t.shift();
-      t.shift();
-      continue;
-    }
-    break;
-  }
-  return t;
-}
-
-/** Yönlendirme (`> f`, `2>&1`, `>/dev/null`) ve heredoc (`<<EOF` + gövde işaretçisi) token'larını atar. */
-export function stripRedirections(tokens) {
-  const out = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (/^(\d*[<>]{1,3}|&>|>&)(&\d+)?$/.test(t)) {
-      if (!/&\d+$/.test(t)) i++; // hedef ayrı token
-      continue;
-    }
-    if (/^(\d*[<>]{1,3}|&>)\S+/.test(t) || HD_ONLY_RE.test(t)) continue;
-    out.push(t);
-  }
-  return out;
-}
-
-/**
- * Segment bir git komutuysa { sub, args, chdirs, redirect } döner; değilse null.
- * `chdirs`: sırayla uygulanan `-C` yolları; `redirect`: `--git-dir`/`--work-tree` verildi (hedef index belirsiz).
- */
-export function gitCommand(tokens) {
-  const t = stripRedirections(stripPrefix(tokens));
-  if (!t.length || !/^(.*[\\/])?git(\.exe)?$/i.test(t[0])) return null;
-  const chdirs = [];
-  let redirect = false;
-  let i = 1;
-  while (i < t.length) {
-    const a = t[i];
-    if (GIT_GLOBAL_WITH_VALUE.has(a)) {
-      if (a === "-C") chdirs.push(t[i + 1] ?? "");
-      if (a === "--git-dir" || a === "--work-tree") redirect = true;
-      i += 2;
-      continue;
-    }
-    if (/^(--git-dir|--work-tree)=/.test(a)) redirect = true;
-    if (/^-C.+/.test(a)) chdirs.push(a.slice(2));
-    if (
-      /^(--git-dir|--work-tree|--namespace|--exec-path|--config-env)=/.test(
-        a,
-      ) ||
-      /^-[Cc].+/.test(a) ||
-      /^--?[a-z]/.test(a)
-    ) {
-      i++;
-      continue;
-    }
-    break;
-  }
-  if (i >= t.length) return null;
-  return { sub: t[i].toLowerCase(), args: t.slice(i + 1), chdirs, redirect };
-}
-
-const CD_RE = /^(cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
-
-/** Segment çalışma dizinini değiştiriyor mu (`cd`, `pushd`, `Set-Location` …)? */
-export const isChdir = (tokens) => CD_RE.test(stripPrefix(tokens)[0] ?? "");
-
-// ---------------------------------------------------------------------------
-// Yol / secret yardımcıları
-// ---------------------------------------------------------------------------
-export const normPath = (p) =>
-  String(p)
-    .replace(/^["']|["']$/g, "")
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "");
-
-export function isForbiddenPath(p, cfg) {
-  const base = normPath(p).split("/").filter(Boolean).pop() ?? "";
-  if (!base) return false;
-  return (
-    cfg.forbiddenPaths.some((re) => re.test(base)) &&
-    !cfg.exemptPaths.some((re) => re.test(base))
-  );
-}
-
-/** Muafiyet yalnızca yakalanan DEĞERE bakar: yer tutucu içerir ya da muaf önekle (process.env.) başlar. */
-const isPlaceholder = (val, cfg) => {
-  const v = lower(val);
-  return (
-    cfg.placeholderValues.some((p) => v.includes(p)) ||
-    cfg.exemptValuePrefixes.some((p) => v.startsWith(p))
-  );
-};
-
-/** Eklenen (+) satırlarda secret arar; satır başına tek bulgu, satırdaki TÜM eşleşmeler maskelenir. */
-export function scanAddedLines(lines, cfg) {
-  const problems = [];
-  for (const l of lines) {
-    const labels = [];
-    let masked = l;
-    for (const s of cfg.secretPatterns) {
-      for (const m of l.matchAll(s.re)) {
-        const val = s.valueGroup ? m[s.valueGroup] : null;
-        if (val && isPlaceholder(val, cfg)) continue;
-        if (!labels.includes(s.label)) labels.push(s.label);
-        masked = masked.split(m[0]).join(`${m[0].slice(0, 6)}…***`);
-      }
-    }
-    if (labels.length) problems.push(`Olası ${labels.join(" + ")}: ${masked.length > 90 ? masked.slice(0, 90) + "…" : masked}`);
-  }
-  return problems;
-}
+const GIT_TIMEOUT_MS = 20_000; // settings'teki hook zaman aşımının (30 s) altında
 
 // ---------------------------------------------------------------------------
 // git add
@@ -384,9 +69,34 @@ export function checkAdd(args, cfg, io, dir) {
       problems.push(
         `Hassas dosya stage edilmek üzere: ${a} — .gitignore'a ekle, komuttan çıkar.`,
       );
+  // BG-85: --pathspec-from-file — stdin yasak; dosya komuttan ÖNCE var olmalı (hook komuttan önce koşar); MSYS yolu çevrilir
+  const dryArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const m = /^--pathspec-from-file(?:=(.*))?$/.exec(a);
+    if (!m) {
+      dryArgs.push(a);
+      continue;
+    }
+    const value = m[1] ?? args[++i] ?? "";
+    if (value === "-" || value === "") {
+      problems.push(
+        "`git add --pathspec-from-file=-` (stdin) yasak: yol listesini ayrı adımda bir dosyaya yaz.",
+      );
+      continue;
+    }
+    const native = toNativePath(value);
+    if (!io.exists(resolve(dir, native))) {
+      problems.push(
+        `\`--pathspec-from-file=${value}\`: dosya yok — hook komuttan önce koşar; listeyi AYRI bir adımda oluştur, sonra \`git add\`.`,
+      );
+      continue;
+    }
+    dryArgs.push(`--pathspec-from-file=${native}`);
+  }
   if (problems.length) return problems;
 
-  const dry = io.git(["add", "--dry-run", ...args], dir);
+  const dry = io.git(["add", "--dry-run", ...dryArgs], dir);
   if (dry === null)
     return [
       "`git add --dry-run` başarısız (pathspec eşleşmedi, dosya ignore'da ya da git hatası) — komutun kendisi de başarısız olurdu; kapı fail-closed.",
@@ -472,14 +182,20 @@ export function parseCommitArgs(args) {
     }
   };
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
+    // K1 sec N4: seçenekte bash kaçışı çözülür (`--no-veri\fy` ≡ `--no-verify`); yol argümanında ters bölü korunur
+    const a = args[i].startsWith("-") ? args[i].replace(/\\(.)/g, "$1") : args[i];
     if (a === "--") {
       positional.push(...args.slice(i + 1));
       break;
     }
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
-      const name = eq < 0 ? a : a.slice(0, eq);
+      const given = eq < 0 ? a : a.slice(0, eq);
+      // git uzun seçenek kısaltmasını kabul eder (`--amen` ≡ `--amend`): yasaklı birinin öneki ise o yasaklı sayılır
+      const name =
+        COMMIT_FORBIDDEN_LONG[given] || given.length < 4
+          ? given
+          : (Object.keys(COMMIT_FORBIDDEN_LONG).find((f) => f.startsWith(given)) ?? given);
       const inline = eq < 0 ? null : a.slice(eq + 1);
       if (COMMIT_FORBIDDEN_LONG[name])
         forbid(name, COMMIT_FORBIDDEN_LONG[name]);
@@ -525,12 +241,8 @@ function readMessageFile(file, cfg, io, dir) {
   if (top === null)
     return { error: `\`-F ${file}\`: komut dizini bir git deposu değil.` };
   const root = resolve(top.trim());
-  const abs = resolve(dir, file);
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  const inside = IS_WIN
-    ? abs.toLowerCase().startsWith(prefix.toLowerCase())
-    : abs.startsWith(prefix);
-  if (!inside || isForbiddenPath(abs, cfg))
+  const abs = resolve(dir, toNativePath(file));
+  if (abs === root || !isInside(abs, root) || isForbiddenPath(abs, cfg))
     return {
       error: `\`-F ${file}\`: yalnızca repo içi, hassas olmayan bir mesaj dosyası okunabilir.`,
     };
@@ -639,17 +351,18 @@ export function checkStage(cfg, io, dir) {
   return problems;
 }
 
-export function checkCommit(args, bodies, cfg, io, dir) {
+/** `stdinBody`: commit segmentinin KENDİ heredoc gövdesi (`-F -`; K1 sec3 S7 — önceki komutun gövdesi değil). */
+export function checkCommit(args, bodies, cfg, io, dir, stdinBody = bodies[0]) {
   const parsed = parseCommitArgs(args);
   const problems = [...parsed.problems];
   let msg = null;
   if (parsed.file !== null) {
     if (parsed.file === "-") {
-      if (!bodies.length)
+      if (stdinBody === undefined || stdinBody === null)
         problems.push(
           "`-F -`: stdin'den mesaj ama heredoc yok — `<<'EOF' … EOF` kullan.",
         );
-      else msg = bodies[0];
+      else msg = stdinBody;
     } else {
       const r = readMessageFile(parsed.file, cfg, io, dir);
       if (r.error) problems.push(r.error);
@@ -670,24 +383,35 @@ export function checkCommit(args, bodies, cfg, io, dir) {
 // ---------------------------------------------------------------------------
 // Değerlendirme
 // ---------------------------------------------------------------------------
-export function checkDangerous(code, cfg) {
-  return cfg.dangerousCommands
-    .filter((d) => d.re.test(code))
-    .map((d) => `Tehlikeli/dolaylı komut: ${d.label}.`);
-}
+// Dolaylı çalıştırma denetimleri (checkDangerous, checkQuoted*, psStripEscapes, checkPowerShell, checkGit*, KNOWN_GIT)
+// _indirect.mjs'te (K1 arch M2).
 
 /**
  * Hook girdisini değerlendirir; problem listesi döner (boş = geç).
  * `root`: komutun çalıştığı dizin (resolveRoot); her git komutunun hedefi = root + sırayla `-C` yolları (BG-43).
  */
 export function evaluate(input, cfg, io, root) {
-  const cmd = String(input?.tool_input?.command ?? "").replace(/\r\n?/g, "\n");
-  if (!cmd.trim()) return [];
-  const { text, bodies } = stripHeredocs(cmd);
-  const segs = splitSegments(text);
-  const problems = checkDangerous(segs.map((s) => s.code).join("\n"), cfg);
-  const tokenized = segs.map((s) => tokenize(s.raw));
-  const gits = tokenized.map(gitCommand).filter(Boolean);
+  // K1 sec2 Y2 / sec3 F2 / arch5 F: tek ön işleme girişi (PowerShell'de heredoc ve `\⏎` yok, `\` kaçış değil)
+  const sh = { ps: input?.tool_name === "PowerShell" };
+  const { text, bodies, quoted } = prepareCommand(input?.tool_input?.command, sh);
+  if (!text.trim()) return [];
+  const segs = withSubstitutions(splitSegments(text, sh), sh); // `"$(git … commit …)"` da (K1 sec6 S6-2)
+  const tokenized = segs.map((s) => tokenize(s.raw, sh));
+  const entries = segs.map((s, k) => ({ g: gitCommand(tokenized[k]), raw: s.raw })).filter((e) => e.g);
+  const gits = entries.map((e) => e.g);
+  // dolaylı çalıştırma (DANGEROUS, heredoc gövdeleri, tırnaklı kelime, komut adı, PowerShell, git -c/kısaltma/alt komut)
+  const problems = indirectProblems({ text, segs, bodies, gits, cfg, sh });
+  problems.push(...checkMessageHeredocs(entries, bodies, quoted));
+  problems.push(...checkCheckoutPaths(entries, io, root));
+  const dirOf = (g) => gitDir(g, root);
+  for (const g of gits) {
+    if (KNOWN_GIT.has(g.sub) || !PLAIN_SUB.test(g.sub)) continue;
+    const alias = io.git(["config", "--get", `alias.${g.sub}`], dirOf(g));
+    if (alias !== null && alias.trim())
+      problems.push(
+        `git alias'ı \`git ${g.sub}\` kapıdan geçmez (alias gövdesi denetlenemez) — komutu açık yaz.`,
+      );
+  }
   const adds = gits.filter((g) => g.sub === "add");
   const commits = gits.filter((g) => g.sub === "commit");
   if (adds.length && commits.length)
@@ -704,11 +428,62 @@ export function evaluate(input, cfg, io, root) {
     problems.push(
       "`--git-dir`/`--work-tree` ile `git add/commit` yasak — kapı başka bir index'i tarar; `git -C <dizin>` kullan.",
     );
-  const dirOf = (g) => g.chdirs.reduce((d, c) => resolve(d, c), root);
   for (const g of adds) problems.push(...checkAdd(g.args, cfg, io, dirOf(g)));
-  for (const g of commits)
-    problems.push(...checkCommit(g.args, bodies, cfg, io, dirOf(g)));
+  for (const e of entries.filter((x) => x.g.sub === "commit")) {
+    const own = hdIndexes(e.raw);
+    problems.push(...checkCommit(e.g.args, bodies, cfg, io, dirOf(e.g), own.length ? bodies[own[0]] : null));
+  }
   return [...new Set(problems)];
+}
+
+/** git komutunun hedef dizini: çalışma dizini + sırayla `-C` yolları (BG-43; tek kaynak, K1 arch delta 4 MINOR-D). */
+const gitDir = (g, root) => g.chdirs.reduce((d, c) => resolve(d, toNativePath(c)), root);
+
+
+/** K1 sec3 F1: mesaj heredoc'unda tırnaksız ayraç → bash gövdede `$(…)`/`` ` ``/`${…}` çalıştırır (kapılar görmez). */
+export function checkMessageHeredocs(entries, bodies, quoted) {
+  const out = [];
+  for (const e of entries)
+    if (MESSAGE_GIT_SUBS.has(e.g.sub))
+      for (const n of hdIndexes(e.raw))
+        if (!quoted[n] && /`|\$\(|\$\{/.test(bodies[n] ?? ""))
+          out.push(
+            "Commit mesajı heredoc'unda tırnaksız ayraç + komut/değişken ikamesi — bash çalıştırır; ayracı tırnakla yaz (`<<'EOF'`).",
+          );
+  return out;
+}
+
+/**
+ * K1 sec3 F4: `--`'suz `git checkout <yol>` ve `git checkout <ref> <yol>` çalışma ağacını ezer (`-- .` ile aynı etki).
+ * Dal değiştirme biçimleri (`-b`, `-B`, `--track`, `--detach`, `--orphan`) serbest; tek argüman ref değilse yol sayılır.
+ * K1 sec4 M1/L1: `-` (= `@{-1}`) konumsal sayılır (`checkout - <yol>` ezer); `--pathspec-from-file` yol listesidir; yalnızca
+ * `origin/X` olarak var olan X çalışma ağacında yol da ise git DWIM yapmaz, yolu geri yükler.
+ */
+export function checkCheckoutPaths(entries, io, root) {
+  const out = [];
+  const deny = (what) =>
+    out.push(`git checkout <yol> (\`--\`'suz: ${what}) çalışma ağacını ezer — yalnızca dal değiştir; dosya geri yükleme kullanıcıya ait.`);
+  for (const { g } of entries) {
+    if (g.sub !== "checkout" || g.args.includes("--")) continue; // `--` biçimi config kuralında
+    // git uzun seçenek öneki (`--pathspec-fr=`) de (K1 sec5: N4 emsali)
+    const pathspecFile = (a) => {
+      const name = a.split("=")[0];
+      return name.length >= "--pathspec-fr".length && "--pathspec-from-file".startsWith(name);
+    };
+    if (g.args.some(pathspecFile)) {
+      deny("--pathspec-from-file");
+      continue;
+    }
+    if (g.args.some((a) => /^(-[bB]|--track|-t|--detach|--orphan)$/.test(a) || /^-[a-zA-Z]*[bB]$/.test(a))) continue;
+    const pos = g.args.filter((a) => a === "-" || !a.startsWith("-"));
+    if (!pos.length) continue;
+    const dir = gitDir(g, root);
+    const verify = (r) => io.git(["rev-parse", "--verify", "-q", `${r}^{commit}`], dir) !== null;
+    const ref = pos[0] === "-" ? "@{-1}" : pos[0];
+    const isRef = verify(ref) || (verify(`origin/${ref}`) && !io.exists(resolve(dir, ref)));
+    if (pos.length >= 2 || !isRef) deny(pos.join(" "));
+  }
+  return out;
 }
 
 export function realIo(root) {
@@ -720,6 +495,8 @@ export function realIo(root) {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
           maxBuffer: MAX_BUFFER,
+          // hook zaman aşımı (30 s) ENGEL değil geçiştir — takılan git iç sınırda null → fail-closed yollar (K1 S7 okuması)
+          timeout: GIT_TIMEOUT_MS,
         });
       } catch {
         return null;
@@ -732,47 +509,16 @@ export function realIo(root) {
         return null;
       }
     },
+    exists: (abs) => existsSync(abs),
   };
 }
 
-/** Komutun çalıştığı dizin: hook girdisindeki `cwd` önce (worktree'de açılmış kabuk), sonra proje kökü (BG-43). */
-export function resolveRoot(input) {
-  return resolve(input?.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
-}
-
-function fail(lines) {
-  process.stderr.write(
-    "[commit-guard] ENGELLENDİ\n" +
-      lines.map((p) => " - " + p).join("\n") +
-      "\n",
-  );
-  process.exit(2);
-}
-
-async function main() {
-  process.on("uncaughtException", (e) =>
-    fail([`iç hata (fail-closed): ${e?.stack ?? e}`]),
-  );
-  process.on("unhandledRejection", (e) =>
-    fail([`iç hata (fail-closed): ${e}`]),
-  );
-  let raw = "";
-  for await (const c of process.stdin) raw += c;
-  let input;
-  try {
-    input = JSON.parse(raw);
-  } catch {
-    fail(["hook girdisi JSON değil (fail-closed)."]);
-  }
-  const root = resolveRoot(input);
-  const cfg = loadConfig();
+/** Hook girdisi → karar. Kök: komutun çalıştığı dizin (`_lib.commandDir`: girdi cwd → proje kökü; BG-43). */
+export function handle(input, cfg = loadConfig()) {
+  const root = commandDir(input);
   const problems = evaluate(input, cfg, realIo(root), root);
-  if (problems.length) fail(problems);
-  process.exit(0);
+  return problems.length ? { action: "deny", reasons: problems } : { action: "allow" };
 }
 
-const isMain =
-  process.argv[1] &&
-  resolve(process.argv[1]).toLowerCase() ===
-    fileURLToPath(import.meta.url).toLowerCase();
-if (isMain) main();
+// Kapı: config yok, girdi JSON değil, git çıktısı okunamaz ya da iç hata → exit 2 (fail-closed, K1 arch Y3)
+if (isMain(import.meta.url)) runHook("commit-guard", (input) => handle(input), { failClosed: () => true });

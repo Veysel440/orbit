@@ -7,21 +7,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  CONFIG_URL,
-  checkDangerous,
-  compileConfig,
-  evaluate,
-  gitCommand,
-  isForbiddenPath,
-  lintMessage,
-  parseCommitArgs,
-  resolveRoot,
-  scanAddedLines,
-  splitSegments,
-  stripHeredocs,
-  tokenize,
-} from "./commit-guard.mjs";
+import { commandDir as resolveRoot } from "./_lib.mjs";
+import { CONFIG_URL, compileConfig, isForbiddenPath, scanAddedLines } from "./_policy.mjs";
+import { gitCommand, splitSegments, stripHeredocs, tokenize } from "./_shell.mjs";
+import { checkDangerous } from "./_indirect.mjs";
+import { evaluate, lintMessage, parseCommitArgs } from "./commit-guard.mjs";
 
 const cfg = compileConfig(JSON.parse(readFileSync(CONFIG_URL, "utf8")));
 const ROOT = process.platform === "win32" ? "C:\\repo" : "/repo";
@@ -44,6 +34,8 @@ function fakeIo(over = {}) {
     "diff --cached --name-only -z": "apps/api/src/x.ts\0",
     "diff --cached -U0 --no-color --no-ext-diff --no-textconv": OK_DIFF,
     "rev-parse --show-toplevel": ROOT,
+    // K1 sec3 F4: `git checkout <ref>` ref doğrulaması (`main` bir dal)
+    "rev-parse --verify -q main^{commit}": "abc1234\n",
     ...(over.git ?? {}),
   };
   return {

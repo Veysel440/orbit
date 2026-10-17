@@ -12,8 +12,12 @@
       "placeholderValues",
       "exemptValuePrefixes",
       "secretPatterns",
+      "gitConfigAllow",
       "dangerousCommands"
     ],
+    "diğer hook'lar okur (_policy.mjs üzerinden)": "file-guard: forbiddenPaths/exemptPaths (yazma engeli); content-lint: secretPatterns/placeholderValues/exemptValuePrefixes (erken uyarı); session-start: allowedEmails. Sözleşme testi: hooks.contract.test.mjs (okuma engeli ⊆ yazma engeli).",
+    "gitConfigAllow": "Global `git -c <anahtar>=…` için izinli anahtar desenleri (i bayrağıyla, git anahtarları gibi harf duyarsız). Liste dışı her anahtar engellenir — pager/editor/alias/hooksPath/sshCommand… komut çalıştırır. Regex kuralı değil, ayrıştırma (K1): `git grep -c`, `git switch -c` alt komut seçeneği sayılmaz.",
+    "harf duyarlılığı": "Kısa seçenek içeren kurallar `i` bayrağı TAŞIMAZ (-c ≠ -C); komut adı karakter sınıfıyla harf duyarsız yazılır ([Gg][Ii][Tt]). Bilinçli istisnalar commit-guard.short-options.test.mjs'teki gözden geçirilmiş listede.",
     "commit-crafter ajanı okur": [
       "allowedEmails",
       "subjectLanguage",
@@ -22,7 +26,8 @@
     ],
     "regex alanları": "JavaScript RegExp kaynağı; flags alanı yoksa bayraksız. forbiddenPaths/exemptPaths dosya ADINA (basename) uygulanır, her zaman büyük/küçük harf duyarsız.",
     "secret değeri muafiyeti": "valueGroup'lu desende yakalanan DEĞER placeholderValues'tan birini içeriyorsa (alt dize) ya da exemptValuePrefixes'ten biriyle başlıyorsa bulgu sayılmaz; ikisi de harf duyarsız. Satırın geri kalanı muafiyete bakılmaz (process.env.X ?? '<sır>' yakalanır).",
-    "gerçek görünen secret değeri": "i bayrağı (password, dbPassword, apiKey); anahtardan sonra yalnızca _SEGMENT sonekleri (tokenPrefix/tokenId sır değil); değer ≥ 8 karakter (NIST SP 800-63B parola alt sınırı), rakam + harf içerir; isteğe bağlı process.env.X ??/|| önekinden sonraki satır içi fallback değeri taranır."
+    "gerçek görünen secret değeri": "i bayrağı (password, dbPassword, apiKey); anahtardan sonra yalnızca _SEGMENT sonekleri (tokenPrefix/tokenId sır değil); değer ≥ 8 karakter (NIST SP 800-63B parola alt sınırı), rakam + harf içerir; isteğe bağlı process.env.X ??/|| önekinden sonraki satır içi fallback değeri taranır.",
+    "dangerousCommands scope": "scope:\"raw\" → desen tırnak içi dahil HAM komut metnine uygulanır (ör. `..` yol kaçışı); varsayılan \"code\": tırnak içi düz metin boşaltılmış hâl."
   },
   "allowedEmails": [
     "veysel.tulu20@gmail.com"
@@ -136,6 +141,13 @@
       "valueGroup": 2
     }
   ],
+  "gitConfigAllow": [
+    "^color\\.[\\w.-]+$",
+    "^core\\.(quotepath|autocrlf|longpaths)$",
+    "^advice\\.[\\w.-]+$",
+    "^log\\.[\\w.-]+$",
+    "^i18n\\.[\\w.-]+$"
+  ],
   "dangerousCommands": [
     {
       "pattern": "\\bgit\\b[^\\n;&|]*\\bpush\\b",
@@ -153,14 +165,12 @@
       "label": "git rebase / filter-branch"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\brestore\\b(?![^\\n;&|]*--staged)",
-      "flags": "i",
-      "label": "git restore (çalışma ağacını ezer; --staged serbest)"
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\brestore\\b(?:(?![^\\n;&|]*(--staged\\b|\\s-[a-zA-Z]*S[a-zA-Z]*\\b))|(?=[^\\n;&|]*\\s(--worktree\\b|-[a-zA-Z]*W[a-zA-Z]*\\b)))",
+      "label": "git restore (çalışma ağacını ezer; yalnızca --staged/-S serbest, -W ile değil)"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\bcheckout\\s+(--\\s|\\.(\\s|$)|-[a-zA-Z]*f[a-zA-Z]*\\b)",
-      "flags": "i",
-      "label": "git checkout -- / . / -f (çalışma ağacını ezer)"
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\bcheckout\\b[^\\n;&|]*\\s(--(\\s|$)|\\.(\\s|$)|-[a-zA-Z]*f[a-zA-Z]*\\b|--force\\b)",
+      "label": "git checkout -- / . / -f (çalışma ağacını ezer; seçenek konumundan bağımsız)"
     },
     {
       "pattern": "\\bgit\\b[^\\n;&|]*\\bstash\\s+(drop|clear)\\b",
@@ -168,26 +178,27 @@
       "label": "git stash drop/clear"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\bbranch\\s+-[a-zA-Z]*D[a-zA-Z]*\\b",
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\bbranch\\b[^\\n;&|]*\\s-[a-zA-Z]*D[a-zA-Z]*\\b",
       "label": "git branch -D"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\bclean\\s+-[a-zA-Z]*[fdx][a-zA-Z]*\\b",
-      "flags": "i",
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\bclean\\b[^\\n;&|]*\\s(-[a-zA-Z]*[fdxX][a-zA-Z]*\\b|--force\\b)",
       "label": "git clean"
     },
     {
-      "pattern": "\\bGIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)\\s*=",
-      "label": "GIT_AUTHOR/COMMITTER_* ile kimlik override"
+      "pattern": "(^|[^\\w.-])GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)\\b",
+      "flags": "i",
+      "scope": "raw",
+      "label": "GIT_AUTHOR/COMMITTER_* ile kimlik override (adın geçmesi yeter: atama, export, read, Set-Item)"
     },
     {
-      "pattern": "\\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)\\s*=",
+      "pattern": "(^|[^\\w.-])GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE)\\b",
       "flags": "i",
+      "scope": "raw",
       "label": "GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE ile repo/index yönlendirme — `git -C <dizin>` kullan"
     },
     {
-      "pattern": "\\bgit\\b[^\\n;&|]*\\s-c\\s*user\\.(name|email)\\s*=",
-      "flags": "i",
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\s-c\\s*[Uu][Ss][Ee][Rr]\\.([Nn][Aa][Mm][Ee]|[Ee][Mm][Aa][Ii][Ll])\\s*=",
       "label": "git -c user.* ile kimlik override"
     },
     {
@@ -212,6 +223,7 @@
     },
     {
       "pattern": "\\bORBIT_CONFIRM_RESET\\s*=",
+      "flags": "i",
       "label": "ORBIT_CONFIRM_RESET (db:reset onayı)"
     },
     {
@@ -240,7 +252,7 @@
       "label": "docker compose rm"
     },
     {
-      "pattern": "(^|[\\s;&|(])rm\\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b",
+      "pattern": "(^|[\\s;&|(])[Rr][Mm](\\.[Ee][Xx][Ee])?\\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b",
       "label": "rm -r (recursive silme)"
     },
     {
@@ -254,37 +266,221 @@
       "label": "rd /s"
     },
     {
-      "pattern": "\\bpnpm\\b[^\\n;&|]*\\b(exec|dlx)\\b(?!\\s+(vitest|tsc|eslint|prettier|drizzle-kit|playwright|turbo)\\b)",
+      "pattern": "\\bpnpm\\b((\\s+-{1,2}\\w[\\w-]*(=[^\\s;&|]+)?)(\\s+(?!-)[^\\s;&|]+)?)*?\\s+(dlx\\b|exec\\b(?!\\s+(vitest|tsc|eslint|prettier|drizzle-kit|playwright|turbo)(\\s|$)))",
       "flags": "i",
       "label": "pnpm exec/dlx — komutu doğrudan yaz"
     },
     {
-      "pattern": "(^|[\\s;&|(])npx\\s",
+      "pattern": "(^|[\\s;&|(])[Nn][Pp][Xx](\\.[Cc][Mm][Dd])?\\s",
       "label": "npx — komutu doğrudan yaz"
     },
     {
-      "pattern": "\\bnode(\\.exe)?\\s+(-e|--eval|-p|--print|--input-type)\\b",
-      "flags": "i",
-      "label": "node -e/-p (satır içi kod)"
+      "pattern": "(^|[\\s;&|(])([Nn][Pp][Mm](\\.[Cc][Mm][Dd])?\\s+(exec|x)\\b|[Yy][Aa][Rr][Nn](\\.[Cc][Mm][Dd])?\\s+dlx\\b|[Bb][Uu][Nn][Xx]\\b|[Pp][Nn][Pp][Xx]\\b|[Bb][Uu][Nn](\\.[Ee][Xx][Ee])?\\s+x\\b)",
+      "label": "npm exec/yarn dlx/bunx/pnpx — komutu doğrudan yaz"
     },
     {
-      "pattern": "\\b(sh|bash|zsh|dash)\\s+-c\\b",
-      "label": "sh -c (dolaylı çalıştırma)"
+      "pattern": "(?<![.\\w-])[Nn][Oo][Dd][Ee](\\.[Ee][Xx][Ee])?([ \\t]+(?![^\\s;&|]*\\.[cm]?[jt]sx?\\b)[^\\s;&|]+)*?[ \\t]+(-[a-zA-Z]*[ep]\\b|--eval\\b|--print\\b|--input-type\\b)",
+      "label": "node -e/-p (satır içi kod; araya giren bayrak ve -pe dahil, betik dosyasından sonrası betiğin argümanı)"
     },
     {
-      "pattern": "\\b(powershell|pwsh)(\\.exe)?\\b[^\\n;&|]*\\s-(c|command|encodedcommand|enc)\\b",
-      "flags": "i",
-      "label": "powershell -Command (dolaylı çalıştırma)"
+      "pattern": "(--(import|require|loader|experimental-loader)[ \\t=]+|(^|[\\s\"'=])-r[ \\t]+)[\"']?data:",
+      "scope": "raw",
+      "label": "node -e/-p eşdeğeri: --import/--require data: URL (satır içi kod; NODE_OPTIONS ve tırnak içi dahil)"
     },
     {
-      "pattern": "\\bcmd(\\.exe)?\\s+/[ck]\\b",
+      "pattern": "(?<![.\\w-])([Ss][Hh]|[Bb][Aa][Ss][Hh]|[Zz][Ss][Hh]|[Dd][Aa][Ss][Hh]|[Kk][Ss][Hh])(\\.[Ee][Xx][Ee])?([ \\t]+(?![^\\s;&|]*\\.(sh|bash)\\b)[^\\s;&|]+)*?[ \\t]+-[a-zA-Z]*c\\b",
+      "label": "sh -c (dolaylı çalıştırma; -lc / -x -c dahil, betik dosyasından sonrası betiğin argümanı)"
+    },
+    {
+      "pattern": "\\b([Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh])(\\.[Ee][Xx][Ee])?\\b((?![ \\t][-/]{1,2}f(i(le?)?)?(?![\\w-]))[^\\n;&|])*\\s[-/]{1,2}(c(o(m(m(a(n(d(withargs)?)?)?)?)?)?)?|cwa|e|ec|en(c(o(d(e(d(c\\w*|a\\w*)?)?)?)?)?)?)(?![\\w/-])",
       "flags": "i",
-      "label": "cmd /c (dolaylı çalıştırma)"
+      "label": "powershell -Command/-EncodedCommand/-CommandWithArgs ve önekleri (dolaylı çalıştırma; PowerShell parametreleri harf duyarsız)"
+    },
+    {
+      "pattern": "\\b[Cc][Mm][Dd](\\.[Ee][Xx][Ee])?([ \\t]+/[a-zA-Z](:[^\\s;&|]*)?)*[ \\t]+/[cCkKrR]\\b",
+      "label": "cmd /c (dolaylı çalıştırma; /d /s /c, /r dahil)"
     },
     {
       "pattern": "(\\$\\(|`)[^)`]*\\bgit\\s+(add|commit)\\b",
       "flags": "i",
       "label": "git add/commit tırnak içi komut ikamesinde — düz yaz"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b[^\\n;&|]*\\s--(add|unset|unset-all|replace-all|rename-section|remove-section|edit)\\b",
+      "flags": "i",
+      "label": "git config yazma (--add/--unset/--edit…)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\bconfig\\b(?![^\\n;&|]*\\s--(get|get-all|get-regexp|get-urlmatch|list|show-origin|show-scope|name-only)\\b)(?![^\\n;&|]*\\s-l\\b)[^\\n;&|]*\\s[A-Za-z][\\w-]*\\.[\\w.*-]+[ \\t]+[^\\s;&|]",
+      "flags": "i",
+      "label": "git config <anahtar> <değer> yazma (alias/core/credential… dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\s--config-env\\b",
+      "flags": "i",
+      "label": "git --config-env"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\s(commit-tree|update-ref|cherry-pick|replace|fast-import|mktag|mktree|write-tree|read-tree)(?=\\s|$)",
+      "flags": "i",
+      "label": "git commit-tree/update-ref/cherry-pick… (commit kapısını atlar)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\s(revert|am)(?=\\s|$)",
+      "flags": "i",
+      "label": "git revert/am (commit kapısını atlar)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\smerge(?=\\s|$)(?![^\\n;&|]*\\s--(ff-only|abort|quit)\\b)",
+      "flags": "i",
+      "label": "git merge (yalnızca --ff-only serbest)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\spull(?=\\s|$)",
+      "flags": "i",
+      "label": "git pull — uzak işlemler kullanıcıya ait"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\sreset\\b[^\\n;&|]*\\s--soft\\b",
+      "flags": "i",
+      "label": "git reset --soft (geçmişi yeniden yazar)"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\sreset((\\s+-[\\w-]+)*)\\s+(HEAD[~^]|@[~^{]|[0-9a-f]{7,40}\\b|origin\\/|ORIG_HEAD|FETCH_HEAD)",
+      "label": "git reset <revizyon> (dalı taşır)"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\sbranch\\b[^\\n;&|]*\\s(-[a-zA-Z]*[fmMcC][a-zA-Z]*\\b|--(force|move|copy)\\b)",
+      "label": "git branch -f/-m/-M/-c/-C (dalı zorla taşır/kopyalar)"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\scheckout\\b[^\\n;&|]*\\s(-[a-zA-Z]*B[a-zA-Z]*\\b|--force\\b)",
+      "label": "git checkout -B/--force"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\sswitch\\b[^\\n;&|]*\\s(-[a-zA-Z]*[Cf][a-zA-Z]*\\b|--(force-create|discard-changes|force)\\b)",
+      "label": "git switch -C/-f"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\sstash(?=\\s|$)(?!\\s+(list|show)\\b)",
+      "flags": "i",
+      "label": "git stash (yalnızca list/show serbest; proje kuralı: stash yok)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\s(reflog\\s+(expire|delete)\\b|gc\\b[^\\n;&|]*\\s--prune\\b|(?<!(worktree|remote)\\s)prune(?=\\s|$))",
+      "flags": "i",
+      "label": "git reflog expire / gc --prune / prune (kurtarma yolunu siler)"
+    },
+    {
+      "pattern": "\\bgit\\b[^\\n;&|]*\\supdate-index\\b(?![^\\n;&|]*\\s--refresh\\b)",
+      "flags": "i",
+      "label": "git update-index (index'i elle değiştirir)"
+    },
+    {
+      "pattern": "\\b[Gg][Hh](\\.[Ee][Xx][Ee])?([ \\t]+(-R|--repo)([ \\t]+|=)[^\\s;&|]+)?[ \\t]+(pr\\s+(create|merge|close|reopen|edit|ready|review|comment)|issue\\s+(create|close|reopen|edit|comment|delete|transfer|lock|unlock|pin|unpin|develop)|repo\\s+(create|delete|fork|sync|rename|edit|archive|set-default|deploy-key)|release\\s+(create|delete|edit|upload)|workflow\\s+(run|enable|disable)|run\\s+(rerun|cancel|delete)|gist\\s+(create|edit|delete|rename|clone)|alias\\s+(set|delete|import)|extension\\s+(install|upgrade|remove|exec|create)|label\\s+(create|edit|delete|clone)|cache\\s+delete|secret|variable|auth|ssh-key|gpg-key|api\\b[^\\n;&|]*(-X|--method)[\\s=]*([Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])|api\\b(?![^\\n;&|]*(-X|--method)[\\s=]*[Gg][Ee][Tt]\\b)[^\\n;&|]*\\s(-f|-F|--field|--raw-field|--input))\\b",
+      "label": "gh yazma işlemi (PR/issue/repo/release/gist/alias/extension/api; api -f/-F/--input varsayılan POST) — uzak işlemler kullanıcıya ait"
+    },
+    {
+      "pattern": "(?<![.\\w-])([Pp][Yy][Tt][Hh][Oo][Nn][0-9.]*|[Pp][Yy]|[Pp][Yy][Pp][Yy][0-9.]*)(\\.[Ee][Xx][Ee])?([ \\t]+(?!-m\\b)(?![^\\s;&|]*\\.py\\b)[^\\s;&|]+)*?[ \\t]+-[a-zA-Z]*c\\b",
+      "label": "python -c (satır içi kod; değerli ara bayrak dahil — `py -3 -c`, `-X dev -c`)"
+    },
+    {
+      "pattern": "(?<![.\\w-])([Pp][Ee][Rr][Ll]|[Rr][Uu][Bb][Yy])(\\.[Ee][Xx][Ee])?([ \\t]+(?![^\\s;&|]*\\.(pl|rb)\\b)[^\\s;&|]+)*?[ \\t]+-[a-zA-Z]*[eE]\\b",
+      "label": "perl/ruby -e (satır içi kod)"
+    },
+    {
+      "pattern": "(?<![.\\w-])[Pp][Hh][Pp](\\.[Ee][Xx][Ee])?([ \\t]+(?![^\\s;&|]*\\.php\\b)[^\\s;&|]+)*?[ \\t]+-r\\b",
+      "label": "php -r (satır içi kod)"
+    },
+    {
+      "pattern": "\\b([Tt][Ss][Xx]|[Tt][Ss]-[Nn][Oo][Dd][Ee]|[Bb][Uu][Nn]|[Dd][Ee][Nn][Oo])(\\.[Ee][Xx][Ee])?\\b[^\\n;&|]*\\s(-e|--eval|-p|--print)\\b",
+      "label": "tsx/bun/deno -e (satır içi kod)"
+    },
+    {
+      "pattern": "\\bdeno(\\.exe)?\\s+eval\\b",
+      "flags": "i",
+      "label": "deno eval"
+    },
+    {
+      "pattern": "(^|[\\s;&|(])eval(\\s|$)",
+      "flags": "i",
+      "label": "eval (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\b[Ee][Nn][Vv](\\.[Ee][Xx][Ee])?\\b[^\\n;&|]*\\s(-S|--split-string)\\b",
+      "label": "env -S (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\bxargs\\b[^\\n;&|]*\\b(git|rm|docker|pnpm|npm|npx|node|bash|sh|psql|gh|curl)\\b",
+      "flags": "i",
+      "label": "xargs ile dolaylı çalıştırma"
+    },
+    {
+      "pattern": "\\b[Ff][Ii][Nn][Dd](\\.[Ee][Xx][Ee])?\\b[^\\n;&|]*\\s(-delete\\b|-(exec|execdir|ok|okdir)\\s+\\S*\\b([Gg][Ii][Tt]|[Bb][Aa][Ss][Hh]|[Ss][Hh]|[Nn][Oo][Dd][Ee]|[Pp][Nn][Pp][Mm]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Pp][Ss][Qq][Ll]|[Gg][Hh])\\b)",
+      "label": "find -delete / -exec (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "(?<![.\\w-])(bash|sh|zsh|dash|node|python[0-9.]*|perl|ruby|pwsh|powershell)(\\.exe)?([ \\t]+-[a-zA-Z-]*)*[ \\t]*(<<|<)",
+      "flags": "i",
+      "label": "betik stdin/heredoc'tan çalıştırılıyor (betik dosyası yok; dolaylı)"
+    },
+    {
+      "pattern": "\\|[ \\t]*((sudo|doas|env|command|exec|nice|nohup|time|builtin)([ \\t]+-[^\\s;&|]*)*[ \\t]+|[A-Za-z_]\\w*=[^\\s;&|]*[ \\t]+)*([^\\s;&|]*[\\\\/])?(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|php|deno|bun|tsx)(\\.exe)?([ \\t]+-[a-zA-Z-]*)*[ \\t]*($|[\\n;&|)])",
+      "flags": "i",
+      "label": "boruya bağlı betiksiz kabuk/yorumlayıcı (`… | bash`, `… | /usr/bin/bash`, `… | env bash`, `… | node -`)",
+      "scope": "raw"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\s(--output(-directory)?(?=[\\s=]|$)|(format-patch|archive)\\b[^\\n;&|]*\\s-o)",
+      "label": "git --output/-o (okuma komutu dosyaya yazar; dosya kapısını atlar — çıktıyı `>` ile Temp'e yönlendir)"
+    },
+    {
+      "pattern": "(^|[^\\w.-])GIT_(CONFIG\\w*|PAGER|EXTERNAL_DIFF|SSH(_COMMAND|_VARIANT)?|\\w*EDITOR|ASKPASS|EXEC_PATH|PROXY_COMMAND|TEMPLATE_DIR|ALTERNATE_OBJECT_DIRECTORIES|TRACE\\w*)\\b",
+      "flags": "i",
+      "scope": "raw",
+      "label": "git'i yönlendiren ortam değişkeni (GIT_CONFIG*/GIT_PAGER/GIT_SSH*/GIT_EXTERNAL_DIFF…; komut çalıştırır — adın geçmesi yeter: atama, export, env:, Set-Item, SetEnvironmentVariable)"
+    },
+    {
+      "pattern": "(^|[\\s;&|(\"'=:])(PAGER|LESSOPEN|LESSCLOSE|EDITOR|VISUAL|SSH_ASKPASS)\\b(?=\\s*=|\\s*$|\\s*[;&|]|[\"'])",
+      "flags": "i",
+      "scope": "raw",
+      "label": "pager/editör ortam değişkeni (PAGER/LESSOPEN/EDITOR…; komut çalıştırır)"
+    },
+    {
+      "pattern": "(?<![.\\w-])(bash|sh|zsh|dash|ksh|source|node|python[0-9.]*|perl|ruby|pwsh|powershell)(\\.exe)?([ \\t]+-[^\\s;&|]*)*[ \\t]+(\\/dev\\/(stdin|fd\\/\\d+)|\\/proc\\/self\\/fd\\/\\d+|<\\()|(^|[\\s;&|(])\\.[ \\t]+(\\/dev\\/(stdin|fd\\/\\d+)|<\\()",
+      "flags": "i",
+      "scope": "raw",
+      "label": "betik stdin/süreç ikamesinden (`/dev/stdin`, `<(…)`; betik dosyası yok, dolaylı)"
+    },
+    {
+      "pattern": "(?<![.\\w-])[gm]?awk\\b[^\\n]*?(\\bsystem\\s*\\(|\\|\\s*getline|\\|&|print[^;}\\n]*\\|\\s*[\"'])",
+      "flags": "i",
+      "scope": "raw",
+      "label": "awk system()/boru (komut çalıştırır)"
+    },
+    {
+      "pattern": "(?<![.\\w-])[Ss][Ee][Dd](\\.[Ee][Xx][Ee])?\\b[^\\n|;&]*?(\\/[a-zA-Z0-9]*e[a-zA-Z0-9]*[\"'\\s;]|[\"';{]\\s*[0-9$]*\\s*e(\\s|[\"']))",
+      "scope": "raw",
+      "label": "sed e (komut çalıştırır)"
+    },
+    {
+      "pattern": "\\[scriptblock\\]::|\\.(InvokeScript|NewScriptBlock)\\s*\\(|\\bStart-(Process|Job|ThreadJob)\\b",
+      "flags": "i",
+      "label": "PowerShell Start-Process / Start-Job / [scriptblock] (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "\\b[Gg][Ii][Tt]\\b[^\\n;&|]*\\s(difftool\\b[^\\n;&|]*\\s(--extcmd\\b|-[a-zA-Z]*x\\b)|grep\\b[^\\n;&|]*\\s(-O|--open-files-in-pager)|submodule\\s+foreach\\b|bisect\\s+run\\b|(send-email|instaweb|mergetool|daemon|web--browse)\\b|--(upload-pack|receive-pack|exec)\\b|(ls-remote|clone)\\b[^\\n;&|]*\\s-u\\b)",
+      "label": "git komut çalıştıran seçenek/alt komut (difftool --extcmd/-x, grep -O, --upload-pack/--receive-pack/--exec, submodule foreach, bisect run, send-email, mergetool…)"
+    },
+    {
+      "pattern": "\\b(Invoke-Expression|iex|Invoke-Command)\\b",
+      "flags": "i",
+      "label": "PowerShell Invoke-Expression/iex (dolaylı çalıştırma)"
+    },
+    {
+      "pattern": "(^|[\\s\"'=])(\\.\\/)?(\\.claude|scripts)[\\\\/][^\\s\"';&|]*\\.\\.([\\\\/]|$)",
+      "scope": "raw",
+      "label": "`..` ile izinli yol önekinden (.claude/, scripts/) çıkış — BL-205"
     }
   ]
 }
